@@ -22,8 +22,8 @@ func TestPhase2MercenaryLifecycleSearchMessagesAndRankings(t *testing.T) {
 
 	// Register two pilots: MercAce (mercenary) and ClientLead (hiring team leader)
 	for _, id := range []string{"MercAce", "ClientLead"} {
-		if st, _ := callRPCTest(t, srv, id, 1001, GetUserInfo{}); st != 0 {
-			t.Fatalf("GetUserInfo(%s) failed", id)
+		if st, _ := callRPCTest(t, srv, id, 1003, CreateUserInfo{}); st != 0 {
+			t.Fatalf("CreateUserInfo(%s) failed", id)
 		}
 	}
 	// MercAce uploads AC assembly data (1075)
@@ -134,7 +134,7 @@ func TestPhase2BattleAndMatchingSessionsBridgedToRPCN(t *testing.T) {
 	}
 
 	for _, id := range []string{"HostPilot", "GuestPilot", "Intruder"} {
-		callRPCTest(t, srv, id, 1001, GetUserInfo{})
+		callRPCTest(t, srv, id, 1003, CreateUserInfo{})
 	}
 
 	// 1. GameSession create (1011) + join (1012) + check-in (1013)

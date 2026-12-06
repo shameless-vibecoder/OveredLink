@@ -1059,28 +1059,37 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 
 	case 1061: // RequestSetPlayerEmblemByUGCID
 		var q RequestSetPlayerEmblemByUGCID
-		if !decode(&q) {
+		if !decode(&q) || len(q.F3) > maxEmblemBytes {
 			return rpcError(), false, true
 		}
 		p := s.getOrCreatePlayer(ss.identity)
 		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
 			return rpcError(), false, true
 		}
-		if q.F2 == 0 {
+		if q.F2 == 0 && len(q.F3) == 0 {
 			return OKResponse(nil), false, true
 		}
-		owner, ok := s.ugcOwners[q.F2]
-		if !ok || owner != p.info.F1 {
+		// Never allow a caller to claim another player's registered UGC emblem ID.
+		owner, registered := s.ugcOwners[q.F2]
+		if registered && owner != p.info.F1 {
 			return rpcError(), false, true
 		}
 		var blob []byte
-		if q.F2 != 0 {
+		if len(q.F3) > 0 {
+			// On first World Mode login with an existing local/Independent save,
+			// ACV uploads the player's local emblem bytes in F3 alongside a preset
+			// or local ID in F2 (e.g. 120). Accept and persist it so ACV never
+			// pops up an emblem-overwrite error dialog.
+			blob = bytes.Clone(q.F3)
+		} else if registered {
 			blob = s.loadBlob64WhileUnlocking("ugc", q.F2, maxEmblemBytes)
 			// Re-verify caller still exists after re-acquiring s.mu.
 			p = s.lookupPlayer(ss.identity)
 			if p == nil {
 				return rpcError(), false, true
 			}
+		} else if q.F2 > 1000 {
+			return rpcError(), false, true
 		}
 		prevEmblem, prevUGC := p.emblem, p.emblemUGC
 		p.emblemUGC = q.F2
@@ -1193,7 +1202,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 
 	case 1062: // RequestSetTeamEmblemByUGCID
 		var q RequestSetTeamEmblemByUGCID
-		if !decode(&q) {
+		if !decode(&q) || len(q.F4) > maxEmblemBytes {
 			return rpcError(), false, true
 		}
 		p := s.lookupPlayer(ss.identity)
@@ -1208,14 +1217,16 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
 			return rpcError(), false, true
 		}
-		if q.F3 != 0 {
-			owner, exists := s.ugcOwners[q.F3]
-			if !exists || owner != p.info.F1 {
-				return rpcError(), false, true
-			}
+		owner, registered := s.ugcOwners[q.F3]
+		if registered && owner != p.info.F1 {
+			return rpcError(), false, true
 		}
 		var blob []byte
-		if q.F3 != 0 {
+		if len(q.F4) > 0 {
+			// When creating or updating a team with a preset or local emblem, ACV
+			// sends the preset/local ID in F3 (e.g. 91) and raw emblem bytes in F4.
+			blob = bytes.Clone(q.F4)
+		} else if registered {
 			blob = s.loadBlob64WhileUnlocking("ugc", q.F3, maxEmblemBytes)
 			// Re-verify team and leadership after re-acquiring s.mu.
 			p = s.lookupPlayer(ss.identity)
@@ -1223,6 +1234,8 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			if p == nil || !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
 				return rpcError(), false, true
 			}
+		} else if q.F3 > 1000 {
+			return rpcError(), false, true
 		}
 		prevTeam := tm
 		prevExtra := cloneTeamExtra(s.teamExtras[tid])
@@ -1236,7 +1249,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			}
 		}
 		ex.EmblemUGC = q.F3
-		if q.F3 == 0 {
+		if q.F3 == 0 && len(blob) == 0 {
 			ex.emblem = nil
 			if s.store != nil {
 				s.store.deleteBlob("team_emblems", tid)

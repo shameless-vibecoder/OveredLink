@@ -43,9 +43,9 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 
 	// Register three pilots: Alpha (leader), Bravo (member), Charlie (applicant)
 	for _, id := range []string{"Alpha", "Bravo", "Charlie"} {
-		st, _ := callRPCTest(t, srv, id, 1001, GetUserInfo{})
+		st, _ := callRPCTest(t, srv, id, 1003, CreateUserInfo{})
 		if st != 0 {
-			t.Fatalf("GetUserInfo(%s) status=%d", id, st)
+			t.Fatalf("CreateUserInfo(%s) status=%d", id, st)
 		}
 	}
 
@@ -148,12 +148,43 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	if st, _ := callRPCTest(t, srv, "Bravo", 1061, RequestSetPlayerEmblemByUGCID{F2: regUGC.F1}); st == 0 {
 		t.Fatal("Bravo stole Alpha's private UGC for player emblem")
 	}
+	// Offline/preset emblem sync on first World Mode login (F2=120 + raw F3 bytes) must succeed
+	offlineEmb := []byte("OFFLINE_LOCAL_EMBLEM_120")
+	if st, _ := callRPCTest(t, srv, "Bravo", 1061, RequestSetPlayerEmblemByUGCID{F2: 120, F3: offlineEmb}); st != 0 {
+		t.Fatalf("Bravo offline emblem sync via 1061 failed status=%d", st)
+	}
+	if st, body := callRPCTest(t, srv, "Bravo", 1054, RequestGetPlayerEmblem{}); st != 0 {
+		t.Fatalf("RequestGetPlayerEmblem for Bravo failed status=%d", st)
+	} else {
+		var pe PlayerEmblem
+		if err := UnmarshalProto(body, &pe); err != nil || string(pe.F1) != string(offlineEmb) || pe.F2 != 120 {
+			t.Fatalf("Bravo synced emblem mismatch: err=%v F1=%q F2=%d", err, string(pe.F1), pe.F2)
+		}
+	}
 	// Bravo (non-leader) CANNOT overwrite team emblem (1055 or 1062)
 	if st, _ := callRPCTest(t, srv, "Bravo", 1062, RequestSetTeamEmblemByUGCID{F1: 1, F3: regUGC.F1}); st == 0 {
 		t.Fatal("non-leader Bravo attached team emblem via 1062")
 	}
 	if st, _ := callRPCTest(t, srv, "Bravo", 1055, RequestSetTeamEmblem{F1: 1, F2: []byte("BAD")}); st == 0 {
 		t.Fatal("non-leader Bravo overwrote team emblem via 1055")
+	}
+	// Alpha (team leader) can set a preset/local team emblem (F3=91 + raw F4 bytes) via 1062
+	presetTeamEmb := []byte("PRESET_TEAM_SHARK_91")
+	if st, body := callRPCTest(t, srv, "Alpha", 1062, RequestSetTeamEmblemByUGCID{F1: 1, F2: 1, F3: 91, F4: presetTeamEmb}); st != 0 {
+		t.Fatalf("RequestSetTeamEmblemByUGCID preset failed status=%d", st)
+	} else {
+		var ti TeamInfo
+		if err := UnmarshalProto(body, &ti); err != nil || ti.F6 != 91 {
+			t.Fatalf("preset team emblem mismatch: err=%v F6=%d", err, ti.F6)
+		}
+	}
+	if st, body := callRPCTest(t, srv, "Alpha", 1053, RequestGetTeamEmblem{F1: 1}); st != 0 {
+		t.Fatalf("RequestGetTeamEmblem preset failed status=%d", st)
+	} else {
+		var te TeamEmblem
+		if err := UnmarshalProto(body, &te); err != nil || !bytes.Equal(te.F1, presetTeamEmb) || te.F2 != 91 {
+			t.Fatalf("preset team emblem round-trip mismatch: err=%v F1=%q F2=%d", err, string(te.F1), te.F2)
+		}
 	}
 	// Alpha (team leader & UGC owner) attaches UGC to their team via 1062
 	if st, body := callRPCTest(t, srv, "Alpha", 1062, RequestSetTeamEmblemByUGCID{F1: 1, F3: regUGC.F1}); st != 0 {
@@ -242,8 +273,8 @@ func TestPhase2SecurityHardeningAndAsyncPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	callRPCTest(t, srv, "Owner", 1001, GetUserInfo{})
-	callRPCTest(t, srv, "Guesser", 1001, GetUserInfo{})
+	callRPCTest(t, srv, "Owner", 1003, CreateUserInfo{})
+	callRPCTest(t, srv, "Guesser", 1003, CreateUserInfo{})
 	if st, _ := callRPCTest(t, srv, "Owner", 1006, CreateTeam{
 		F3: []byte("LockTeam"), F4: []byte("LCK"), F8: []byte("rightpw"),
 	}); st != 0 {

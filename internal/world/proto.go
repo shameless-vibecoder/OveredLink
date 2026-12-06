@@ -455,6 +455,9 @@ func (m RequestSyncOfflineData) MarshalBinary() ([]byte, error)  { return Marsha
 func (m *RequestSyncOfflineData) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
 type RequestSyncMoney struct {
+	F1      uint32 `pb:"1"`
+	F2      uint64 `pb:"2"`
+	F3      uint64 `pb:"3"`
 	F4      uint64 `pb:"4"`
 	Unknown []Field
 }

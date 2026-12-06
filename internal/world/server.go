@@ -963,7 +963,15 @@ func marshalOK(m any) []byte {
 	}
 	return OKResponse(b)
 }
-func rpcError() []byte { b := make([]byte, 16); binary.BigEndian.PutUint32(b, 1); return b }
+const rpcErrUserNotFound uint32 = 0x1C // ACV GetUserInfo not-found detail code (checked at 0x009821CC / 0x00982144)
+
+func rpcError() []byte { return rpcErrorCode(1, 0) }
+func rpcErrorCode(result, detail uint32) []byte {
+	b := make([]byte, 16)
+	binary.BigEndian.PutUint32(b[0:4], result)
+	binary.BigEndian.PutUint32(b[4:8], detail)
+	return b
+}
 func nonNilBytes(b []byte) []byte {
 	if b == nil {
 		return []byte{}
@@ -1086,14 +1094,14 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 				return rpcError(), false
 			}
 		}
-		var p *player
-		if strings.EqualFold(id, ss.identity) {
-			p = s.getOrCreatePlayer(ss.identity)
-		} else {
-			p = s.lookupPlayer(id)
-		}
+		// Keep RPC 1001 strictly read-only. Returning detail 0x1C (USER_NOT_FOUND)
+		// for unregistered pilots lets ACV enter its authentic offline-to-online
+		// registration flow (1073 -> 1145 -> 1144 -> 1109) and carry local Au,
+		// parts, and story progress over instead of treating the player as an
+		// existing empty server profile and overwriting GPROG.DAT.
+		p := s.lookupPlayer(id)
 		if p == nil {
-			return marshalOK(normalizeUserInfo(UserInfo{})), false
+			return rpcErrorCode(1, rpcErrUserNotFound), false
 		}
 		return marshalOK(normalizeUserInfo(p.info)), false
 	case 1002:
@@ -1115,8 +1123,12 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		prevF4, prevF5 := p.info.F4, p.info.F5
-		p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
-		p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		if len(q.F2) > 0 {
+			p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
+		}
+		if len(q.F3) > 0 {
+			p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			p.info.F4, p.info.F5 = prevF4, prevF5
 			return rpcError(), false
@@ -1132,8 +1144,12 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		prevF4, prevF5 := p.info.F4, p.info.F5
-		p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
-		p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		if len(q.F2) > 0 {
+			p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
+		}
+		if len(q.F3) > 0 {
+			p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			p.info.F4, p.info.F5 = prevF4, prevF5
 			return rpcError(), false
@@ -1149,8 +1165,12 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		prevF4, prevF5 := p.info.F4, p.info.F5
-		p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
-		p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		if len(q.F2) > 0 {
+			p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
+		}
+		if len(q.F3) > 0 {
+			p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			p.info.F4, p.info.F5 = prevF4, prevF5
 			return rpcError(), false
@@ -1178,9 +1198,17 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if p == nil {
 			return rpcError(), false
 		}
-		if p.money != q.F4 {
+		// F3 carries the player's actual local GPROG.DAT Au balance (e.g. 275890);
+		// F4 carries the save's baseline/starting Au (e.g. 100000). Prefer F3 so
+		// Independent/Offline progress carries cleanly into World Mode without
+		// resetting Au back to F4; fall back to F4 if F3 is omitted.
+		target := q.F3
+		if target == 0 && q.F4 > 0 {
+			target = q.F4
+		}
+		if p.money != target {
 			prevMoney := p.money
-			p.money = q.F4
+			p.money = target
 			if err := s.persistStateWhileUnlocking(); err != nil {
 				p.money = prevMoney
 				return rpcError(), false

@@ -396,14 +396,20 @@ func TestWorldEndToEnd(t *testing.T) {
 		t.Fatalf("ping echo %#x", ping.F1)
 	}
 
+	// Before registration, RPC 1001 must stay strictly read-only and return
+	// result=1, detail=0x1C (USER_NOT_FOUND) so ACV enters its authentic
+	// offline-to-online registration flow instead of wiping local GPROG.DAT.
+	if resp := g.call(0, 1001, GetUserInfo{}); len(resp) != 16 || binary.BigEndian.Uint32(resp[0:4]) != 1 || binary.BigEndian.Uint32(resp[4:8]) != rpcErrUserNotFound {
+		t.Fatalf("unregistered self RPC 1001 answered with %x, want status=1 detail=0x1c", resp)
+	}
 	var user UserInfo
+	decodeOK(t, 1003, g.call(0, 1003, CreateUserInfo{F2: []byte("alpha"), F3: []byte("beta")}), &user)
+	if user.F1 != 1 || string(user.F2) != pilot || user.F3 != 0 || string(user.F4) != "alpha" || string(user.F5) != "beta" {
+		t.Fatalf("created user %+v", user)
+	}
 	decodeOK(t, 1001, g.call(0, 1001, GetUserInfo{}), &user)
 	if user.F1 != 1 || string(user.F2) != pilot || user.F3 != 0 {
-		t.Fatalf("user %+v", user)
-	}
-	decodeOK(t, 1003, g.call(0, 1003, CreateUserInfo{F2: []byte("alpha"), F3: []byte("beta")}), &user)
-	if user.F1 != 1 || string(user.F4) != "alpha" || string(user.F5) != "beta" {
-		t.Fatalf("created user %+v", user)
+		t.Fatalf("user after create %+v", user)
 	}
 	decodeOK(t, 1073, g.call(0, 1073, RequestRegisterPlayer{F2: []byte("gamma"), F3: []byte("delta")}), &user)
 	if user.F1 != 1 || string(user.F4) != "gamma" || string(user.F5) != "delta" {
@@ -447,7 +453,13 @@ func TestWorldEndToEnd(t *testing.T) {
 	var money SyncMoneyResult
 	decodeOK(t, 1145, g.call(0, 1145, RequestSyncMoney{F4: 500}), &money)
 	if money.F1 != 500 {
-		t.Fatalf("money %d", money.F1)
+		t.Fatalf("money fallback %d", money.F1)
+	}
+	// Independent/offline save parity: F3 carries actual local Au (e.g. 275890) while F4
+	// carries the initial baseline (100000). Server must preserve F3 rather than resetting to F4.
+	decodeOK(t, 1145, g.call(0, 1145, RequestSyncMoney{F1: 1, F3: 275890, F4: 100000}), &money)
+	if money.F1 != 275890 {
+		t.Fatalf("money parity expected 275890, got %d", money.F1)
 	}
 	decodeOK(t, 1136, g.call(0, 1136, RequestCheckValidPlayer{F1: 1}), nil)
 	var reg RegulationCheckResult
@@ -490,12 +502,13 @@ func TestWorldEndToEnd(t *testing.T) {
 	for _, emptyID := range []uint32{1033, 1061, 1064, 1093, 1097, 1109, 1147} {
 		decodeOK(t, emptyID, g.callRaw(0, emptyID, nil), nil)
 	}
-	// Querying a nonexistent other player via 1001 must stay read-only and not
-	// allocate a new player entry.
-	var missing UserInfo
-	decodeOK(t, 1001, g.call(0, 1001, GetUserInfo{F1: []byte("Ghost_Pilot")}), &missing)
-	if missing.F1 != 0 {
-		t.Fatalf("read-only 1001 created player: %+v", missing)
+	// Querying a nonexistent other player via 1001 must stay read-only and return
+	// result=1, detail=0x1C without allocating a player entry.
+	if resp := g.call(0, 1001, GetUserInfo{F1: []byte("Ghost_Pilot")}); len(resp) != 16 || binary.BigEndian.Uint32(resp[0:4]) != 1 || binary.BigEndian.Uint32(resp[4:8]) != rpcErrUserNotFound {
+		t.Fatalf("nonexistent 1001 answered with %x, want status=1 detail=0x1c", resp)
+	}
+	if s.lookupPlayer("Ghost_Pilot") != nil {
+		t.Fatal("read-only 1001 allocated Ghost_Pilot")
 	}
 	// Oversized ACData (>128 KiB) must be rejected.
 	if rejected := g.call(0, 1075, RequestRegisterACData{F1: 1, F2: make([]byte, maxACDataBytes+1)}); len(rejected) != 16 || binary.BigEndian.Uint32(rejected) != 1 {
@@ -665,9 +678,13 @@ func TestGameRejectsUnboundPackets(t *testing.T) {
 	}
 	decodeOK(t, 902, g.call(1, 902, WaitForUserLogin{F1: []byte(pilot)}), nil)
 	var user UserInfo
-	decodeOK(t, 1001, g.call(0, 1001, GetUserInfo{}), &user)
+	decodeOK(t, 1003, g.call(0, 1003, CreateUserInfo{}), &user)
 	if string(user.F2) != pilot {
 		t.Fatalf("user %+v", user)
+	}
+	decodeOK(t, 1001, g.call(0, 1001, GetUserInfo{}), &user)
+	if string(user.F2) != pilot {
+		t.Fatalf("user after 1001 %+v", user)
 	}
 
 	// Once bound, a replayed SYN from elsewhere cannot move the session.
@@ -693,9 +710,13 @@ func TestGameDevLoginWithoutTicketIdentity(t *testing.T) {
 		g.connect()
 		decodeOK(t, 902, g.call(1, 902, WaitForUserLogin{F1: []byte(test.name)}), nil)
 		var user UserInfo
-		decodeOK(t, 1001, g.call(0, 1001, GetUserInfo{}), &user)
+		decodeOK(t, 1003, g.call(0, 1003, CreateUserInfo{}), &user)
 		if user.F1 != uint32(i+1) || string(user.F2) != test.name {
 			t.Fatalf("%s: user %+v", test.name, user)
+		}
+		decodeOK(t, 1001, g.call(0, 1001, GetUserInfo{}), &user)
+		if user.F1 != uint32(i+1) || string(user.F2) != test.name {
+			t.Fatalf("%s: user 1001 %+v", test.name, user)
 		}
 		// RPC 1162 is answered and then drops the session.
 		decodeOK(t, 1162, g.callRaw(0, 1162, nil), nil)
