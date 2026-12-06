@@ -15,33 +15,33 @@ import (
 )
 
 type tuiState struct {
-	cli        *Client
-	noColor    bool
-	tab        int // 0=Overview, 1=Relay, 2=World/Boss, 3=Teams/Conquest, 4=RPCN, 5=Backups/Logs
-	sel        int
-	subView    int // secondary toggle inside tabs (e.g. Teams vs Territories)
-	paused     bool
-	logFilter  string
-	showHelp   bool
-	promptMode bool
-	promptTitle string
+	cli          *Client
+	noColor      bool
+	tab          int // 0=Overview, 1=Relay, 2=World/Boss, 3=Teams/Conquest, 4=RPCN, 5=Backups/Logs
+	sel          int
+	subView      int // secondary toggle inside tabs (e.g. Teams vs Territories)
+	paused       bool
+	logFilter    string
+	showHelp     bool
+	promptMode   bool
+	promptTitle  string
 	promptExpect string
-	promptBuf  string
-	promptExec func(input string) (cliCmd string, msg string, err error)
+	promptBuf    string
+	promptExec   func(input string) (cliCmd string, msg string, err error)
 
 	lastSync   time.Time
 	statusMsg  string
 	statusErr  bool
 	lastCLICmd string
 
-	health   HealthResponse
-	rooms    []psnr.AdminRoomView
-	pilots   []psnr.AdminPilotView
-	bans     []psnr.AdminBanEntry
-	worldOn  bool
-	worldDet world.AdminWorldDetail
-	backups  []BackupEntry
-	logs     []psnr.AdminLogEntry
+	health    HealthResponse
+	rooms     []psnr.AdminRoomView
+	pilots    []psnr.AdminPilotView
+	bans      []psnr.AdminBanEntry
+	worldOn   bool
+	worldDet  world.AdminWorldDetail
+	backups   []BackupEntry
+	logs      []psnr.AdminLogEntry
 	rpcnUsers []RPCNUserView
 	rpcnQuery string
 }

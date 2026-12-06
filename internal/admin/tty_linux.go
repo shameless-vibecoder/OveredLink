@@ -10,8 +10,8 @@ import (
 )
 
 type ttyState struct {
-	fd      int
-	orig    syscall.Termios
+	fd       int
+	orig     syscall.Termios
 	restored bool
 }
 

@@ -23,19 +23,19 @@ type AdminLogEntry struct {
 
 // AdminRelaySummary summarizes the Independent relay & RPCN bridge health.
 type AdminRelaySummary struct {
-	ServerName    string `json:"server_name"`
-	UptimeSec     int64  `json:"uptime_sec"`
-	RelayOnly     bool   `json:"relay_only"`
-	Unranked      bool   `json:"unranked"`
-	Listening     bool   `json:"listening"`
-	ListenAddr    string `json:"listen_addr,omitempty"`
-	OnlinePilots  int    `json:"online_pilots"`
-	OpenRooms     int    `json:"open_rooms"`
-	ActiveMatches int    `json:"active_matches"`
-	BannedCount   int    `json:"banned_count"`
-	RPCNOnline    bool   `json:"rpcn_online"`
-	RPCNPilots    int    `json:"rpcn_pilots"`
-	RPCNConfigured bool  `json:"rpcn_configured"`
+	ServerName     string `json:"server_name"`
+	UptimeSec      int64  `json:"uptime_sec"`
+	RelayOnly      bool   `json:"relay_only"`
+	Unranked       bool   `json:"unranked"`
+	Listening      bool   `json:"listening"`
+	ListenAddr     string `json:"listen_addr,omitempty"`
+	OnlinePilots   int    `json:"online_pilots"`
+	OpenRooms      int    `json:"open_rooms"`
+	ActiveMatches  int    `json:"active_matches"`
+	BannedCount    int    `json:"banned_count"`
+	RPCNOnline     bool   `json:"rpcn_online"`
+	RPCNPilots     int    `json:"rpcn_pilots"`
+	RPCNConfigured bool   `json:"rpcn_configured"`
 }
 
 // AdminRoomView describes a live Independent relay room.

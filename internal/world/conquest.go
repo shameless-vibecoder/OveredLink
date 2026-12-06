@@ -16,15 +16,15 @@ import (
 )
 
 const (
-	maxLandDataBytes        = 65536
-	maxHeadlineNews         = 64
-	maxArbitrationSessions  = 256
-	territoryLockTTL        = 15 * time.Minute
-	arbitrationSessionTTL   = 30 * time.Minute
-	defaultBlockDurability  = 1000
-	attackerWinDamage       = 500
-	defenderWinRepair       = 100
-	defaultConquestWorldID  = 1
+	maxLandDataBytes       = 65536
+	maxHeadlineNews        = 64
+	maxArbitrationSessions = 256
+	territoryLockTTL       = 15 * time.Minute
+	arbitrationSessionTTL  = 30 * time.Minute
+	defaultBlockDurability = 1000
+	attackerWinDamage      = 500
+	defenderWinRepair      = 100
+	defaultConquestWorldID = 1
 )
 
 // ConquestAreaSpec describes one of Armored Core V's 7 continental Conquest areas.
@@ -132,17 +132,17 @@ type BossOverride struct {
 }
 
 type arbitrationSession struct {
-	key             uint64
-	ownerPlayerID   uint32
-	attackerTeamID  uint32
-	defenderTeamID  uint32
-	areaID          uint32
-	districtID      uint32
-	blockID         uint32
-	battleType      uint32
-	started         bool
-	createdAt       time.Time
-	expiresAt       time.Time
+	key            uint64
+	ownerPlayerID  uint32
+	attackerTeamID uint32
+	defenderTeamID uint32
+	areaID         uint32
+	districtID     uint32
+	blockID        uint32
+	battleType     uint32
+	started        bool
+	createdAt      time.Time
+	expiresAt      time.Time
 }
 
 func defaultTerritories(nowUnix int64) map[uint32]*TerritoryBlock {
@@ -1214,13 +1214,13 @@ type AdminPilotInfo struct {
 }
 
 type AdminTeamInfo struct {
-	ID         uint32   `json:"id"`
-	Name       string   `json:"name"`
-	Tag        string   `json:"tag,omitempty"`
-	Members    []string `json:"members"`
-	Blocks     int      `json:"blocks"`
-	Wins       uint32   `json:"wins"`
-	HasEmblem  bool     `json:"has_emblem,omitempty"`
+	ID        uint32   `json:"id"`
+	Name      string   `json:"name"`
+	Tag       string   `json:"tag,omitempty"`
+	Members   []string `json:"members"`
+	Blocks    int      `json:"blocks"`
+	Wins      uint32   `json:"wins"`
+	HasEmblem bool     `json:"has_emblem,omitempty"`
 }
 
 func (s *Server) AdminDetail() AdminWorldDetail {

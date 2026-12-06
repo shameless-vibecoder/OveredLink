@@ -64,17 +64,17 @@ type HealthResponse struct {
 
 // Server serves authenticated local-only administration endpoints.
 type Server struct {
-	cfg      Config
-	token    string
-	rpcn     *rpcnDB
-	mu       sync.Mutex
-	logs     []psnr.AdminLogEntry
-	unixLn   net.Listener
-	tcpLn    net.Listener
-	unixSrv  *http.Server
-	tcpSrv   *http.Server
-	started  bool
-	closed   bool
+	cfg     Config
+	token   string
+	rpcn    *rpcnDB
+	mu      sync.Mutex
+	logs    []psnr.AdminLogEntry
+	unixLn  net.Listener
+	tcpLn   net.Listener
+	unixSrv *http.Server
+	tcpSrv  *http.Server
+	started bool
+	closed  bool
 }
 
 func NewServer(cfg Config) (*Server, error) {

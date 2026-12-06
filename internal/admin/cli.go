@@ -18,11 +18,11 @@ import (
 
 // Stable machine exit codes for scripted administration.
 const (
-	ExitOK             = 0
-	ExitError          = 1
-	ExitUsage          = 2
-	ExitNotFound       = 3
-	ExitConfirmNeeded  = 4
+	ExitOK            = 0
+	ExitError         = 1
+	ExitUsage         = 2
+	ExitNotFound      = 3
+	ExitConfirmNeeded = 4
 )
 
 // CLIError carries an explicit process exit code.
@@ -34,18 +34,18 @@ type CLIError struct {
 func (e *CLIError) Error() string { return e.Msg }
 
 type cliOpts struct {
-	socket   string
-	addr     string
-	tokFile  string
-	dataDir  string
-	asJSON   bool
-	quiet    bool
-	dryRun   bool
-	yes      bool
-	noColor  bool
-	noTUI    bool
-	stdout   io.Writer
-	stderr   io.Writer
+	socket  string
+	addr    string
+	tokFile string
+	dataDir string
+	asJSON  bool
+	quiet   bool
+	dryRun  bool
+	yes     bool
+	noColor bool
+	noTUI   bool
+	stdout  io.Writer
+	stderr  io.Writer
 }
 
 // RunCLI executes `overedlink admin [flags] [command ...]` and returns a stable exit code.
@@ -163,7 +163,7 @@ func reorderFlagsFirst(args []string) []string {
 		"--no-color": true, "-no-color": true,
 		"--no-tui": true, "-no-tui": true,
 		"--reset-territories": true,
-		"-h": true, "--help": true,
+		"-h":                  true, "--help": true,
 	}
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
