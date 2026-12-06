@@ -23,14 +23,18 @@ type persistedPlayer struct {
 }
 
 type persistedState struct {
-	Version    int                        `json:"version"`
-	WorldEpoch string                     `json:"world_epoch"`
-	NextPlayer uint32                     `json:"next_player"`
-	NextTeam   uint32                     `json:"next_team"`
-	Season     SeasonState                `json:"season"`
-	HallOfFame []SeasonRecord             `json:"hall_of_fame,omitempty"`
-	Players    map[string]persistedPlayer `json:"players"`
-	Teams      map[uint32]TeamInfo        `json:"teams"`
+	Version      int                         `json:"version"`
+	WorldEpoch   string                      `json:"world_epoch"`
+	NextPlayer   uint32                      `json:"next_player"`
+	NextTeam     uint32                      `json:"next_team"`
+	NextUGC      uint64                      `json:"next_ugc,omitempty"`
+	Season       SeasonState                 `json:"season"`
+	HallOfFame   []SeasonRecord              `json:"hall_of_fame,omitempty"`
+	Players      map[string]persistedPlayer  `json:"players"`
+	Teams        map[uint32]TeamInfo         `json:"teams"`
+	TeamExtras   map[uint32]teamExtra        `json:"team_extras,omitempty"`
+	UGCOwners    map[uint64]uint32           `json:"ugc_owners,omitempty"`
+	MercProfiles map[uint32]mercenaryProfile `json:"merc_profiles,omitempty"`
 }
 
 type worldStore struct {
@@ -41,7 +45,7 @@ func openWorldStore(dir string) (*worldStore, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	for _, sub := range []string{"", "acdata", "emblems"} {
+	for _, sub := range []string{"", "acdata", "emblems", "team_emblems", "ugc"} {
 		p := filepath.Join(dir, sub)
 		if info, err := os.Lstat(p); err == nil {
 			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
@@ -103,6 +107,15 @@ func (st *worldStore) load() (*persistedState, error) {
 	if ps.Teams == nil {
 		ps.Teams = make(map[uint32]TeamInfo)
 	}
+	if ps.TeamExtras == nil {
+		ps.TeamExtras = make(map[uint32]teamExtra)
+	}
+	if ps.UGCOwners == nil {
+		ps.UGCOwners = make(map[uint64]uint32)
+	}
+	if ps.MercProfiles == nil {
+		ps.MercProfiles = make(map[uint32]mercenaryProfile)
+	}
 	seenKeys := make(map[string]bool, len(ps.Players))
 	seenPIDs := make(map[uint32]bool, len(ps.Players))
 	var maxPID uint32
@@ -137,6 +150,18 @@ func (st *worldStore) load() (*persistedState, error) {
 	}
 	if ps.NextTeam < maxTID {
 		return nil, fmt.Errorf("corrupt world state.json: next_team %d < max team ID %d", ps.NextTeam, maxTID)
+	}
+	var maxUGC uint64
+	for uid := range ps.UGCOwners {
+		if uid == 0 {
+			return nil, fmt.Errorf("corrupt world state.json: zero UGC ID")
+		}
+		if uid > maxUGC {
+			maxUGC = uid
+		}
+	}
+	if ps.NextUGC < maxUGC {
+		return nil, fmt.Errorf("corrupt world state.json: next_ugc %d < max UGC ID %d", ps.NextUGC, maxUGC)
 	}
 	if ps.WorldEpoch == "" {
 		ps.WorldEpoch = newWorldEpoch()
@@ -179,6 +204,43 @@ func (st *worldStore) saveBlob(subdir string, playerID uint32, data []byte) erro
 	return writeFileAtomicSync(filepath.Join(st.dir, subdir), fmt.Sprintf("%d.bin", playerID), data, 0600)
 }
 
+func (st *worldStore) loadBlob64(subdir string, id uint64, maxBytes int) []byte {
+	if st == nil || id == 0 {
+		return nil
+	}
+	path := filepath.Join(st.dir, subdir, fmt.Sprintf("%d.bin", id))
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > int64(maxBytes) {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func (st *worldStore) saveBlob64(subdir string, id uint64, data []byte) error {
+	if st == nil || id == 0 {
+		return nil
+	}
+	return writeFileAtomicSync(filepath.Join(st.dir, subdir), fmt.Sprintf("%d.bin", id), data, 0600)
+}
+
+func (st *worldStore) deleteBlob(subdir string, id uint32) {
+	if st == nil || id == 0 {
+		return
+	}
+	_ = os.Remove(filepath.Join(st.dir, subdir, fmt.Sprintf("%d.bin", id)))
+}
+
+func (st *worldStore) deleteBlob64(subdir string, id uint64) {
+	if st == nil || id == 0 {
+		return
+	}
+	_ = os.Remove(filepath.Join(st.dir, subdir, fmt.Sprintf("%d.bin", id)))
+}
+
 func writeFileAtomicSync(dir, name string, data []byte, perm os.FileMode) error {
 	target := filepath.Join(dir, name)
 	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -214,9 +276,6 @@ func writeFileAtomicSync(dir, name string, data []byte, perm os.FileMode) error 
 		return err
 	}
 	cleanup = false
-	if err := os.Chmod(target, perm); err != nil {
-		return err
-	}
 	if df, err := os.Open(dir); err == nil {
 		_ = df.Sync()
 		_ = df.Close()
@@ -227,14 +286,18 @@ func writeFileAtomicSync(dir, name string, data []byte, perm os.FileMode) error 
 // snapshotPersistedStateLocked must be called under s.mu.
 func (s *Server) snapshotPersistedStateLocked() persistedState {
 	ps := persistedState{
-		Version:    stateFileVersion,
-		WorldEpoch: s.worldEpoch,
-		NextPlayer: s.nextPlayer,
-		NextTeam:   s.nextTeam,
-		Season:     s.season,
-		HallOfFame: append([]SeasonRecord(nil), s.hallOfFame...),
-		Players:    make(map[string]persistedPlayer, len(s.players)),
-		Teams:      make(map[uint32]TeamInfo, len(s.teams)),
+		Version:      stateFileVersion,
+		WorldEpoch:   s.worldEpoch,
+		NextPlayer:   s.nextPlayer,
+		NextTeam:     s.nextTeam,
+		NextUGC:      s.nextUGC,
+		Season:       s.season,
+		HallOfFame:   append([]SeasonRecord(nil), s.hallOfFame...),
+		Players:      make(map[string]persistedPlayer, len(s.players)),
+		Teams:        make(map[uint32]TeamInfo, len(s.teams)),
+		TeamExtras:   make(map[uint32]teamExtra, len(s.teamExtras)),
+		UGCOwners:    make(map[uint64]uint32, len(s.ugcOwners)),
+		MercProfiles: make(map[uint32]mercenaryProfile, len(s.mercProfiles)),
 	}
 	for k, p := range s.players {
 		ps.Players[strings.ToLower(k)] = persistedPlayer{
@@ -247,33 +310,126 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 	for id, tm := range s.teams {
 		ps.Teams[id] = tm
 	}
+	for id, ex := range s.teamExtras {
+		if ex == nil {
+			continue
+		}
+		cp := cloneTeamExtra(ex)
+		cp.emblem = nil
+		ps.TeamExtras[id] = *cp
+	}
+	for uid, owner := range s.ugcOwners {
+		ps.UGCOwners[uid] = owner
+	}
+	for pid, mp := range s.mercProfiles {
+		if mp == nil {
+			continue
+		}
+		ps.MercProfiles[pid] = *cloneMercenaryProfile(mp)
+	}
 	return ps
 }
 
-// persistSnapshot writes a state snapshot to disk outside s.mu, serialized by persistMu.
-func (s *Server) persistSnapshot(ps persistedState) error {
+// persistSnapshot writes a state snapshot to disk outside s.mu, serialized by persistMu,
+// rejecting stale generations so out-of-order writers can never regress state.json.
+func (s *Server) persistSnapshot(ps persistedState, gen uint64) error {
 	if s.store == nil {
 		return nil
 	}
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
+	if gen > 0 && gen <= s.lastWrittenGen {
+		return nil
+	}
 	if err := s.store.saveState(ps); err != nil {
 		s.cfg.Logger.Printf("world persist state failed: %v", err)
 		return err
 	}
+	if gen > s.lastWrittenGen {
+		s.lastWrittenGen = gen
+	}
 	return nil
 }
 
-// persistStateWhileUnlocking snapshots under s.mu, unlocks s.mu for disk I/O, then re-locks s.mu.
+// markStateDirtyLocked increments stateGen and schedules an async coalesced flush when
+// the server is running; when not started (e.g. unit tests) it returns true so callers
+// can flush synchronously. Must be called under s.mu.
+func (s *Server) markStateDirtyLocked() bool {
+	s.stateGen++
+	if s.store == nil {
+		return false
+	}
+	if !s.started || s.persistWake == nil {
+		return true
+	}
+	s.persistDirty = true
+	select {
+	case s.persistWake <- struct{}{}:
+	default:
+	}
+	return false
+}
+
+// persistStateWhileUnlocking queues a coalesced background write when the server is running
+// (never blocking the single UDP loop on disk fsync), or writes synchronously before Start().
 func (s *Server) persistStateWhileUnlocking() error {
 	if s.store == nil {
 		return nil
 	}
+	if !s.markStateDirtyLocked() {
+		return nil
+	}
+	gen := s.stateGen
 	snap := s.snapshotPersistedStateLocked()
 	s.mu.Unlock()
-	err := s.persistSnapshot(snap)
+	err := s.persistSnapshot(snap, gen)
 	s.mu.Lock()
 	return err
+}
+
+func (s *Server) flushDirtyState() {
+	if s.store == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.persistDirty {
+		s.mu.Unlock()
+		return
+	}
+	gen := s.stateGen
+	snap := s.snapshotPersistedStateLocked()
+	s.persistDirty = false
+	s.mu.Unlock()
+	if err := s.persistSnapshot(snap, gen); err != nil {
+		// Re-mark dirty so a subsequent tick or shutdown retries.
+		s.mu.Lock()
+		if !s.persistDirty {
+			s.persistDirty = true
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *Server) persistLoop() {
+	defer s.wg.Done()
+	const coalesceWindow = 500 * time.Millisecond
+	for {
+		select {
+		case <-s.persistStop:
+			s.flushDirtyState()
+			return
+		case <-s.persistWake:
+			t := time.NewTimer(coalesceWindow)
+			select {
+			case <-s.persistStop:
+				t.Stop()
+				s.flushDirtyState()
+				return
+			case <-t.C:
+				s.flushDirtyState()
+			}
+		}
+	}
 }
 
 // persistBlobWhileUnlocking writes an ACData/emblem blob outside s.mu, then re-locks s.mu.
@@ -291,4 +447,38 @@ func (s *Server) persistBlobWhileUnlocking(subdir string, playerID uint32, data 
 		s.cfg.Logger.Printf("world persist %s failed: %v", subdir, err)
 	}
 	return err
+}
+
+func (s *Server) persistBlob64WhileUnlocking(subdir string, id uint64, data []byte) error {
+	if s.store == nil {
+		if subdir == "ugc" && id != 0 && len(s.ugcMemBlobs) < 256 {
+			s.ugcMemBlobs[id] = append([]byte(nil), data...)
+		}
+		return nil
+	}
+	cp := append([]byte(nil), data...)
+	s.mu.Unlock()
+	s.persistMu.Lock()
+	err := s.store.saveBlob64(subdir, id, cp)
+	s.persistMu.Unlock()
+	s.mu.Lock()
+	if err != nil {
+		s.cfg.Logger.Printf("world persist %s failed: %v", subdir, err)
+	}
+	return err
+}
+
+func (s *Server) loadBlob64WhileUnlocking(subdir string, id uint64, maxBytes int) []byte {
+	if s.store == nil {
+		if subdir == "ugc" {
+			return append([]byte(nil), s.ugcMemBlobs[id]...)
+		}
+		return nil
+	}
+	s.mu.Unlock()
+	s.persistMu.Lock()
+	b := s.store.loadBlob64(subdir, id, maxBytes)
+	s.persistMu.Unlock()
+	s.mu.Lock()
+	return b
 }

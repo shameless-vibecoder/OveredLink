@@ -61,16 +61,18 @@ type PilotCardSummary struct {
 
 // WorldStatus is exported to /api/world/status and /api/stats.
 type WorldStatus struct {
-	Enabled          bool           `json:"enabled"`
-	WorldEpoch       string         `json:"world_epoch,omitempty"`
-	OnlinePilots     int            `json:"online_pilots"`
-	RegisteredPilots int            `json:"registered_pilots"`
-	Teams            int            `json:"teams"`
-	Season           SeasonState    `json:"season"`
-	ActiveBosses     []BossWindow   `json:"active_bosses"`
-	UpcomingBosses   []BossWindow   `json:"upcoming_bosses"`
-	TopTeams         []TeamSummary  `json:"top_teams"`
-	HallOfFame       []SeasonRecord `json:"hall_of_fame,omitempty"`
+	Enabled           bool           `json:"enabled"`
+	WorldEpoch        string         `json:"world_epoch,omitempty"`
+	OnlinePilots      int            `json:"online_pilots"`
+	RegisteredPilots  int            `json:"registered_pilots"`
+	Teams             int            `json:"teams"`
+	ActiveMercenaries int            `json:"active_mercenaries"`
+	ActiveSessions    int            `json:"active_sessions"`
+	Season            SeasonState    `json:"season"`
+	ActiveBosses      []BossWindow   `json:"active_bosses"`
+	UpcomingBosses    []BossWindow   `json:"upcoming_bosses"`
+	TopTeams          []TeamSummary  `json:"top_teams"`
+	HallOfFame        []SeasonRecord `json:"hall_of_fame,omitempty"`
 }
 
 // DefaultBossCatalog lists Armored Core V's iconic Extra / World Boss encounters.
@@ -261,10 +263,14 @@ func (s *Server) topTeamsLocked(limit int) []TeamSummary {
 func (s *Server) StatusSnapshot() WorldStatus {
 	now := time.Now().UTC()
 	var persistSnap *persistedState
+	var persistGen uint64
 	s.mu.Lock()
 	if s.ensureSeasonCurrentLocked(now) && s.store != nil {
-		cp := s.snapshotPersistedStateLocked()
-		persistSnap = &cp
+		if s.markStateDirtyLocked() {
+			cp := s.snapshotPersistedStateLocked()
+			persistSnap = &cp
+			persistGen = s.stateGen
+		}
 	}
 	online := 0
 	for _, ss := range s.sessions {
@@ -272,22 +278,26 @@ func (s *Server) StatusSnapshot() WorldStatus {
 			online++
 		}
 	}
+	s.sweepExpiredMercenariesLocked(now)
+	s.sweepExpiredSessionsLocked(now)
 	active, upcoming := s.bossScheduleAt(now)
 	st := WorldStatus{
-		Enabled:          true,
-		WorldEpoch:       s.worldEpoch,
-		OnlinePilots:     online,
-		RegisteredPilots: len(s.players),
-		Teams:            len(s.teams),
-		Season:           s.season,
-		ActiveBosses:     active,
-		UpcomingBosses:   upcoming,
-		TopTeams:         s.topTeamsLocked(10),
-		HallOfFame:       append([]SeasonRecord(nil), s.hallOfFame...),
+		Enabled:           true,
+		WorldEpoch:        s.worldEpoch,
+		OnlinePilots:      online,
+		RegisteredPilots:  len(s.players),
+		Teams:             len(s.teams),
+		ActiveMercenaries: len(s.mercenaries),
+		ActiveSessions:    len(s.matchingSessions) + len(s.battleSessions),
+		Season:            s.season,
+		ActiveBosses:      active,
+		UpcomingBosses:    upcoming,
+		TopTeams:          s.topTeamsLocked(10),
+		HallOfFame:        append([]SeasonRecord(nil), s.hallOfFame...),
 	}
 	s.mu.Unlock()
 	if persistSnap != nil {
-		_ = s.persistSnapshot(*persistSnap)
+		_ = s.persistSnapshot(*persistSnap, persistGen)
 	}
 	return st
 }

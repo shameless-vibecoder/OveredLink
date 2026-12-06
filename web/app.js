@@ -872,7 +872,11 @@ function renderWorldOps(w) {
   s1.textContent = seas.name || `Season ${seas.number || 1}`;
   const s2 = document.createElement('div'); s2.className = 'quiet';
   s2.textContent = `${fmtCountdown(seas.end_unix || 0)} · ${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
-  sBox.append(s1, s2);
+  const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
+  const mercN = worldData.active_mercenaries || 0;
+  const sessN = worldData.active_sessions || 0;
+  s3.textContent = `${mercN} mercenar${mercN === 1 ? 'y' : 'ies'} ready · ${sessN} active session${sessN === 1 ? '' : 's'}`;
+  sBox.append(s1, s2, s3);
   if (Array.isArray(worldData.hall_of_fame) && worldData.hall_of_fame.length) {
     const last = worldData.hall_of_fame[worldData.hall_of_fame.length - 1];
     const h = document.createElement('div'); h.className = 'quiet'; h.style.marginTop = '6px';

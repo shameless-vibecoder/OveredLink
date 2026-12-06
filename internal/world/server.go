@@ -11,7 +11,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +30,7 @@ type Config struct {
 	PublishBossMissions               bool
 	BossCatalog                       []BossSpec
 	TicketVerifier                    func(ticket []byte) (onlineID string, ok bool)
+	TicketVerifierWithSession         func(ticket, sessionKey []byte) (onlineID string, ok bool)
 	AllowUnverifiedTickets            bool
 	Verbose                           bool
 	Logger                            *log.Logger
@@ -87,6 +87,13 @@ type Server struct {
 	cfg                  Config
 	mu                   sync.Mutex
 	persistMu            sync.Mutex
+	stateGen             uint64
+	lastWrittenGen       uint64
+	persistDirty         bool
+	persistWake          chan struct{}
+	persistStop          chan struct{}
+	pwFails              map[pwFailKey]*pwFailBucket
+	mercMsgCooldown      map[mercMsgKey]time.Time
 	store                *worldStore
 	worldEpoch           string
 	season               SeasonState
@@ -101,7 +108,19 @@ type Server struct {
 	players              map[string]*player
 	playersByID          map[uint32]*player
 	teams                map[uint32]TeamInfo
+	teamExtras           map[uint32]*teamExtra
+	ugcOwners            map[uint64]uint32
+	ugcMemBlobs          map[uint64][]byte
+	mercenaries          map[uint32]*mercenaryListing
+	mercProfiles         map[uint32]*mercenaryProfile
+	gameSessions         map[uint64]*gameSession
+	battleSessions       map[uint64]*battleSession
+	matchingSessions     map[uint64]*matchingSession
 	nextPlayer, nextTeam uint32
+	nextUGC              uint64
+	nextGameSession      uint64
+	nextBattleSession    uint64
+	nextMatchingSession  uint64
 	wg                   sync.WaitGroup
 }
 
@@ -119,7 +138,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.GameAddr == "" {
 		cfg.GameAddr = "127.0.0.1:50018"
 	}
-	if cfg.TicketVerifier == nil && !cfg.AllowUnverifiedTickets &&
+	if cfg.TicketVerifier == nil && cfg.TicketVerifierWithSession == nil && !cfg.AllowUnverifiedTickets &&
 		(!isLoopbackListenAddr(cfg.GateAddr) || !isLoopbackListenAddr(cfg.GameAddr)) {
 		return nil, fmt.Errorf("refusing to bind World Server publicly without TicketVerifier (bind loopback or set AllowUnverifiedTickets for private LAN/dev)")
 	}
@@ -141,22 +160,33 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	srv := &Server{
-		cfg:           cfg,
-		store:         st,
-		worldEpoch:    newWorldEpoch(),
-		season:        defaultSeason(time.Now().UTC(), cfg.SeasonDays),
-		connections:   make(map[net.Conn]string),
-		gateConnsByIP: make(map[string]int),
-		sessions:      make(map[uint64]*session),
-		sessionsByIP:  make(map[string]int),
-		players:       make(map[string]*player),
-		playersByID:   make(map[uint32]*player),
-		teams:         make(map[uint32]TeamInfo),
+		cfg:              cfg,
+		store:            st,
+		worldEpoch:       newWorldEpoch(),
+		season:           defaultSeason(time.Now().UTC(), cfg.SeasonDays),
+		connections:      make(map[net.Conn]string),
+		gateConnsByIP:    make(map[string]int),
+		sessions:         make(map[uint64]*session),
+		sessionsByIP:     make(map[string]int),
+		players:          make(map[string]*player),
+		playersByID:      make(map[uint32]*player),
+		teams:            make(map[uint32]TeamInfo),
+		teamExtras:       make(map[uint32]*teamExtra),
+		ugcOwners:        make(map[uint64]uint32),
+		ugcMemBlobs:      make(map[uint64][]byte),
+		mercenaries:      make(map[uint32]*mercenaryListing),
+		mercProfiles:     make(map[uint32]*mercenaryProfile),
+		gameSessions:     make(map[uint64]*gameSession),
+		battleSessions:   make(map[uint64]*battleSession),
+		matchingSessions: make(map[uint64]*matchingSession),
+		pwFails:          make(map[pwFailKey]*pwFailBucket),
+		mercMsgCooldown:  make(map[mercMsgKey]time.Time),
 	}
 	if loaded != nil {
 		srv.worldEpoch = loaded.WorldEpoch
 		srv.nextPlayer = loaded.NextPlayer
 		srv.nextTeam = loaded.NextTeam
+		srv.nextUGC = loaded.NextUGC
 		srv.season = loaded.Season
 		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
 		for k, pp := range loaded.Players {
@@ -167,7 +197,7 @@ func New(cfg Config) (*Server, error) {
 				emblemUGC:    pp.EmblemUGC,
 				lastSeenUnix: pp.LastSeenUnix,
 				acData:       st.loadBlob("acdata", pp.Info.F1, maxACDataBytes),
-				emblem:       st.loadBlob("emblems", pp.Info.F1, maxACDataBytes),
+				emblem:       st.loadBlob("emblems", pp.Info.F1, maxEmblemBytes),
 			}
 			srv.players[key] = p
 			if p.info.F1 != 0 {
@@ -176,10 +206,26 @@ func New(cfg Config) (*Server, error) {
 		}
 		for id, tm := range loaded.Teams {
 			srv.teams[id] = normalizeTeamInfo(tm)
+			var ex teamExtra
+			if lex, ok := loaded.TeamExtras[id]; ok {
+				ex = *cloneTeamExtra(&lex)
+			}
+			ex.emblem = st.loadBlob("team_emblems", id, maxEmblemBytes)
+			if ex.EmblemUGC == 0 && tm.F6 != 0 {
+				ex.EmblemUGC = tm.F6
+			}
+			srv.teamExtras[id] = &ex
+		}
+		for uid, owner := range loaded.UGCOwners {
+			srv.ugcOwners[uid] = owner
+		}
+		for pid, mp := range loaded.MercProfiles {
+			srv.mercProfiles[pid] = cloneMercenaryProfile(&mp)
 		}
 	}
 	if srv.ensureSeasonCurrentLocked(time.Now().UTC()) || (st != nil && loaded == nil) {
-		if err := srv.persistSnapshot(srv.snapshotPersistedStateLocked()); err != nil {
+		srv.stateGen++
+		if err := srv.persistSnapshot(srv.snapshotPersistedStateLocked(), srv.stateGen); err != nil {
 			return nil, fmt.Errorf("world initial persist failed: %w", err)
 		}
 	}
@@ -222,9 +268,12 @@ func (s *Server) Start() error {
 	s.game = game
 	s.gate = gate
 	s.started = true
-	s.wg.Add(2)
+	s.persistWake = make(chan struct{}, 1)
+	s.persistStop = make(chan struct{})
+	s.wg.Add(3)
 	go s.acceptLoop()
 	go s.gameLoop()
+	go s.persistLoop()
 	return nil
 }
 func (s *Server) GateAddr() net.Addr {
@@ -255,6 +304,9 @@ func (s *Server) Close() error {
 		}
 		for c := range s.connections {
 			c.Close()
+		}
+		if s.persistStop != nil {
+			close(s.persistStop)
 		}
 	}
 	s.mu.Unlock()
@@ -523,7 +575,17 @@ func (s *Server) serveGate(c net.Conn, ip string) {
 			if stage != 2 || len(r.Body) == 0 || len(r.Body) > maxGateTicketSize {
 				return
 			}
-			if s.cfg.TicketVerifier != nil {
+			if s.cfg.TicketVerifierWithSession != nil {
+				id, ok := s.cfg.TicketVerifierWithSession(r.Body, key)
+				id = cleanIdentity([]byte(id))
+				if !ok || id == "" {
+					if s.cfg.Verbose {
+						s.cfg.Logger.Printf("gate cmd=3 cryptographic ticket verification failed")
+					}
+					return
+				}
+				identity = id
+			} else if s.cfg.TicketVerifier != nil {
 				id, ok := s.cfg.TicketVerifier(r.Body)
 				id = cleanIdentity([]byte(id))
 				if !ok || id == "" {
@@ -568,6 +630,21 @@ func (s *Server) deleteSessionLocked(id uint64, ss *session) {
 			delete(s.sessionsByIP, ss.sourceIP)
 		} else {
 			s.sessionsByIP[ss.sourceIP] = n
+		}
+	}
+	if ss != nil && ss.identity != "" {
+		// Clean up ephemeral listings/sessions only if this pilot has no other live session.
+		hasOther := false
+		for _, other := range s.sessions {
+			if other != nil && strings.EqualFold(other.identity, ss.identity) {
+				hasOther = true
+				break
+			}
+		}
+		if !hasOther {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				s.cleanupPlayerEphemeralLocked(p.info.F1)
+			}
 		}
 	}
 }
@@ -705,29 +782,40 @@ func (s *Server) gameLoop() {
 			s.mu.Unlock()
 			return
 		}
-		for id, ss := range s.sessions {
-			ttl := idleSessionTTL
-			if ss.peer == nil {
-				ttl = unboundSessionTTL
-			}
-			if now.Sub(ss.lastSeen) > ttl {
-				s.deleteSessionLocked(id, ss)
-				continue
-			}
-			packets, closed := ss.conn.Tick(now)
-			if closed {
-				s.deleteSessionLocked(id, ss)
-				continue
-			}
-			s.sendPackets(ss, packets)
-			if ss.peer != nil && now.Sub(ss.lastSent) > 25*time.Second {
-				if hb, ok := ss.conn.Keepalive(); ok {
-					s.sendPackets(ss, []FSDPPacket{hb})
-				}
-			}
-		}
+		s.safeSweepLocked(now)
 		s.mu.Unlock()
 	}
+}
+
+func (s *Server) safeSweepLocked(now time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.cfg.Logger.Printf("game sweep panic recovered: %v", r)
+		}
+	}()
+	for id, ss := range s.sessions {
+		ttl := idleSessionTTL
+		if ss.peer == nil {
+			ttl = unboundSessionTTL
+		}
+		if now.Sub(ss.lastSeen) > ttl {
+			s.deleteSessionLocked(id, ss)
+			continue
+		}
+		packets, closed := ss.conn.Tick(now)
+		if closed {
+			s.deleteSessionLocked(id, ss)
+			continue
+		}
+		s.sendPackets(ss, packets)
+		if ss.peer != nil && now.Sub(ss.lastSent) > 25*time.Second {
+			if hb, ok := ss.conn.Keepalive(); ok {
+				s.sendPackets(ss, []FSDPPacket{hb})
+			}
+		}
+	}
+	s.sweepExpiredMercenariesLocked(now.UTC())
+	s.sweepExpiredSessionsLocked(now.UTC())
 }
 
 func (s *Server) safeHandleDatagram(b []byte, peer *net.UDPAddr) {
@@ -1102,9 +1190,14 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			F38: UpdateDateInfo{F4: now},
 		})
 		s.teams[team.F1] = team
+		if len(q.F8) > 0 {
+			salt, hash := hashTeamPassword(trimField(q.F8, maxPlayerFieldBytes))
+			s.teamExtras[team.F1] = &teamExtra{PasswordSalt: salt, PasswordHash: hash}
+		}
 		p.info.F3 = team.F1
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			delete(s.teams, team.F1)
+			delete(s.teamExtras, team.F1)
 			p.info.F3 = 0
 			s.nextTeam = prevNextTeam
 			return rpcError(), false
@@ -1128,15 +1221,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if !decode(&q) {
 			return rpcError(), false
 		}
-		ids := make([]uint32, 0, len(s.teams))
-		for id := range s.teams {
-			ids = append(ids, id)
-		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		if len(ids) > maxSearchTeamResults {
-			ids = ids[:maxSearchTeamResults]
-		}
-		return marshalOK(SearchTeamIDList{F1: ids}), false
+		return marshalOK(SearchTeamIDList{F1: s.filterTeamIDsLocked(q.F3)}), false
 	case 1043:
 		var q RequestGetWorldIDList
 		if !decode(&q) {
@@ -1188,8 +1273,8 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		}
 		// PlayerEmblem::IsInitialized (0x017587A8, mask 0x7) requires F1..F3.
 		return marshalOK(PlayerEmblem{F1: nonNilBytes(p.emblem), F2: p.emblemUGC, F3: false}), false
-	case 1061, 1109:
-		// Verified empty-response callbacks (slot[3]=0x01875648).
+	case 1109:
+		// Verified empty-response callback (slot[3]=0x01875648, RequestRegisterGarageCustomInfo).
 		return OKResponse(nil), false
 	case 1074:
 		var q RequestGetACData
@@ -1281,6 +1366,15 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 	case 1162:
 		return OKResponse(nil), true
 	default:
+		if resp, disc, handled := s.dispatchTeamAndEmblem(ss, r); handled {
+			return resp, disc
+		}
+		if resp, disc, handled := s.dispatchMercenary(ss, r); handled {
+			return resp, disc
+		}
+		if resp, disc, handled := s.dispatchSessions(ss, r); handled {
+			return resp, disc
+		}
 		if !s.cfg.Verbose {
 			s.cfg.Logger.Printf("unknown RPC %d", r.ID)
 		}

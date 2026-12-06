@@ -108,6 +108,9 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldBossHours := fs.Int("world-boss-hours", 48, "World Boss rotation interval in hours")
 	worldAllBossWeekend := fs.Bool("world-all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
 	worldPublishBosses := fs.Bool("world-publish-bosses", false, "send active World Boss list on RPC 1131")
+	worldTicketPubKey := fs.String("world-ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify World Mode tickets")
+	worldTicketDigest := fs.String("world-ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto from key size)")
+	worldServiceID := fs.String("world-service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified World Mode tickets")
 	worldAllowUnverified := fs.Bool("world-allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	worldVerbose := fs.Bool("world-verbose", false, "log World Mode RPC dumps (dev only; may include pilot IDs)")
 
@@ -152,6 +155,25 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			Verbose:                *worldVerbose,
 			Logger:                 log.New(os.Stderr, "world: ", log.LstdFlags),
 		}
+		if *worldTicketPubKey != "" {
+			if *worldServiceID == "" {
+				return fmt.Errorf("world ticket verifier requires non-empty -world-service-id")
+			}
+			tpub, err := world.LoadTicketPublicKeyFile(*worldTicketPubKey)
+			if err != nil {
+				return fmt.Errorf("world ticket pubkey: %w", err)
+			}
+			verifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
+				Digest:            *worldTicketDigest,
+				ExpectedServiceID: *worldServiceID,
+			})
+			if err != nil {
+				return fmt.Errorf("world ticket verifier: %w", err)
+			}
+			wcfg.TicketVerifierWithSession = verifier
+		} else {
+			fmt.Fprintln(os.Stderr, "WARNING: World Mode running WITHOUT cryptographic RPCN ticket verification (dev/LAN only)")
+		}
 		ws, err = world.New(wcfg)
 		if err != nil {
 			return fmt.Errorf("world init: %w", err)
@@ -170,6 +192,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 
 		cfg.WorldStatusFn = func() any { return ws.StatusSnapshot() }
 		cfg.PilotLookupFn = func(name string) any { return ws.LookupPilotCard(name) }
+		cfg.WorldPubKeyPEM = world.PublicKeyPEM(&priv.PublicKey)
 	}
 
 	s, err := psnr.New(cfg)
@@ -232,6 +255,9 @@ func runWorldOnly(args []string) error {
 	fs.IntVar(&cfg.BossRotateHours, "boss-hours", 48, "World Boss rotation interval in hours")
 	fs.BoolVar(&cfg.AllBossesWeekend, "all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
 	fs.BoolVar(&cfg.PublishBossMissions, "publish-bosses", false, "send active World Boss list on RPC 1131")
+	ticketPubKey := fs.String("ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify tickets")
+	ticketDigest := fs.String("ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto)")
+	serviceID := fs.String("service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified tickets")
 	fs.BoolVar(&cfg.AllowUnverifiedTickets, "allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	fs.BoolVar(&cfg.Verbose, "verbose", false, "log RPC IDs and raw protobuf dumps (dev only)")
 	if err := fs.Parse(args); err != nil {
@@ -243,6 +269,20 @@ func runWorldOnly(args []string) error {
 	}
 	cfg.PrivateKey = key
 	cfg.Logger = log.New(os.Stderr, "world: ", log.LstdFlags)
+	if *ticketPubKey != "" {
+		tpub, err := world.LoadTicketPublicKeyFile(*ticketPubKey)
+		if err != nil {
+			return fmt.Errorf("ticket pubkey: %w", err)
+		}
+		verifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
+			Digest:            *ticketDigest,
+			ExpectedServiceID: *serviceID,
+		})
+		if err != nil {
+			return fmt.Errorf("ticket verifier: %w", err)
+		}
+		cfg.TicketVerifierWithSession = verifier
+	}
 	s, err := world.New(cfg)
 	if err != nil {
 		return err

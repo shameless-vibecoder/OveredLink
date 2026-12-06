@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MIT
+package world
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/binary"
+	"testing"
+)
+
+func callRPCTest(t *testing.T, srv *Server, identity string, rpcID uint32, req any) (uint32, []byte) {
+	t.Helper()
+	var body []byte
+	if req != nil {
+		b, err := MarshalProto(req)
+		if err != nil {
+			t.Fatalf("MarshalProto RPC %d: %v", rpcID, err)
+		}
+		body = b
+	}
+	ss := &session{id: 1, identity: identity}
+	srv.mu.Lock()
+	resp, _ := srv.dispatch(ss, RPC{ID: rpcID, Correlation: 1, Body: body})
+	srv.mu.Unlock()
+	if len(resp) < 16 {
+		t.Fatalf("RPC %d short status prefix (%dB)", rpcID, len(resp))
+	}
+	status := binary.BigEndian.Uint32(resp[:4])
+	return status, resp[16:]
+}
+
+func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	srv, err := New(Config{PrivateKey: key, DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register three pilots: Alpha (leader), Bravo (member), Charlie (applicant)
+	for _, id := range []string{"Alpha", "Bravo", "Charlie"} {
+		st, _ := callRPCTest(t, srv, id, 1001, GetUserInfo{})
+		if st != 0 {
+			t.Fatalf("GetUserInfo(%s) status=%d", id, st)
+		}
+	}
+
+	// Alpha creates password-protected team "RavenNest"
+	st, body := callRPCTest(t, srv, "Alpha", 1006, CreateTeam{
+		F3: []byte("RavenNest"),
+		F4: []byte("RVN"),
+		F8: []byte("secret123"),
+	})
+	if st != 0 {
+		t.Fatalf("CreateTeam failed status=%d", st)
+	}
+	var alphaInfo UserInfo
+	if err := UnmarshalProto(body, &alphaInfo); err != nil || alphaInfo.F3 != 1 {
+		t.Fatalf("CreateTeam UserInfo: err=%v team=%d", err, alphaInfo.F3)
+	}
+
+	// Bravo cannot auto-join password-protected team
+	if st, _ := callRPCTest(t, srv, "Bravo", 1040, RequestJoinTeamForAutoType{F2: 1}); st == 0 {
+		t.Fatal("auto-join succeeded on password-protected team")
+	}
+	// Wrong password rejected
+	if st, _ := callRPCTest(t, srv, "Bravo", 1039, RequestJoinTeamForPasswordType{F2: 1, F3: []byte("wrong")}); st == 0 {
+		t.Fatal("wrong team password accepted")
+	}
+	// Correct password succeeds
+	if st, _ := callRPCTest(t, srv, "Bravo", 1039, RequestJoinTeamForPasswordType{F2: 1, F3: []byte("secret123")}); st != 0 {
+		t.Fatalf("password join failed status=%d", st)
+	}
+
+	// Bravo (non-leader) cannot call ModifyLeaderChangableTeamInfo (1041) or SwitchTeamLeader (1036)
+	if st, _ := callRPCTest(t, srv, "Bravo", 1041, ModifyLeaderChangableTeamInfo{F1: 1, F22: []byte("hacked")}); st == 0 {
+		t.Fatal("non-leader modified leader-only team info")
+	}
+	if st, _ := callRPCTest(t, srv, "Bravo", 1036, SwitchTeamLeader{F1: 1, F3: 2}); st == 0 {
+		t.Fatal("non-leader switched team leader")
+	}
+
+	// Bravo (member) CAN update member-changeable team info (1007) and team comment (1066)
+	if st, body := callRPCTest(t, srv, "Bravo", 1007, ModifyMemberChangableTeamInfo{
+		F1:  1,
+		F11: ColorARGB32{F1: 255, F2: 200, F3: 100, F4: 50},
+		F24: []byte("Sortie ready"),
+	}); st != 0 {
+		t.Fatalf("ModifyMemberChangableTeamInfo failed status=%d", st)
+	} else {
+		var ti TeamInfo
+		if err := UnmarshalProto(body, &ti); err != nil || string(ti.F17) != "Sortie ready" || ti.F12.F2 != 200 {
+			t.Fatalf("unexpected TeamInfo: err=%v F17=%q F12=%+v", err, ti.F17, ti.F12)
+		}
+	}
+	if st, _ := callRPCTest(t, srv, "Bravo", 1066, RequestUpdateTeamMemberComment{F1: 1, F3: []byte("Bring sniper cannons")}); st != 0 {
+		t.Fatalf("RequestUpdateTeamMemberComment failed status=%d", st)
+	}
+
+	// Charlie requests join (1014), Alpha approves via VoteJoinTeamRequest (1016)
+	if st, _ := callRPCTest(t, srv, "Charlie", 1014, RequestJoinTeam{F2: 1}); st != 0 {
+		t.Fatalf("RequestJoinTeam failed status=%d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1016, VoteJoinTeamRequest{F1: 1, F3: 3, F4: 1}); st != 0 {
+		t.Fatalf("VoteJoinTeamRequest approve failed status=%d", st)
+	}
+
+	// Verify batch lookups: GetUserInfoList (1023), GetUserInfoListByPlayerID (1024), GetTeamInfoList (1025), Search filter (1019)
+	st, body = callRPCTest(t, srv, "Alpha", 1023, GetUserInfoList{F1: [][]byte{[]byte("Alpha"), []byte("Charlie")}})
+	if st != 0 {
+		t.Fatalf("GetUserInfoList status=%d", st)
+	}
+	var uil UserInfoList
+	if err := UnmarshalProto(body, &uil); err != nil || len(uil.F1) != 2 || uil.F1[1].F3 != 1 {
+		t.Fatalf("GetUserInfoList unexpected: err=%v len=%d", err, len(uil.F1))
+	}
+	st, body = callRPCTest(t, srv, "Alpha", 1019, RequestSearchTeamIDList{F3: []byte("nest")})
+	if st != 0 {
+		t.Fatalf("SearchTeamIDList status=%d", st)
+	}
+	var sid SearchTeamIDList
+	if err := UnmarshalProto(body, &sid); err != nil || len(sid.F1) != 1 || sid.F1[0] != 1 {
+		t.Fatalf("SearchTeamIDList filter mismatch: %+v", sid.F1)
+	}
+
+	// Emblems & UGC: Alpha registers UGC emblem (1104), sets team emblem (1055), sets player emblem (1056)
+	embBytes := []byte("PNG_TEST_EMBLEM_DATA_1234567890")
+	st, body = callRPCTest(t, srv, "Alpha", 1104, RequestRegisterEmblem{F2: embBytes})
+	if st != 0 {
+		t.Fatalf("RequestRegisterEmblem status=%d", st)
+	}
+	var regUGC RegisterdEmblemUGCID
+	if err := UnmarshalProto(body, &regUGC); err != nil || regUGC.F1 == 0 {
+		t.Fatalf("RegisterdEmblemUGCID invalid: err=%v id=%d", err, regUGC.F1)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1060, RequestCheckValidUGCID{F1: regUGC.F1}); st != 0 {
+		t.Fatalf("RequestCheckValidUGCID failed for valid ID %d", regUGC.F1)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1060, RequestCheckValidUGCID{F1: 999999}); st == 0 {
+		t.Fatal("RequestCheckValidUGCID accepted unknown UGC ID")
+	}
+
+	// Bravo cannot steal Alpha's UGC for Bravo's personal player emblem
+	if st, _ := callRPCTest(t, srv, "Bravo", 1061, RequestSetPlayerEmblemByUGCID{F2: regUGC.F1}); st == 0 {
+		t.Fatal("Bravo stole Alpha's private UGC for player emblem")
+	}
+	// Bravo (non-leader) CANNOT overwrite team emblem (1055 or 1062)
+	if st, _ := callRPCTest(t, srv, "Bravo", 1062, RequestSetTeamEmblemByUGCID{F1: 1, F3: regUGC.F1}); st == 0 {
+		t.Fatal("non-leader Bravo attached team emblem via 1062")
+	}
+	if st, _ := callRPCTest(t, srv, "Bravo", 1055, RequestSetTeamEmblem{F1: 1, F2: []byte("BAD")}); st == 0 {
+		t.Fatal("non-leader Bravo overwrote team emblem via 1055")
+	}
+	// Alpha (team leader & UGC owner) attaches UGC to their team via 1062
+	if st, body := callRPCTest(t, srv, "Alpha", 1062, RequestSetTeamEmblemByUGCID{F1: 1, F3: regUGC.F1}); st != 0 {
+		t.Fatalf("RequestSetTeamEmblemByUGCID failed status=%d", st)
+	} else {
+		var ti TeamInfo
+		if err := UnmarshalProto(body, &ti); err != nil || ti.F6 != regUGC.F1 {
+			t.Fatalf("team emblem UGC mismatch: err=%v F6=%d", err, ti.F6)
+		}
+	}
+	// Alpha sets personal emblem via 1056
+	playerEmb := []byte("PILOT_CREST_BYTES")
+	if st, _ := callRPCTest(t, srv, "Alpha", 1056, RequestSetPlayerEmblem{F2: playerEmb}); st != 0 {
+		t.Fatalf("RequestSetPlayerEmblem failed status=%d", st)
+	}
+
+	// Restart server from disk and verify team, password hash, comments, and emblems survived!
+	srv2, err := New(Config{PrivateKey: key, DataDir: dir})
+	if err != nil {
+		t.Fatalf("restart New: %v", err)
+	}
+	st, body = callRPCTest(t, srv2, "Alpha", 1053, RequestGetTeamEmblem{F1: 1})
+	if st != 0 {
+		t.Fatalf("RequestGetTeamEmblem after restart status=%d", st)
+	}
+	var te TeamEmblem
+	if err := UnmarshalProto(body, &te); err != nil || !bytes.Equal(te.F1, embBytes) || te.F2 != regUGC.F1 {
+		t.Fatalf("persisted TeamEmblem mismatch: err=%v len=%d ugc=%d", err, len(te.F1), te.F2)
+	}
+	st, body = callRPCTest(t, srv2, "Alpha", 1065, RequestGetTeamMemberCommentList{F2: 1})
+	if st != 0 {
+		t.Fatalf("RequestGetTeamMemberCommentList after restart status=%d", st)
+	}
+	var cl TeamMemberCommentList
+	if err := UnmarshalProto(body, &cl); err != nil || len(cl.F1) != 3 {
+		t.Fatalf("persisted comments len=%d err=%v", len(cl.F1), err)
+	}
+	foundBravoCmt := false
+	for _, c := range cl.F1 {
+		if c.F1 == 2 && string(c.F2) == "Bring sniper cannons" {
+			foundBravoCmt = true
+		}
+	}
+	if !foundBravoCmt {
+		t.Fatalf("Bravo comment lost across restart: %+v", cl.F1)
+	}
+
+	// Alpha leaves team -> Bravo automatically promoted to leader; Bravo leaves -> Charlie promoted; Charlie leaves -> team deleted
+	if st, _ := callRPCTest(t, srv2, "Alpha", 1021, RequestLeaveTeam{F2: 1}); st != 0 {
+		t.Fatalf("Alpha RequestLeaveTeam status=%d", st)
+	}
+	st, body = callRPCTest(t, srv2, "Bravo", 1005, GetTeamInfo{F2: 1})
+	var ti TeamInfo
+	if st != 0 || UnmarshalProto(body, &ti) != nil || !isTeamLeader(ti, 2) {
+		t.Fatalf("Bravo not promoted to leader: %+v", ti.F7)
+	}
+	// Bravo kicks Charlie via 1022
+	if st, _ := callRPCTest(t, srv2, "Bravo", 1022, RequestVoteKickTeamRequest{F1: 1, F3: 3, F4: 1}); st != 0 {
+		t.Fatalf("leader kick failed status=%d", st)
+	}
+	// Bravo leaves -> empty team removed
+	if st, _ := callRPCTest(t, srv2, "Bravo", 1021, RequestLeaveTeam{F2: 1}); st != 0 {
+		t.Fatalf("Bravo leave failed status=%d", st)
+	}
+	if len(srv2.teams) != 0 {
+		t.Fatalf("expected empty team deleted, remaining=%d", len(srv2.teams))
+	}
+}
+
+func TestPhase2SecurityHardeningAndAsyncPersist(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	srv, err := New(Config{
+		PrivateKey: key,
+		DataDir:    dir,
+		GateAddr:   "127.0.0.1:0",
+		GameAddr:   "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	callRPCTest(t, srv, "Owner", 1001, GetUserInfo{})
+	callRPCTest(t, srv, "Guesser", 1001, GetUserInfo{})
+	if st, _ := callRPCTest(t, srv, "Owner", 1006, CreateTeam{
+		F3: []byte("LockTeam"), F4: []byte("LCK"), F8: []byte("rightpw"),
+	}); st != 0 {
+		t.Fatalf("CreateTeam failed: %d", st)
+	}
+
+	// 1. Brute-force throttle: after teamPwMaxFails wrong guesses, even rightpw is locked out.
+	for i := 0; i < teamPwMaxFails; i++ {
+		if st, _ := callRPCTest(t, srv, "Guesser", 1039, RequestJoinTeamForPasswordType{
+			F2: 1, F3: []byte("wrongpw"),
+		}); st == 0 {
+			t.Fatalf("wrong password accepted on attempt %d", i)
+		}
+	}
+	if st, _ := callRPCTest(t, srv, "Guesser", 1039, RequestJoinTeamForPasswordType{
+		F2: 1, F3: []byte("rightpw"),
+	}); st == 0 {
+		t.Fatal("brute-force throttle failed to lock out after repeated wrong passwords")
+	}
+
+	// 2. Per-player UGC quota: maxUGCPerPlayer succeeds, next one fails.
+	for i := 0; i < maxUGCPerPlayer; i++ {
+		if st, _ := callRPCTest(t, srv, "Owner", 1104, RequestRegisterEmblem{F2: []byte("EMB")}); st != 0 {
+			t.Fatalf("UGC register %d failed: %d", i, st)
+		}
+	}
+	if st, _ := callRPCTest(t, srv, "Owner", 1104, RequestRegisterEmblem{F2: []byte("OVER")}); st == 0 {
+		t.Fatal("per-player UGC quota was bypassed")
+	}
+
+	// 3. Async coalesced persist flushes cleanly on Close() and survives reload.
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	srv2, err := New(Config{PrivateKey: key, DataDir: dir})
+	if err != nil {
+		t.Fatalf("reload after async Close failed: %v", err)
+	}
+	if _, ok := srv2.teams[1]; !ok {
+		t.Fatal("team lost after async persist Close() flush")
+	}
+	if len(srv2.ugcOwners) != maxUGCPerPlayer {
+		t.Fatalf("ugcOwners=%d want %d after reload", len(srv2.ugcOwners), maxUGCPerPlayer)
+	}
+}

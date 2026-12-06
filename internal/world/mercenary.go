@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: MIT
+package world
+
+import (
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	maxActiveMercenaries = 256
+	maxMercenaryMessages = 32
+	maxMercSearchResults = 32
+	maxMercRankResults   = 50
+	mercenaryTTL         = 2 * time.Minute
+	mercMsgMinInterval   = 5 * time.Second
+)
+
+type mercMsgKey struct {
+	senderID uint32
+	targetID uint32
+}
+
+type mercenaryListing struct {
+	playerID   uint32
+	onlineID   string
+	pilotName  string
+	fee        uint32
+	regionMode uint32
+	category   uint32
+	comment    []byte
+	registered time.Time
+	lastSeen   time.Time
+}
+
+type mercenaryMessage struct {
+	SenderID   uint32 `json:"sender_id"`
+	Kind       uint32 `json:"kind"`
+	SentUnix   int64  `json:"sent_unix"`
+	SenderName string `json:"sender_name"`
+	TeamName   string `json:"team_name,omitempty"`
+	Body       string `json:"body,omitempty"`
+	Extra      string `json:"extra,omitempty"`
+}
+
+type mercenaryProfile struct {
+	Rank     int32              `json:"rank"`
+	Sorties  uint32             `json:"sorties"`
+	Fee      uint32             `json:"fee,omitempty"`
+	Comment  string             `json:"comment,omitempty"`
+	Messages []mercenaryMessage `json:"messages,omitempty"`
+}
+
+func cloneMercenaryProfile(src *mercenaryProfile) *mercenaryProfile {
+	if src == nil {
+		return nil
+	}
+	cp := &mercenaryProfile{
+		Rank:    src.Rank,
+		Sorties: src.Sorties,
+		Fee:     src.Fee,
+		Comment: src.Comment,
+	}
+	if len(src.Messages) > 0 {
+		cp.Messages = append([]mercenaryMessage(nil), src.Messages...)
+	}
+	return cp
+}
+
+func (s *Server) ensureMercProfileLocked(playerID uint32) *mercenaryProfile {
+	mp := s.mercProfiles[playerID]
+	if mp == nil {
+		mp = &mercenaryProfile{Rank: 1}
+		s.mercProfiles[playerID] = mp
+	}
+	return mp
+}
+
+func (s *Server) sweepExpiredMercenariesLocked(now time.Time) {
+	for pid, m := range s.mercenaries {
+		if now.Sub(m.lastSeen) > mercenaryTTL {
+			delete(s.mercenaries, pid)
+		}
+	}
+}
+
+func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
+	decode := func(m any) bool { return UnmarshalProto(r.Body, m) == nil }
+	now := time.Now().UTC()
+
+	switch r.ID {
+	case 1133: // RequestRegisterMercenary
+		var q RequestRegisterMercenary
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			return rpcError(), false, true
+		}
+		s.sweepExpiredMercenariesLocked(now)
+		if _, exists := s.mercenaries[p.info.F1]; !exists && len(s.mercenaries) >= maxActiveMercenaries {
+			return rpcError(), false, true
+		}
+		cmt := trimField(q.F5, maxTeamCommentBytes)
+		s.mercenaries[p.info.F1] = &mercenaryListing{
+			playerID:   p.info.F1,
+			onlineID:   string(p.info.F2),
+			pilotName:  string(p.info.F4),
+			fee:        q.F2,
+			regionMode: q.F3,
+			category:   q.F4,
+			comment:    cmt,
+			registered: now,
+			lastSeen:   now,
+		}
+		prevProf := cloneMercenaryProfile(s.mercProfiles[p.info.F1])
+		mp := s.ensureMercProfileLocked(p.info.F1)
+		mp.Fee = q.F2
+		mp.Comment = string(cmt)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			if prevProf != nil {
+				s.mercProfiles[p.info.F1] = prevProf
+			} else {
+				delete(s.mercProfiles, p.info.F1)
+			}
+			delete(s.mercenaries, p.info.F1)
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1143: // RequestContinueMercenaryRegistrationTask
+		var q RequestContinueMercenaryRegistrationTask
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil {
+			return rpcError(), false, true
+		}
+		if m := s.mercenaries[p.info.F1]; m != nil {
+			m.lastSeen = now
+		}
+		return OKResponse(nil), false, true
+
+	case 1134: // RequestUnregisterMercenary
+		var q RequestUnregisterMercenary
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		if p := s.lookupPlayer(ss.identity); p != nil {
+			delete(s.mercenaries, p.info.F1)
+		}
+		return OKResponse(nil), false, true
+
+	case 1099: // RequestGetMercenaryData
+		var q RequestGetMercenaryData
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		pid := q.F2
+		if pid == 0 {
+			pid = q.F1
+		}
+		p := s.playersByID[pid]
+		if p == nil {
+			return marshalOK(MercenaryData{F1: []byte{}}), false, true
+		}
+		return marshalOK(MercenaryData{F1: nonNilBytes(p.acData)}), false, true
+
+	case 1135: // RequestSearchMercenary
+		var q RequestSearchMercenary
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		s.sweepExpiredMercenariesLocked(now)
+		exclude := make(map[uint32]bool, len(q.F8))
+		for _, exID := range q.F8 {
+			exclude[exID] = true
+		}
+		needle := strings.ToLower(strings.TrimSpace(string(q.F3)))
+		selfPID := uint32(0)
+		if self := s.lookupPlayer(ss.identity); self != nil {
+			selfPID = self.info.F1
+		}
+		list := make([]*mercenaryListing, 0, len(s.mercenaries))
+		for _, m := range s.mercenaries {
+			if m.playerID == selfPID || exclude[m.playerID] {
+				continue
+			}
+			if needle != "" &&
+				!strings.Contains(strings.ToLower(m.onlineID), needle) &&
+				!strings.Contains(strings.ToLower(m.pilotName), needle) {
+				continue
+			}
+			list = append(list, m)
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if !list[i].lastSeen.Equal(list[j].lastSeen) {
+				return list[i].lastSeen.After(list[j].lastSeen)
+			}
+			return list[i].playerID < list[j].playerID
+		})
+		if len(list) > maxMercSearchResults {
+			list = list[:maxMercSearchResults]
+		}
+		out := make([]SearchMercenaryResult, 0, len(list))
+		for _, m := range list {
+			var rank uint32 = 1
+			var sorties uint32
+			if mp := s.mercProfiles[m.playerID]; mp != nil {
+				if mp.Rank > 0 {
+					rank = uint32(mp.Rank)
+				}
+				sorties = mp.Sorties
+			}
+			out = append(out, SearchMercenaryResult{
+				F1:  m.playerID,
+				F2:  nonNilBytes([]byte(m.onlineID)),
+				F3:  nonNilBytes([]byte(m.pilotName)),
+				F4:  nonNilBytes(m.comment),
+				F5:  rank,
+				F6:  m.fee,
+				F7:  m.regionMode,
+				F8:  m.category,
+				F9:  dateTimeFrom(m.registered),
+				F10: sorties,
+			})
+		}
+		return marshalOK(SearchMercenaryResultList{F8: out}), false, true
+
+	case 1115: // RequestSendMessageToMercenary
+		var q RequestSendMessageToMercenary
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		sender := s.getOrCreatePlayer(ss.identity)
+		if sender == nil {
+			return rpcError(), false, true
+		}
+		target := s.playersByID[q.F2]
+		if target == nil || target.info.F1 == sender.info.F1 {
+			return rpcError(), false, true
+		}
+		// Enforce per-(sender, target) cooldown to prevent inbox flood/eviction.
+		if len(s.mercMsgCooldown) > 4096 {
+			for k, ts := range s.mercMsgCooldown {
+				if now.Sub(ts) >= mercMsgMinInterval {
+					delete(s.mercMsgCooldown, k)
+				}
+			}
+		}
+		mk := mercMsgKey{senderID: sender.info.F1, targetID: target.info.F1}
+		if last, ok := s.mercMsgCooldown[mk]; ok && now.Sub(last) < mercMsgMinInterval {
+			return rpcError(), false, true
+		}
+		teamName := ""
+		if sender.info.F3 != 0 {
+			if tm, ok := s.teams[sender.info.F3]; ok {
+				teamName = string(tm.F3)
+			}
+		}
+		prevProf := cloneMercenaryProfile(s.mercProfiles[target.info.F1])
+		mp := s.ensureMercProfileLocked(target.info.F1)
+		kind := uint32(1)
+		if len(q.F3) > 0 {
+			kind = q.F3[0].F2
+		}
+		mp.Messages = append(mp.Messages, mercenaryMessage{
+			SenderID:   sender.info.F1,
+			Kind:       kind,
+			SentUnix:   now.Unix(),
+			SenderName: string(sender.info.F4),
+			TeamName:   teamName,
+			Body:       string(sender.info.F2),
+		})
+		if len(mp.Messages) > maxMercenaryMessages {
+			mp.Messages = mp.Messages[len(mp.Messages)-maxMercenaryMessages:]
+		}
+		s.mercMsgCooldown[mk] = now
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			if prevProf != nil {
+				s.mercProfiles[target.info.F1] = prevProf
+			} else {
+				delete(s.mercProfiles, target.info.F1)
+			}
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1116: // RequestGetMercenaryMessageList
+		var q RequestGetMercenaryMessageList
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil {
+			return marshalOK(GetMercenaryMessageInfoList{}), false, true
+		}
+		mp := s.mercProfiles[p.info.F1]
+		if mp == nil || len(mp.Messages) == 0 {
+			return marshalOK(GetMercenaryMessageInfoList{}), false, true
+		}
+		out := make([]GetMercenaryMessageInfo, 0, len(mp.Messages))
+		for _, m := range mp.Messages {
+			out = append(out, GetMercenaryMessageInfo{
+				F1: m.SenderID,
+				F2: m.Kind,
+				F3: dateTimeFrom(time.Unix(m.SentUnix, 0).UTC()),
+				F4: nonNilBytes([]byte(m.SenderName)),
+				F5: nonNilBytes([]byte(m.TeamName)),
+				F6: nonNilBytes([]byte(m.Body)),
+				F7: nonNilBytes([]byte(m.Extra)),
+			})
+		}
+		return marshalOK(GetMercenaryMessageInfoList{F1: out}), false, true
+
+	case 1108: // RequestGetMercenaryRank
+		var q RequestGetMercenaryRank
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		pid := q.F2
+		if pid == 0 {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				pid = p.info.F1
+			}
+		}
+		rank := int32(1)
+		if mp := s.mercProfiles[pid]; mp != nil && mp.Rank > 0 {
+			rank = mp.Rank
+		}
+		return marshalOK(MercenaryRankInfo{F1: rank}), false, true
+
+	case 1121: // RequestGetMercenaryRankingInfoList
+		var q RequestGetMercenaryRankingInfoList
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		entries := s.buildMercenaryRankingsLocked()
+		start := int(q.F2)
+		if start < 0 || start >= len(entries) {
+			return marshalOK(MercenaryRankingInfoList{}), false, true
+		}
+		count := int(q.F3)
+		if count <= 0 || count > maxMercRankResults {
+			count = maxMercRankResults
+		}
+		end := min(start+count, len(entries))
+		return marshalOK(MercenaryRankingInfoList{F1: entries[start:end]}), false, true
+
+	case 1122: // RequestGetSelfMercenaryRankingInfo
+		var q RequestGetSelfMercenaryRankingInfo
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil {
+			return rpcError(), false, true
+		}
+		mp := s.mercProfiles[p.info.F1]
+		var rank int32 = 1
+		var sorties uint32
+		var comment []byte
+		if mp != nil {
+			if mp.Rank > 0 {
+				rank = mp.Rank
+			}
+			sorties = mp.Sorties
+			comment = []byte(mp.Comment)
+		}
+		return marshalOK(MercenaryRankingInfo{
+			F1: p.info.F1,
+			F2: nonNilBytes(p.info.F2),
+			F3: nonNilBytes(p.info.F4),
+			F4: rank,
+			F6: sorties,
+			F7: nonNilBytes(comment),
+		}), false, true
+
+	case 1161: // RequestGetUsableNpcMercenaryList
+		var q RequestGetUsableNpcMercenaryList
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		return marshalOK(UsableNpcMercenaryList{}), false, true
+	}
+	return nil, false, false
+}
+
+func (s *Server) buildMercenaryRankingsLocked() []MercenaryRankingInfo {
+	out := make([]MercenaryRankingInfo, 0, len(s.mercProfiles))
+	for pid, mp := range s.mercProfiles {
+		p := s.playersByID[pid]
+		if p == nil || mp == nil {
+			continue
+		}
+		rank := mp.Rank
+		if rank <= 0 {
+			rank = 1
+		}
+		out = append(out, MercenaryRankingInfo{
+			F1: pid,
+			F2: nonNilBytes(p.info.F2),
+			F3: nonNilBytes(p.info.F4),
+			F4: rank,
+			F6: mp.Sorties,
+			F7: nonNilBytes([]byte(mp.Comment)),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].F6 != out[j].F6 {
+			return out[i].F6 > out[j].F6
+		}
+		if out[i].F4 != out[j].F4 {
+			return out[i].F4 > out[j].F4
+		}
+		return out[i].F1 < out[j].F1
+	})
+	return out
+}

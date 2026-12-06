@@ -11,7 +11,7 @@ Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](htt
 | Component | Default Ports | Purpose |
 |---|---|---|
 | **Independent Relay (`psnr`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay. |
-| **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate → AES-128-CWC + FSDP UDP Game server, atomic persistence, automated Seasons & World Boss rotation. |
+| **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, coalesced atomic persistence, automated Seasons & World Boss rotation. |
 | **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | Unified Pilot Card / Login, Friends & Shareable Friend Links, Live Tactical Pilot Map, Operations Deck (Rooms, World Bosses, Season countdown, Leaderboards). |
 | **RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Optional persistent accounts, friends, Ranked Free Battle, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
 
@@ -27,11 +27,16 @@ CGO_ENABLED=0 go build -trimpath -o overedlink ./cmd/overedlink
 # Independent Relay + Web UI (loopback HTTP on :36101)
 ./overedlink serve -data-dir ./data -server-name "My Squad"
 
-# Enable embedded ACVSV World Mode too (advertise your LAN/public IPv4):
-./overedlink serve -data-dir ./data -world -world-gate :50017 -world-game :50018 -world-advertise 192.168.1.50
+# Enable embedded ACVSV World Mode (LAN / dev without RPCN ticket verification):
+./overedlink serve -data-dir ./data -world -world-gate :50017 -world-game :50018 -world-advertise 192.168.1.50 -world-allow-unverified-tickets
+
+# Public production World Mode with real RPCN ECDSA ticket verification:
+./overedlink serve -data-dir ./data -world -world-gate :50017 -world-game :50018 -world-advertise <PUBLIC_IP> \
+  -world-ticket-pubkey /path/to/rpcn_ticket_public.pem -world-ticket-digest sha224
 ```
 
-Startup prints the path to `data/world-keys/PublicKey.pem` (auto-generated on first boot; never commit `PrivateKey.pem`).
+Startup prints the path to `data/world-keys/PublicKey.pem` (also served read-only at `GET /api/world/pubkey`; never commit `PrivateKey.pem`).
+When `-world-ticket-pubkey` is configured, Gate `cmd 3` cryptographically verifies RPCN-signed ECDSA tickets (`secp224k1` or NIST `P-224`/`P-256`/`P-384`/`P-521`), service ID (`UP0700-BLUS30516_00`), expiration/skew windows, and constant-time binding to the 16-byte Gate `cmd 1` session key cookie.
 
 ### Subcommands
 - `overedlink serve [flags]` — All-in-one Relay + Web Portal + optional embedded World Server (default).
@@ -64,10 +69,10 @@ Open firewall ports as needed:
 
 ## 3. Save Safety & Persistence
 
-- World state persists atomically (`fsync` + rename) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`) with a unique `world_epoch` per instance.
+- World state persists atomically (`fsync` + rename, coalesced off the UDP game loop with monotonic generation ordering and synchronous shutdown flush) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`) with a unique `world_epoch` per instance.
 - Corrupt `state.json` fails closed at startup rather than silently serving empty profiles.
 - Automated Season rotation records winners into `hall_of_fame`, and World Boss rotations run automatically (`-world-boss-hours 48`, Weekend All-Bosses Surge enabled by default).
-- **Backup:** Back up `<data-dir>/` regularly (contains `scores.json`, `world/state.json`, `world/acdata/`, `world/emblems/`, and `world-keys/`).
+- **Backup:** Back up `<data-dir>/` regularly (contains `scores.json`, `world/state.json`, `world/acdata/`, `world/emblems/`, `world/team_emblems/`, `world/ugc/`, and `world-keys/`).
 
 ---
 

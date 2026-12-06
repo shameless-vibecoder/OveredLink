@@ -30,6 +30,7 @@ type Config struct {
 	TrustedProxyCIDRs   string
 	WorldStatusFn       func() any
 	PilotLookupFn       func(name string) any
+	WorldPubKeyPEM      []byte
 	TLSConfig           *tls.Config
 	IdleTimeout         time.Duration
 	MaxConnections      int

@@ -403,22 +403,28 @@ func (s *Server) allowHTTP(k [32]byte) bool {
 }
 
 func (s *Server) snapshotStats() stats {
-	s.mu.Lock()
-	lbCount := len(s.scores)
-	if s.cfg.Unranked {
-		lbCount = 0
-	}
-	st := stats{ServerName: s.cfg.Name, Version: "1.1.0", RelayOnly: s.cfg.RelayOnly, Unranked: s.cfg.Unranked, Independent: s.cfg.Unranked, UptimeSec: int64(time.Since(s.start).Seconds()), OnlinePilots: len(s.users), Rooms: make([]roomStatus, 0), LeaderboardsCount: lbCount}
-	for _, r := range s.rooms {
-		owner := r.members[r.owner]
-		st.Rooms = append(st.Rooms, roomStatus{r.id, owner.name, len(r.members), r.max, r.flags})
-		if s.cfg.MatchFlag != 0 && r.flags&s.cfg.MatchFlag != 0 {
-			st.ActiveMatches++
-		} else if len(r.members) < int(r.max) {
-			st.OpenRooms++
+	var st stats
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		lbCount := len(s.scores)
+		if s.cfg.Unranked {
+			lbCount = 0
 		}
-	}
-	s.mu.Unlock()
+		st = stats{ServerName: s.cfg.Name, Version: "1.1.0", RelayOnly: s.cfg.RelayOnly, Unranked: s.cfg.Unranked, Independent: s.cfg.Unranked, UptimeSec: int64(time.Since(s.start).Seconds()), OnlinePilots: len(s.users), Rooms: make([]roomStatus, 0), LeaderboardsCount: lbCount}
+		for _, r := range s.rooms {
+			ownerName := ""
+			if owner := r.members[r.owner]; owner != nil {
+				ownerName = owner.name
+			}
+			st.Rooms = append(st.Rooms, roomStatus{r.id, ownerName, len(r.members), r.max, r.flags})
+			if s.cfg.MatchFlag != 0 && r.flags&s.cfg.MatchFlag != 0 {
+				st.ActiveMatches++
+			} else if len(r.members) < int(r.max) {
+				st.OpenRooms++
+			}
+		}
+	}()
 	st.RPCN = s.fetchRPCNStats()
 	if s.cfg.WorldStatusFn != nil {
 		st.World = s.cfg.WorldStatusFn()
@@ -559,6 +565,20 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		jsonReply(w, r, s.cfg.WorldStatusFn())
+	})
+	mux.HandleFunc("/api/world/pubkey", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if len(s.cfg.WorldPubKeyPEM) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		w.Header().Set("Content-Disposition", `inline; filename="PublicKey.pem"`)
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write(s.cfg.WorldPubKeyPEM)
 	})
 	mux.HandleFunc("/api/pilot", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

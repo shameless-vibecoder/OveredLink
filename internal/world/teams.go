@@ -1,0 +1,1280 @@
+// SPDX-License-Identifier: MIT
+package world
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	maxTeamMembers          = 20
+	maxPendingJoinRequests  = 32
+	maxPendingJoinPerPlayer = 8
+	maxBatchLookup          = 64
+	maxEmblemBytes          = 65536
+	maxTeamCommentBytes     = 256
+	maxUGCEntries           = 8192
+	maxUGCPerPlayer         = 8
+	teamPwPBKDF2Iters       = 60000
+	teamPwMaxFails          = 5
+	teamPwFailWindow        = 5 * time.Minute
+)
+
+type pwFailKey struct {
+	playerID uint32
+	teamID   uint32
+}
+
+type pwFailBucket struct {
+	count   int
+	resetAt time.Time
+}
+
+type teamExtra struct {
+	PasswordSalt string            `json:"password_salt,omitempty"`
+	PasswordHash string            `json:"password_hash,omitempty"`
+	EmblemUGC    uint64            `json:"emblem_ugc,omitempty"`
+	Comments     map[uint32]string `json:"comments,omitempty"`
+	JoinRequests []uint32          `json:"join_requests,omitempty"`
+	Wins         uint32            `json:"wins,omitempty"`
+	Losses       uint32            `json:"losses,omitempty"`
+	emblem       []byte            // stored on disk in team_emblems/<teamID>.bin
+}
+
+func cloneTeamExtra(src *teamExtra) *teamExtra {
+	if src == nil {
+		return nil
+	}
+	cp := &teamExtra{
+		PasswordSalt: src.PasswordSalt,
+		PasswordHash: src.PasswordHash,
+		EmblemUGC:    src.EmblemUGC,
+		Wins:         src.Wins,
+		Losses:       src.Losses,
+		emblem:       bytes.Clone(src.emblem),
+	}
+	if len(src.Comments) > 0 {
+		cp.Comments = make(map[uint32]string, len(src.Comments))
+		for k, v := range src.Comments {
+			cp.Comments[k] = v
+		}
+	}
+	if len(src.JoinRequests) > 0 {
+		cp.JoinRequests = append([]uint32(nil), src.JoinRequests...)
+	}
+	return cp
+}
+
+func pbkdf2HMACSHA256(password, salt []byte, iter int) []byte {
+	mac := hmac.New(sha256.New, password)
+	mac.Write(salt)
+	mac.Write([]byte{0, 0, 0, 1})
+	u := mac.Sum(nil)
+	dk := make([]byte, len(u))
+	copy(dk, u)
+	for i := 1; i < iter; i++ {
+		mac.Reset()
+		mac.Write(u)
+		u = mac.Sum(u[:0])
+		for j := range dk {
+			dk[j] ^= u[j]
+		}
+	}
+	return dk
+}
+
+func hashTeamPassword(raw []byte) (saltHex, hashHex string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var salt [16]byte
+	_, _ = rand.Read(salt[:])
+	dk := pbkdf2HMACSHA256(raw, salt[:], teamPwPBKDF2Iters)
+	return hex.EncodeToString(salt[:]), "pbkdf2$" + hex.EncodeToString(dk)
+}
+
+func verifyTeamPassword(ex *teamExtra, candidate []byte) bool {
+	if ex == nil || ex.PasswordHash == "" {
+		return len(candidate) == 0
+	}
+	salt, err1 := hex.DecodeString(ex.PasswordSalt)
+	if err1 != nil {
+		return false
+	}
+	if strings.HasPrefix(ex.PasswordHash, "pbkdf2$") {
+		want, err2 := hex.DecodeString(strings.TrimPrefix(ex.PasswordHash, "pbkdf2$"))
+		if err2 != nil || len(want) != sha256.Size {
+			return false
+		}
+		got := pbkdf2HMACSHA256(candidate, salt, teamPwPBKDF2Iters)
+		return subtle.ConstantTimeCompare(got, want) == 1
+	}
+	// Legacy single-SHA256 hash format compatibility.
+	want, err2 := hex.DecodeString(ex.PasswordHash)
+	if err2 != nil || len(want) != sha256.Size {
+		return false
+	}
+	h := sha256.New()
+	h.Write(salt)
+	h.Write(candidate)
+	got := h.Sum(nil)
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+func (s *Server) allowTeamPasswordAttemptLocked(playerID, teamID uint32, now time.Time) bool {
+	if len(s.pwFails) > 4096 {
+		for k, b := range s.pwFails {
+			if now.After(b.resetAt) {
+				delete(s.pwFails, k)
+			}
+		}
+	}
+	b := s.pwFails[pwFailKey{playerID: playerID, teamID: teamID}]
+	if b == nil || now.After(b.resetAt) {
+		return true
+	}
+	return b.count < teamPwMaxFails
+}
+
+func (s *Server) recordTeamPasswordFailureLocked(playerID, teamID uint32, now time.Time) {
+	k := pwFailKey{playerID: playerID, teamID: teamID}
+	b := s.pwFails[k]
+	if b == nil || now.After(b.resetAt) {
+		s.pwFails[k] = &pwFailBucket{count: 1, resetAt: now.Add(teamPwFailWindow)}
+		return
+	}
+	b.count++
+}
+
+func (s *Server) countPlayerUGCLocked(playerID uint32) int {
+	n := 0
+	for _, owner := range s.ugcOwners {
+		if owner == playerID {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) countPlayerPendingJoinsLocked(playerID uint32) int {
+	n := 0
+	for _, ex := range s.teamExtras {
+		if ex != nil && containsUint32(ex.JoinRequests, playerID) {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) ensureTeamExtraLocked(teamID uint32) *teamExtra {
+	ex := s.teamExtras[teamID]
+	if ex == nil {
+		ex = &teamExtra{}
+		s.teamExtras[teamID] = ex
+	}
+	return ex
+}
+
+func findTeamMember(tm TeamInfo, playerID uint32) (int, TeamMemberInfo) {
+	for i, m := range tm.F7 {
+		if m.F1 == playerID {
+			return i, m
+		}
+	}
+	return -1, TeamMemberInfo{}
+}
+
+func isTeamLeader(tm TeamInfo, playerID uint32) bool {
+	idx, m := findTeamMember(tm, playerID)
+	return idx >= 0 && m.F2 == 1
+}
+
+func removeUint32Slice(xs []uint32, target uint32) []uint32 {
+	out := xs[:0]
+	for _, x := range xs {
+		if x != target {
+			out = append(out, x)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func containsUint32(xs []uint32, target uint32) bool {
+	for _, x := range xs {
+		if x == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) addPlayerToTeamLocked(teamID uint32, p *player) bool {
+	if p == nil || p.info.F3 != 0 {
+		return false
+	}
+	tm, ok := s.teams[teamID]
+	if !ok || len(tm.F7) >= maxTeamMembers {
+		return false
+	}
+	if idx, _ := findTeamMember(tm, p.info.F1); idx >= 0 {
+		return false
+	}
+	role := uint32(0)
+	if len(tm.F7) == 0 {
+		role = 1
+	}
+	tm.F7 = append(tm.F7, TeamMemberInfo{F1: p.info.F1, F2: role, F3: 0})
+	tm.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
+	s.teams[teamID] = normalizeTeamInfo(tm)
+	p.info.F3 = teamID
+	// Purge this player's pending join requests across all teams once joined.
+	for _, ex := range s.teamExtras {
+		if ex != nil && len(ex.JoinRequests) > 0 {
+			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, p.info.F1)
+		}
+	}
+	return true
+}
+
+// removePlayerFromTeamLocked removes p from their current team, promoting a new
+// leader if needed or deleting the team when empty. Returns the affected teamID
+// and a rollback closure if disk persistence fails.
+func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
+	if p == nil || p.info.F3 == 0 {
+		return 0, nil
+	}
+	tid := p.info.F3
+	prevTeam, hadTeam := s.teams[tid]
+	prevTeamCopy := prevTeam
+	prevTeamCopy.F7 = append([]TeamMemberInfo(nil), prevTeam.F7...)
+	prevExtra := cloneTeamExtra(s.teamExtras[tid])
+
+	p.info.F3 = 0
+	if hadTeam {
+		members := make([]TeamMemberInfo, 0, len(prevTeam.F7))
+		wasLeader := false
+		for _, m := range prevTeam.F7 {
+			if m.F1 == p.info.F1 {
+				if m.F2 == 1 {
+					wasLeader = true
+				}
+				continue
+			}
+			members = append(members, m)
+		}
+		if len(members) == 0 {
+			delete(s.teams, tid)
+			delete(s.teamExtras, tid)
+			if s.store != nil {
+				s.store.deleteBlob("team_emblems", tid)
+			}
+		} else {
+			if wasLeader {
+				hasLeader := false
+				for _, m := range members {
+					if m.F2 == 1 {
+						hasLeader = true
+						break
+					}
+				}
+				if !hasLeader {
+					members[0].F2 = 1
+				}
+			}
+			prevTeam.F7 = members
+			prevTeam.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
+			s.teams[tid] = normalizeTeamInfo(prevTeam)
+			if ex := s.teamExtras[tid]; ex != nil && ex.Comments != nil {
+				delete(ex.Comments, p.info.F1)
+			}
+		}
+	}
+
+	rollback := func() {
+		p.info.F3 = tid
+		if hadTeam {
+			s.teams[tid] = prevTeamCopy
+		}
+		if prevExtra != nil {
+			s.teamExtras[tid] = prevExtra
+		}
+	}
+	return tid, rollback
+}
+
+func (s *Server) allocateUGCIDLocked(ownerPlayerID uint32) (uint64, uint64) {
+	prev := s.nextUGC
+	s.nextUGC++
+	id := s.nextUGC
+	s.ugcOwners[id] = ownerPlayerID
+	return id, prev
+}
+
+func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) {
+	decode := func(m any) bool { return UnmarshalProto(r.Body, m) == nil }
+	switch r.ID {
+	case 1023: // GetUserInfoList
+		var q GetUserInfoList
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		limit := min(len(q.F1), maxBatchLookup)
+		out := make([]UserInfo, 0, limit)
+		for i := 0; i < limit; i++ {
+			id := cleanIdentity(q.F1[i])
+			if id == "" {
+				continue
+			}
+			if p := s.lookupPlayer(id); p != nil {
+				out = append(out, normalizeUserInfo(p.info))
+			}
+		}
+		return marshalOK(UserInfoList{F1: out}), false, true
+
+	case 1024: // GetUserInfoListByPlayerID
+		var q GetUserInfoListByPlayerID
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		limit := min(len(q.F1), maxBatchLookup)
+		out := make([]UserInfo, 0, limit)
+		for i := 0; i < limit; i++ {
+			if p := s.playersByID[q.F1[i]]; p != nil {
+				out = append(out, normalizeUserInfo(p.info))
+			}
+		}
+		return marshalOK(UserInfoList{F1: out}), false, true
+
+	case 1025: // GetTeamInfoList
+		var q GetTeamInfoList
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		limit := min(len(q.F1), maxBatchLookup)
+		out := make([]TeamInfo, 0, limit)
+		for i := 0; i < limit; i++ {
+			if tm, ok := s.teams[q.F1[i]]; ok {
+				out = append(out, normalizeTeamInfo(tm))
+			}
+		}
+		return marshalOK(TeamInfoList{F1: out}), false, true
+
+	case 1009: // GetIDList -> TeamIDList
+		var q GetIDList
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		ids := make([]uint32, 0, len(s.teams))
+		for id := range s.teams {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		if len(ids) > maxSearchTeamResults {
+			ids = ids[:maxSearchTeamResults]
+		}
+		return marshalOK(TeamIDList{F1: ids}), false, true
+
+	case 1007: // ModifyMemberChangableTeamInfo
+		var q ModifyMemberChangableTeamInfo
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid {
+			return rpcError(), false, true
+		}
+		if idx, _ := findTeamMember(tm, p.info.F1); idx < 0 {
+			return rpcError(), false, true
+		}
+		prev := tm
+		tm.F8 = q.F8
+		tm.F9 = q.F9
+		tm.F10 = q.F10
+		tm.F12 = q.F11
+		tm.F14 = q.F13
+		tm.F15 = q.F14
+		tm.F20 = q.F20
+		if q.F24 != nil {
+			tm.F17 = trimField(q.F24, maxTeamCommentBytes)
+		}
+		tm.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
+		tm = normalizeTeamInfo(tm)
+		s.teams[tid] = tm
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			s.teams[tid] = prev
+			return rpcError(), false, true
+		}
+		return marshalOK(tm), false, true
+
+	case 1041: // ModifyLeaderChangableTeamInfo
+		var q ModifyLeaderChangableTeamInfo
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+			return rpcError(), false, true
+		}
+		prevTeam := tm
+		prevExtra := cloneTeamExtra(s.teamExtras[tid])
+
+		tm.F16 = q.F6
+		tm.F18 = q.F18
+		if q.F22 != nil {
+			tm.F27 = trimField(q.F22, maxTeamCommentBytes)
+		}
+		tm.F33 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
+		tm = normalizeTeamInfo(tm)
+		s.teams[tid] = tm
+		if q.F7 != nil {
+			ex := s.ensureTeamExtraLocked(tid)
+			if len(q.F7) == 0 {
+				ex.PasswordSalt = ""
+				ex.PasswordHash = ""
+			} else {
+				ex.PasswordSalt, ex.PasswordHash = hashTeamPassword(trimField(q.F7, maxPlayerFieldBytes))
+			}
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			s.teams[tid] = prevTeam
+			if prevExtra != nil {
+				s.teamExtras[tid] = prevExtra
+			} else {
+				delete(s.teamExtras, tid)
+			}
+			return rpcError(), false, true
+		}
+		return marshalOK(tm), false, true
+
+	case 1008: // AddTeamMember
+		var q AddTeamMember
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+			return rpcError(), false, true
+		}
+		prevTeam := tm
+		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
+		prevExtra := cloneTeamExtra(s.teamExtras[tid])
+		added := make([]*player, 0, len(q.F2))
+		for _, pid := range q.F2 {
+			target := s.playersByID[pid]
+			if target == nil || target.info.F3 != 0 {
+				continue
+			}
+			if s.addPlayerToTeamLocked(tid, target) {
+				added = append(added, target)
+			}
+		}
+		if len(added) > 0 {
+			if err := s.persistStateWhileUnlocking(); err != nil {
+				s.teams[tid] = prevTeam
+				if prevExtra != nil {
+					s.teamExtras[tid] = prevExtra
+				}
+				for _, ap := range added {
+					ap.info.F3 = 0
+				}
+				return rpcError(), false, true
+			}
+		}
+		return marshalOK(normalizeTeamInfo(s.teams[tid])), false, true
+
+	case 1014: // RequestJoinTeam (approval-based request)
+		var q RequestJoinTeam
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || p.info.F3 != 0 {
+			return rpcError(), false, true
+		}
+		tm, ok := s.teams[q.F2]
+		if !ok || len(tm.F7) >= maxTeamMembers {
+			return rpcError(), false, true
+		}
+		ex := s.ensureTeamExtraLocked(q.F2)
+		if containsUint32(ex.JoinRequests, p.info.F1) {
+			return OKResponse(nil), false, true
+		}
+		if len(ex.JoinRequests) >= maxPendingJoinRequests || s.countPlayerPendingJoinsLocked(p.info.F1) >= maxPendingJoinPerPlayer {
+			return rpcError(), false, true
+		}
+		prevReqs := append([]uint32(nil), ex.JoinRequests...)
+		ex.JoinRequests = append(ex.JoinRequests, p.info.F1)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			ex.JoinRequests = prevReqs
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1040: // RequestJoinTeamForAutoType
+		var q RequestJoinTeamForAutoType
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || p.info.F3 != 0 {
+			return rpcError(), false, true
+		}
+		tm, ok := s.teams[q.F2]
+		if !ok || len(tm.F7) >= maxTeamMembers {
+			return rpcError(), false, true
+		}
+		if ex := s.teamExtras[q.F2]; ex != nil && ex.PasswordHash != "" {
+			return rpcError(), false, true
+		}
+		prevTeam := tm
+		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
+		prevExtra := cloneTeamExtra(s.teamExtras[q.F2])
+		if !s.addPlayerToTeamLocked(q.F2, p) {
+			return rpcError(), false, true
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			s.teams[q.F2] = prevTeam
+			if prevExtra != nil {
+				s.teamExtras[q.F2] = prevExtra
+			}
+			p.info.F3 = 0
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1039: // RequestJoinTeamForPasswordType
+		var q RequestJoinTeamForPasswordType
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || p.info.F3 != 0 {
+			return rpcError(), false, true
+		}
+		tm, ok := s.teams[q.F2]
+		if !ok || len(tm.F7) >= maxTeamMembers {
+			return rpcError(), false, true
+		}
+		now := time.Now().UTC()
+		if !s.allowTeamPasswordAttemptLocked(p.info.F1, q.F2, now) {
+			return rpcError(), false, true
+		}
+		if !verifyTeamPassword(s.teamExtras[q.F2], trimField(q.F3, maxPlayerFieldBytes)) {
+			s.recordTeamPasswordFailureLocked(p.info.F1, q.F2, now)
+			return rpcError(), false, true
+		}
+		delete(s.pwFails, pwFailKey{playerID: p.info.F1, teamID: q.F2})
+		prevTeam := tm
+		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
+		prevExtra := cloneTeamExtra(s.teamExtras[q.F2])
+		if !s.addPlayerToTeamLocked(q.F2, p) {
+			return rpcError(), false, true
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			s.teams[q.F2] = prevTeam
+			if prevExtra != nil {
+				s.teamExtras[q.F2] = prevExtra
+			}
+			p.info.F3 = 0
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1020: // CancelJoinTeam
+		var q CancelJoinTeam
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil {
+			return OKResponse(nil), false, true
+		}
+		if ex := s.teamExtras[q.F2]; ex != nil && containsUint32(ex.JoinRequests, p.info.F1) {
+			prev := append([]uint32(nil), ex.JoinRequests...)
+			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, p.info.F1)
+			if err := s.persistStateWhileUnlocking(); err != nil {
+				ex.JoinRequests = prev
+				return rpcError(), false, true
+			}
+		}
+		return OKResponse(nil), false, true
+
+	case 1021: // RequestLeaveTeam
+		var q RequestLeaveTeam
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return OKResponse(nil), false, true
+		}
+		if q.F2 != 0 && q.F2 != p.info.F3 {
+			return rpcError(), false, true
+		}
+		_, rollback := s.removePlayerFromTeamLocked(p)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			if rollback != nil {
+				rollback()
+			}
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1015: // RequestMoveTeam
+		var q RequestMoveTeam
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || q.F2 == 0 || q.F2 == p.info.F3 {
+			return rpcError(), false, true
+		}
+		dstTeam, ok := s.teams[q.F2]
+		if !ok || len(dstTeam.F7) >= maxTeamMembers {
+			return rpcError(), false, true
+		}
+		if ex := s.teamExtras[q.F2]; ex != nil && ex.PasswordHash != "" {
+			return rpcError(), false, true
+		}
+		prevDst := dstTeam
+		prevDst.F7 = append([]TeamMemberInfo(nil), dstTeam.F7...)
+		prevDstEx := cloneTeamExtra(s.teamExtras[q.F2])
+		_, leaveRollback := s.removePlayerFromTeamLocked(p)
+		if !s.addPlayerToTeamLocked(q.F2, p) {
+			if leaveRollback != nil {
+				leaveRollback()
+			}
+			return rpcError(), false, true
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			s.teams[q.F2] = prevDst
+			if prevDstEx != nil {
+				s.teamExtras[q.F2] = prevDstEx
+			}
+			p.info.F3 = 0
+			if leaveRollback != nil {
+				leaveRollback()
+			}
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1036: // SwitchTeamLeader
+		var q SwitchTeamLeader
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+			return rpcError(), false, true
+		}
+		targetPID := uint32(q.F3)
+		if targetPID == 0 {
+			targetPID = uint32(q.F2)
+		}
+		if targetPID == 0 || targetPID == p.info.F1 {
+			return rpcError(), false, true
+		}
+		tIdx, _ := findTeamMember(tm, targetPID)
+		if tIdx < 0 {
+			return rpcError(), false, true
+		}
+		prevMembers := append([]TeamMemberInfo(nil), tm.F7...)
+		members := append([]TeamMemberInfo(nil), tm.F7...)
+		for i := range members {
+			if members[i].F1 == targetPID {
+				members[i].F2 = 1
+			} else if members[i].F2 == 1 {
+				members[i].F2 = 0
+			}
+		}
+		tm.F7 = members
+		tm.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
+		s.teams[tid] = normalizeTeamInfo(tm)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			tm.F7 = prevMembers
+			s.teams[tid] = normalizeTeamInfo(tm)
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1042: // RequestUpdateMemberTeamInfo
+		var q RequestUpdateMemberTeamInfo
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid {
+			return rpcError(), false, true
+		}
+		idx, _ := findTeamMember(tm, p.info.F1)
+		if idx < 0 {
+			return rpcError(), false, true
+		}
+		prevMembers := append([]TeamMemberInfo(nil), tm.F7...)
+		members := append([]TeamMemberInfo(nil), tm.F7...)
+		members[idx].F3 = q.F3
+		tm.F7 = members
+		s.teams[tid] = normalizeTeamInfo(tm)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			tm.F7 = prevMembers
+			s.teams[tid] = normalizeTeamInfo(tm)
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1016, 1037: // VoteJoinTeamRequest
+		var q VoteJoinTeamRequest
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+			return rpcError(), false, true
+		}
+		ex := s.teamExtras[tid]
+		if ex == nil || !containsUint32(ex.JoinRequests, q.F3) {
+			return OKResponse(nil), false, true
+		}
+		prevTeam := tm
+		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
+		prevExtra := cloneTeamExtra(ex)
+		applicant := s.playersByID[q.F3]
+		if q.F4 > 0 && applicant != nil && applicant.info.F3 == 0 {
+			if !s.addPlayerToTeamLocked(tid, applicant) {
+				return rpcError(), false, true
+			}
+		} else {
+			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, q.F3)
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			s.teams[tid] = prevTeam
+			s.teamExtras[tid] = prevExtra
+			if applicant != nil && q.F4 > 0 {
+				applicant.info.F3 = 0
+			}
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1017: // GetOwnTeamVoteStatus
+		var q GetOwnTeamVoteStatus
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		return marshalOK(OwnTeamVoteStatus{F2: 0}), false, true
+
+	case 1018: // GetJoiningTeamStatus
+		var q GetJoiningTeamStatus
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		return marshalOK(JoiningTeamStatus{}), false, true
+
+	case 1022, 1038: // RequestVoteKickTeamRequest
+		var q RequestVoteKickTeamRequest
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+			return rpcError(), false, true
+		}
+		target := s.playersByID[q.F3]
+		if target == nil || target.info.F1 == p.info.F1 || target.info.F3 != tid {
+			return rpcError(), false, true
+		}
+		_, rollback := s.removePlayerFromTeamLocked(target)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			if rollback != nil {
+				rollback()
+			}
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1105: // RequestGetVoteKickMember
+		var q RequestGetVoteKickMember
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		return marshalOK(VoteKickMember{F1: 0}), false, true
+
+	case 1125: // RequestGetTeamRecord
+		var q RequestGetTeamRecord
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		tid := q.F2
+		if tid == 0 {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				tid = p.info.F3
+			}
+		}
+		var wins, losses uint32
+		if ex := s.teamExtras[tid]; ex != nil {
+			wins, losses = ex.Wins, ex.Losses
+		}
+		var rate float32
+		if total := wins + losses; total > 0 {
+			rate = float32(wins) / float32(total) * 100.0
+		}
+		return marshalOK(TeamRecord{F1: wins, F2: losses, F3: rate}), false, true
+
+	case 1065: // RequestGetTeamMemberCommentList
+		var q RequestGetTeamMemberCommentList
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		tid := q.F2
+		if tid == 0 {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				tid = p.info.F3
+			}
+		}
+		var out []TeamMemberComment
+		if tm, ok := s.teams[tid]; ok {
+			ex := s.teamExtras[tid]
+			for _, m := range tm.F7 {
+				var cmt []byte
+				if ex != nil && ex.Comments != nil {
+					if v, ok := ex.Comments[m.F1]; ok {
+						cmt = []byte(v)
+					}
+				}
+				out = append(out, TeamMemberComment{F1: m.F1, F2: nonNilBytes(cmt)})
+			}
+		}
+		return marshalOK(TeamMemberCommentList{F1: out}), false, true
+
+	case 1092: // RequestGetTeamMemberCommentListForWelcomeMessage
+		var q RequestGetTeamMemberCommentListForWelcomeMessage
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		tid := q.F2
+		if tid == 0 {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				tid = p.info.F3
+			}
+		}
+		var out []TeamMemberCommentForWelcomeMessage
+		if tm, ok := s.teams[tid]; ok {
+			ex := s.teamExtras[tid]
+			for _, m := range tm.F7 {
+				if ex != nil && ex.Comments != nil {
+					if v, ok := ex.Comments[m.F1]; ok && len(v) > 0 {
+						out = append(out, TeamMemberCommentForWelcomeMessage{F1: m.F1, F2: []byte(v)})
+					}
+				}
+			}
+		}
+		return marshalOK(TeamMemberCommentListForWelcomeMessage{F1: out}), false, true
+
+	case 1066: // RequestUpdateTeamMemberComment
+		var q RequestUpdateTeamMemberComment
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		if p.info.F3 != tid {
+			return rpcError(), false, true
+		}
+		if q.F2 != 0 && q.F2 != p.info.F1 {
+			return rpcError(), false, true
+		}
+		ex := s.ensureTeamExtraLocked(tid)
+		if ex.Comments == nil {
+			ex.Comments = make(map[uint32]string)
+		}
+		prev, had := ex.Comments[p.info.F1]
+		ex.Comments[p.info.F1] = string(trimField(q.F3, maxTeamCommentBytes))
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			if had {
+				ex.Comments[p.info.F1] = prev
+			} else {
+				delete(ex.Comments, p.info.F1)
+			}
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1104: // RequestRegisterEmblem
+		var q RequestRegisterEmblem
+		if !decode(&q) || len(q.F2) > maxEmblemBytes {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || len(s.ugcOwners) >= maxUGCEntries || s.countPlayerUGCLocked(p.info.F1) >= maxUGCPerPlayer {
+			return rpcError(), false, true
+		}
+		ugcID, prevNext := s.allocateUGCIDLocked(p.info.F1)
+		if err := s.persistBlob64WhileUnlocking("ugc", ugcID, q.F2); err != nil {
+			delete(s.ugcOwners, ugcID)
+			s.nextUGC = prevNext
+			return rpcError(), false, true
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			delete(s.ugcOwners, ugcID)
+			s.nextUGC = prevNext
+			if s.store != nil {
+				s.store.deleteBlob64("ugc", ugcID)
+			}
+			return rpcError(), false, true
+		}
+		return marshalOK(RegisterdEmblemUGCID{F1: ugcID}), false, true
+
+	case 1060: // RequestCheckValidUGCID
+		var q RequestCheckValidUGCID
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		if q.F1 != 0 {
+			if _, ok := s.ugcOwners[q.F1]; !ok {
+				return rpcError(), false, true
+			}
+		}
+		return OKResponse(nil), false, true
+
+	case 1056: // RequestSetPlayerEmblem
+		var q RequestSetPlayerEmblem
+		if !decode(&q) || len(q.F2) > maxEmblemBytes {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			return rpcError(), false, true
+		}
+		prevEmblem, prevUGC := p.emblem, p.emblemUGC
+		var prevNextUGC uint64
+		allocated := false
+		ugcID := p.emblemUGC
+		if ugcID == 0 && len(s.ugcOwners) < maxUGCEntries && s.countPlayerUGCLocked(p.info.F1) < maxUGCPerPlayer {
+			ugcID, prevNextUGC = s.allocateUGCIDLocked(p.info.F1)
+			allocated = true
+		}
+		p.emblem = bytes.Clone(q.F2)
+		p.emblemUGC = ugcID
+		if err := s.persistBlobWhileUnlocking("emblems", p.info.F1, p.emblem); err != nil {
+			p.emblem, p.emblemUGC = prevEmblem, prevUGC
+			if allocated {
+				delete(s.ugcOwners, ugcID)
+				s.nextUGC = prevNextUGC
+			}
+			return rpcError(), false, true
+		}
+		if allocated {
+			if err := s.persistBlob64WhileUnlocking("ugc", ugcID, p.emblem); err != nil {
+				p.emblem, p.emblemUGC = prevEmblem, prevUGC
+				delete(s.ugcOwners, ugcID)
+				s.nextUGC = prevNextUGC
+				return rpcError(), false, true
+			}
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			p.emblem, p.emblemUGC = prevEmblem, prevUGC
+			if allocated {
+				delete(s.ugcOwners, ugcID)
+				s.nextUGC = prevNextUGC
+				if s.store != nil {
+					s.store.deleteBlob64("ugc", ugcID)
+				}
+			}
+			return rpcError(), false, true
+		}
+		return marshalOK(PlayerEmblem{F1: nonNilBytes(p.emblem), F2: p.emblemUGC, F3: false}), false, true
+
+	case 1061: // RequestSetPlayerEmblemByUGCID
+		var q RequestSetPlayerEmblemByUGCID
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			return rpcError(), false, true
+		}
+		if q.F2 == 0 {
+			return OKResponse(nil), false, true
+		}
+		owner, ok := s.ugcOwners[q.F2]
+		if !ok || owner != p.info.F1 {
+			return rpcError(), false, true
+		}
+		var blob []byte
+		if q.F2 != 0 {
+			blob = s.loadBlob64WhileUnlocking("ugc", q.F2, maxEmblemBytes)
+			// Re-verify caller still exists after re-acquiring s.mu.
+			p = s.lookupPlayer(ss.identity)
+			if p == nil {
+				return rpcError(), false, true
+			}
+		}
+		prevEmblem, prevUGC := p.emblem, p.emblemUGC
+		p.emblemUGC = q.F2
+		if len(blob) > 0 {
+			p.emblem = blob
+			if err := s.persistBlobWhileUnlocking("emblems", p.info.F1, p.emblem); err != nil {
+				p.emblem, p.emblemUGC = prevEmblem, prevUGC
+				return rpcError(), false, true
+			}
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			p.emblem, p.emblemUGC = prevEmblem, prevUGC
+			return rpcError(), false, true
+		}
+		return OKResponse(nil), false, true
+
+	case 1053: // RequestGetTeamEmblem
+		var q RequestGetTeamEmblem
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				tid = p.info.F3
+			}
+		}
+		ex := s.teamExtras[tid]
+		if ex == nil {
+			return marshalOK(TeamEmblem{F1: []byte{}, F2: 0, F3: false}), false, true
+		}
+		return marshalOK(TeamEmblem{F1: nonNilBytes(ex.emblem), F2: ex.EmblemUGC, F3: false}), false, true
+
+	case 1055: // RequestSetTeamEmblem
+		var q RequestSetTeamEmblem
+		if !decode(&q) || len(q.F2) > maxEmblemBytes {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+			return rpcError(), false, true
+		}
+		prevTeam := tm
+		prevExtra := cloneTeamExtra(s.teamExtras[tid])
+		ex := s.ensureTeamExtraLocked(tid)
+		ugcID := ex.EmblemUGC
+		allocated := false
+		var prevNextUGC uint64
+		if ugcID == 0 && len(s.ugcOwners) < maxUGCEntries && s.countPlayerUGCLocked(p.info.F1) < maxUGCPerPlayer {
+			ugcID, prevNextUGC = s.allocateUGCIDLocked(p.info.F1)
+			allocated = true
+		}
+		ex.emblem = bytes.Clone(q.F2)
+		ex.EmblemUGC = ugcID
+		tm.F6 = ugcID
+		tm.F38 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
+		tm = normalizeTeamInfo(tm)
+		s.teams[tid] = tm
+		if err := s.persistBlobWhileUnlocking("team_emblems", tid, ex.emblem); err != nil {
+			s.teams[tid] = prevTeam
+			if prevExtra != nil {
+				s.teamExtras[tid] = prevExtra
+			} else {
+				delete(s.teamExtras, tid)
+			}
+			if allocated {
+				delete(s.ugcOwners, ugcID)
+				s.nextUGC = prevNextUGC
+			}
+			return rpcError(), false, true
+		}
+		if allocated {
+			if err := s.persistBlob64WhileUnlocking("ugc", ugcID, ex.emblem); err != nil {
+				s.teams[tid] = prevTeam
+				if prevExtra != nil {
+					s.teamExtras[tid] = prevExtra
+				} else {
+					delete(s.teamExtras, tid)
+				}
+				delete(s.ugcOwners, ugcID)
+				s.nextUGC = prevNextUGC
+				return rpcError(), false, true
+			}
+		}
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			s.teams[tid] = prevTeam
+			if prevExtra != nil {
+				s.teamExtras[tid] = prevExtra
+			} else {
+				delete(s.teamExtras, tid)
+			}
+			if allocated {
+				delete(s.ugcOwners, ugcID)
+				s.nextUGC = prevNextUGC
+				if s.store != nil {
+					s.store.deleteBlob64("ugc", ugcID)
+				}
+			}
+			return rpcError(), false, true
+		}
+		return marshalOK(SetTeamEmblemResult{F1: nonNilBytes(ex.emblem), F2: tm}), false, true
+
+	case 1062: // RequestSetTeamEmblemByUGCID
+		var q RequestSetTeamEmblemByUGCID
+		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		tid := q.F1
+		if tid == 0 {
+			tid = p.info.F3
+		}
+		tm, ok := s.teams[tid]
+		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+			return rpcError(), false, true
+		}
+		if q.F3 != 0 {
+			owner, exists := s.ugcOwners[q.F3]
+			if !exists || owner != p.info.F1 {
+				return rpcError(), false, true
+			}
+		}
+		var blob []byte
+		if q.F3 != 0 {
+			blob = s.loadBlob64WhileUnlocking("ugc", q.F3, maxEmblemBytes)
+			// Re-verify team and leadership after re-acquiring s.mu.
+			p = s.lookupPlayer(ss.identity)
+			tm, ok = s.teams[tid]
+			if p == nil || !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+				return rpcError(), false, true
+			}
+		}
+		prevTeam := tm
+		prevExtra := cloneTeamExtra(s.teamExtras[tid])
+		ex := s.ensureTeamExtraLocked(tid)
+		rollback1062 := func() {
+			s.teams[tid] = prevTeam
+			if prevExtra != nil {
+				s.teamExtras[tid] = prevExtra
+			} else {
+				delete(s.teamExtras, tid)
+			}
+		}
+		ex.EmblemUGC = q.F3
+		if q.F3 == 0 {
+			ex.emblem = nil
+			if s.store != nil {
+				s.store.deleteBlob("team_emblems", tid)
+			}
+		} else if len(blob) > 0 {
+			ex.emblem = blob
+			if err := s.persistBlobWhileUnlocking("team_emblems", tid, ex.emblem); err != nil {
+				rollback1062()
+				return rpcError(), false, true
+			}
+		}
+		tm.F6 = q.F3
+		tm.F38 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
+		tm = normalizeTeamInfo(tm)
+		s.teams[tid] = tm
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			rollback1062()
+			return rpcError(), false, true
+		}
+		return marshalOK(tm), false, true
+	}
+	return nil, false, false
+}
+
+// filterTeamIDsLocked returns sorted team IDs optionally filtered by case-insensitive
+// substring match on team name (F3).
+func (s *Server) filterTeamIDsLocked(query []byte) []uint32 {
+	needle := strings.ToLower(strings.TrimSpace(string(query)))
+	ids := make([]uint32, 0, len(s.teams))
+	for id, tm := range s.teams {
+		if needle != "" && !strings.Contains(strings.ToLower(string(tm.F3)), needle) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	if len(ids) > maxSearchTeamResults {
+		ids = ids[:maxSearchTeamResults]
+	}
+	return ids
+}

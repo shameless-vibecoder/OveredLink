@@ -13,12 +13,22 @@ import (
 	"path/filepath"
 )
 
-var errRSA = errors.New("invalid RSA block or padding")
+var (
+	errRSA        = errors.New("invalid RSA block or padding")
+	errSymlinkKey = errors.New("refusing to read or write symlink key file")
+)
 
-func writeFileAtomic(dir, name string, data []byte, perm os.FileMode) error {
+func syncDir(dir string) {
+	if df, err := os.Open(dir); err == nil {
+		_ = df.Sync()
+		_ = df.Close()
+	}
+}
+
+func writeFileAtomic(dir, name string, data []byte, perm os.FileMode, noClobber bool) error {
 	target := filepath.Join(dir, name)
 	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return errRSA
+		return errSymlinkKey
 	}
 	tmp, err := os.CreateTemp(dir, name+".tmp-*")
 	if err != nil {
@@ -39,14 +49,28 @@ func writeFileAtomic(dir, name string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return err
+	if noClobber {
+		if err := os.Link(tmpPath, target); err != nil {
+			return err
+		}
+		// Remove temp hard link now that target points to the synced inode.
+		_ = os.Remove(tmpPath)
+		cleanup = false
+	} else {
+		if err := os.Rename(tmpPath, target); err != nil {
+			return err
+		}
+		cleanup = false
 	}
-	cleanup = false
-	return os.Chmod(target, perm)
+	syncDir(dir)
+	return nil
 }
 
 // LoadOrGenerateKey persists a PKCS#8 private key and a PKCS#1 RSA public key
@@ -62,7 +86,7 @@ func LoadOrGenerateKey(dir string) (*rsa.PrivateKey, error) {
 	}
 	path := filepath.Join(dir, "PrivateKey.pem")
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, errRSA
+		return nil, errSymlinkKey
 	}
 	data, e := os.ReadFile(path)
 	var key *rsa.PrivateKey
@@ -76,18 +100,8 @@ func LoadOrGenerateKey(dir string) (*rsa.PrivateKey, error) {
 			return nil, err
 		}
 		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-		// Create exclusively first so concurrent initializers cannot race.
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = f.Write(pemBytes); err != nil {
-			_ = f.Close()
-			_ = os.Remove(path)
-			return nil, err
-		}
-		if err = f.Close(); err != nil {
-			_ = os.Remove(path)
+		// Write to a synced temp file and link atomically without clobbering.
+		if err = writeFileAtomic(dir, "PrivateKey.pem", pemBytes, 0600, true); err != nil {
 			return nil, err
 		}
 	} else if e != nil {
@@ -119,10 +133,18 @@ func LoadOrGenerateKey(dir string) (*rsa.PrivateKey, error) {
 	}
 	der := x509.MarshalPKCS1PublicKey(&key.PublicKey)
 	pubBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: der})
-	if e = writeFileAtomic(dir, "PublicKey.pem", pubBytes, 0644); e != nil {
+	if e = writeFileAtomic(dir, "PublicKey.pem", pubBytes, 0644, false); e != nil {
 		return nil, e
 	}
 	return key, nil
+}
+
+// PublicKeyPEM encodes an RSA public key in OpenSSL 0.9.8o PKCS#1 PEM format.
+func PublicKeyPEM(pub *rsa.PublicKey) []byte {
+	if pub == nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(pub)})
 }
 func DecryptOAEP(priv *rsa.PrivateKey, ciphertext []byte) ([]byte, error) {
 	k := priv.Size()

@@ -31,6 +31,9 @@ func run() error {
 	flag.IntVar(&cfg.BossRotateHours, "boss-hours", 48, "World Boss rotation interval in hours")
 	flag.BoolVar(&cfg.AllBossesWeekend, "all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
 	flag.BoolVar(&cfg.PublishBossMissions, "publish-bosses", false, "send active World Boss list on RPC 1131")
+	ticketPubKey := flag.String("ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify tickets")
+	ticketDigest := flag.String("ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto)")
+	serviceID := flag.String("service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified tickets")
 	flag.BoolVar(&cfg.AllowUnverifiedTickets, "allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	flag.BoolVar(&cfg.Verbose, "verbose", false, "log RPC IDs and raw protobuf field dumps (may contain client identity data)")
 	flag.Parse()
@@ -40,6 +43,25 @@ func run() error {
 	}
 	cfg.PrivateKey = key
 	cfg.Logger = log.New(os.Stderr, "world: ", log.LstdFlags)
+	if *ticketPubKey != "" {
+		if *serviceID == "" {
+			return fmt.Errorf("ticket verifier requires non-empty -service-id")
+		}
+		tpub, err := world.LoadTicketPublicKeyFile(*ticketPubKey)
+		if err != nil {
+			return fmt.Errorf("ticket pubkey: %w", err)
+		}
+		verifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
+			Digest:            *ticketDigest,
+			ExpectedServiceID: *serviceID,
+		})
+		if err != nil {
+			return fmt.Errorf("ticket verifier: %w", err)
+		}
+		cfg.TicketVerifierWithSession = verifier
+	} else {
+		fmt.Fprintln(os.Stderr, "WARNING: World Server running WITHOUT cryptographic RPCN ticket verification (dev/LAN only)")
+	}
 	s, e := world.New(cfg)
 	if e != nil {
 		return e
