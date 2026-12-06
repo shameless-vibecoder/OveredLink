@@ -416,13 +416,13 @@ func TestWorldEndToEnd(t *testing.T) {
 		t.Fatalf("registered player %+v", user)
 	}
 
-	decodeOK(t, 1006, g.call(0, 1006, CreateTeam{F3: []byte("Synthetic Team"), F4: []byte("ST"), F9: 3, F20: 7}), &user)
+	decodeOK(t, 1006, g.call(0, 1006, CreateTeam{F3: []byte("Synthetic Team"), F4: []byte("ST"), F7: 2, F9: 3, F10: 4, F11: 5, F20: 7, F22: 6}), &user)
 	if user.F1 != 1 || user.F3 != 1 {
 		t.Fatalf("created team user %+v", user)
 	}
 	var team TeamInfo
 	decodeOK(t, 1005, g.call(0, 1005, GetTeamInfo{}), &team)
-	if team.F1 != 1 || string(team.F3) != "Synthetic Team" || string(team.F4) != "ST" || team.F8 != 3 || team.F20 != 7 {
+	if team.F1 != 1 || string(team.F3) != "Synthetic Team" || string(team.F4) != "ST" || team.F9 != 3 || team.F10 != 4 || team.F11 != 5 || team.F16 != 2 || team.F20 != 7 || team.F24 != 6 {
 		t.Fatalf("own team %+v", team)
 	}
 	decodeOK(t, 1001, g.call(0, 1001, GetUserInfo{F1: []byte(pilot)}), &user)

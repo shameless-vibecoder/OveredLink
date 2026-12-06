@@ -1233,13 +1233,16 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			F3:  trimField(q.F3, maxPlayerFieldBytes),
 			F4:  trimField(q.F4, maxPlayerFieldBytes),
 			F7:  []TeamMemberInfo{{F1: p.info.F1, F2: 1, F3: 0}},
-			F8:  q.F9,
-			F9:  q.F10,
-			F10: q.F11,
+			F8:  q.F21,
+			F9:  q.F9,
+			F10: q.F10,
+			F11: q.F11,
 			F14: q.F14,
 			F15: q.F15,
+			F16: q.F7,
 			F18: q.F18,
 			F20: q.F20,
+			F24: q.F22,
 			F33: UpdateDateInfo{F4: now},
 			F34: UpdateDateInfo{F4: now},
 			F38: UpdateDateInfo{F4: now},
@@ -1264,7 +1267,8 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if !decode(&q) {
 			return rpcError(), false
 		}
-		id := q.F2
+		// ACVRequestMessage.GetTeamInfo (func_016FB3C0): F1=teamID, F2=playerID.
+		id := q.F1
 		if id == 0 {
 			if p := s.lookupPlayer(ss.identity); p != nil {
 				id = p.info.F3
@@ -1276,7 +1280,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if !decode(&q) {
 			return rpcError(), false
 		}
-		return marshalOK(SearchTeamIDList{F1: s.filterTeamIDsLocked(q.F3)}), false
+		return marshalOK(SearchTeamIDList{F1: s.filterTeamIDsLocked(q)}), false
 	case 1043:
 		var q RequestGetWorldIDList
 		if !decode(&q) {
@@ -1355,10 +1359,10 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		return OKResponse(nil), false
-	case 1033, 1064, 1093, 1097, 1147:
+	case 1033, 1064, 1070, 1093, 1097, 1147:
 		// Repeated-list responses whose IsInitialized (0x0175BEA8) accepts an empty list:
-		// 1033 SmallItemInfoList, 1064 NoticeList, 1093 WelcomeMessageInfoList,
-		// 1097 KeyItemList, 1147 DLCStatusList.
+		// 1033 SmallItemInfoList, 1064 NoticeList, 1070 TeamKeyItemList,
+		// 1093 WelcomeMessageInfoList, 1097 KeyItemList, 1147 DLCStatusList.
 		return OKResponse(nil), false
 	case 1110:
 		var q RequestGetGarageCustomInfo

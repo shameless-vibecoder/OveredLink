@@ -405,9 +405,14 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		prev := tm
-		tm.F8 = q.F8
-		tm.F9 = q.F9
-		tm.F10 = q.F10
+		// ModifyMemberChangableTeamInfo (0x017A0C84) maps:
+		// F8=Language->TeamInfo.F9, F9=Nationality->TeamInfo.F10,
+		// F23=Base->TeamInfo.F24, F10=Stance->TeamInfo.F11,
+		// F11=Color->TeamInfo.F12, F13->F14, F14->F15, F20->F20, F24->F17.
+		tm.F9 = q.F8
+		tm.F10 = q.F9
+		tm.F24 = q.F23
+		tm.F11 = q.F10
 		tm.F12 = q.F11
 		tm.F14 = q.F13
 		tm.F15 = q.F14
@@ -1274,20 +1279,113 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 	return nil, false, false
 }
 
-// filterTeamIDsLocked returns sorted team IDs optionally filtered by case-insensitive
-// substring match on team name (F3).
-func (s *Server) filterTeamIDsLocked(query []byte) []uint32 {
-	needle := strings.ToLower(strings.TrimSpace(string(query)))
+// filterTeamIDsLocked evaluates ACV's repeated TeamSearchItem predicates (OR
+// within the same predicate kind F1, AND across distinct kinds), orders results
+// by SortOrder (q.F4), and applies offset/limit pagination (q.F2 / q.F1).
+func (s *Server) filterTeamIDsLocked(q RequestSearchTeamIDList) []uint32 {
+	var (
+		names         []string
+		nameWildcard  bool
+		languages     []uint32
+		nationalities []uint32
+		stances       []uint32
+		bases         []uint32
+		joinTypes     []uint32
+		requireActive bool
+	)
+	for _, cond := range q.F3 {
+		switch cond.F1 {
+		case 1: // Team Name substring ("" = match all, which ACV sends when no filter is set)
+			needle := strings.ToLower(strings.TrimSpace(strings.TrimRight(string(cond.F2), "\x00")))
+			if needle == "" {
+				nameWildcard = true
+			} else {
+				names = append(names, needle)
+			}
+		case 3: // Language -> TeamInfo.F9
+			if cond.F4 > 0 {
+				languages = append(languages, cond.F4)
+			}
+		case 4: // Nationality -> TeamInfo.F10
+			if cond.F5 > 0 {
+				nationalities = append(nationalities, cond.F5)
+			}
+		case 5: // Stance -> TeamInfo.F11
+			if cond.F6 > 0 {
+				stances = append(stances, cond.F6)
+			}
+		case 6: // Base -> TeamInfo.F24
+			if cond.F7 > 0 {
+				bases = append(bases, cond.F7)
+			}
+		case 7: // JoinType (0..3, 0=Auto is a real value; ACV omits F1==7 when unset) -> TeamInfo.F16
+			joinTypes = append(joinTypes, cond.F8)
+		case 8: // Activity (1=Active teams only)
+			if cond.F9 != 0 {
+				requireActive = true
+			}
+		}
+	}
+
 	ids := make([]uint32, 0, len(s.teams))
 	for id, tm := range s.teams {
-		if needle != "" && !strings.Contains(strings.ToLower(string(tm.F3)), needle) {
+		if len(names) > 0 && !nameWildcard {
+			teamName := strings.ToLower(strings.TrimSpace(strings.TrimRight(string(tm.F3), "\x00")))
+			matched := false
+			for _, needle := range names {
+				if strings.Contains(teamName, needle) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if len(languages) > 0 && !containsUint32(languages, tm.F9) {
+			continue
+		}
+		if len(nationalities) > 0 && !containsUint32(nationalities, tm.F10) {
+			continue
+		}
+		if len(stances) > 0 && !containsUint32(stances, tm.F11) {
+			continue
+		}
+		if len(bases) > 0 && !containsUint32(bases, tm.F24) {
+			continue
+		}
+		if len(joinTypes) > 0 && (tm.F16 < 0 || !containsUint32(joinTypes, uint32(tm.F16))) {
+			continue
+		}
+		if requireActive && len(tm.F7) == 0 {
 			continue
 		}
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	if len(ids) > maxSearchTeamResults {
-		ids = ids[:maxSearchTeamResults]
+
+	sort.Slice(ids, func(i, j int) bool {
+		if q.F4 != 0 {
+			ti, tj := s.teams[ids[i]], s.teams[ids[j]]
+			if len(ti.F7) != len(tj.F7) {
+				return len(ti.F7) > len(tj.F7)
+			}
+			return ids[i] > ids[j]
+		}
+		return ids[i] < ids[j]
+	})
+
+	if q.F2 > 0 {
+		if q.F2 >= uint64(len(ids)) {
+			return nil
+		}
+		ids = ids[q.F2:]
+	}
+	limit := maxSearchTeamResults
+	if q.F1 > 0 && q.F1 < uint64(limit) {
+		limit = int(q.F1)
+	}
+	if len(ids) > limit {
+		ids = ids[:limit]
 	}
 	return ids
 }

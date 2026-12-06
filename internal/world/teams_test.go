@@ -118,7 +118,10 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	if err := UnmarshalProto(body, &uil); err != nil || len(uil.F1) != 2 || uil.F1[1].F3 != 1 {
 		t.Fatalf("GetUserInfoList unexpected: err=%v len=%d", err, len(uil.F1))
 	}
-	st, body = callRPCTest(t, srv, "Alpha", 1019, RequestSearchTeamIDList{F3: []byte("nest")})
+	st, body = callRPCTest(t, srv, "Alpha", 1019, RequestSearchTeamIDList{
+		F1: 32,
+		F3: []TeamSearchItem{{F1: 1, F2: []byte("nest")}},
+	})
 	if st != 0 {
 		t.Fatalf("SearchTeamIDList status=%d", st)
 	}
@@ -236,7 +239,7 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	if st, _ := callRPCTest(t, srv2, "Alpha", 1021, RequestLeaveTeam{F2: 1}); st != 0 {
 		t.Fatalf("Alpha RequestLeaveTeam status=%d", st)
 	}
-	st, body = callRPCTest(t, srv2, "Bravo", 1005, GetTeamInfo{F2: 1})
+	st, body = callRPCTest(t, srv2, "Bravo", 1005, GetTeamInfo{F1: 1, F2: 2})
 	var ti TeamInfo
 	if st != 0 || UnmarshalProto(body, &ti) != nil || !isTeamLeader(ti, 2) {
 		t.Fatalf("Bravo not promoted to leader: %+v", ti.F7)
@@ -318,5 +321,181 @@ func TestPhase2SecurityHardeningAndAsyncPersist(t *testing.T) {
 	}
 	if len(srv2.ugcOwners) != maxUGCPerPlayer {
 		t.Fatalf("ugcOwners=%d want %d after reload", len(srv2.ugcOwners), maxUGCPerPlayer)
+	}
+}
+
+func TestSearchTeamIDListPredicatesAndWireFormat(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{PrivateKey: key, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"LeadA", "LeadB", "LeadC", "Searcher"} {
+		if st, _ := callRPCTest(t, srv, id, 1003, CreateUserInfo{}); st != 0 {
+			t.Fatalf("CreateUserInfo(%s) status=%d", id, st)
+		}
+	}
+
+	// Team 1: "Ur" (Auto join=0, default unset attrs 0) — exact live repro case
+	if st, _ := callRPCTest(t, srv, "LeadA", 1006, CreateTeam{
+		F3: []byte("Ur"), F4: []byte("UR"), F7: 0, F14: 1, F15: 1, F20: 1,
+	}); st != 0 {
+		t.Fatalf("CreateTeam Ur failed: %d", st)
+	}
+	// Team 2: "RavenNest" (Password join=2, Lang=2, Nat=3, Stance=4, Base=5)
+	if st, _ := callRPCTest(t, srv, "LeadB", 1006, CreateTeam{
+		F3: []byte("RavenNest"), F4: []byte("RVN"), F7: 2, F8: []byte("pw"),
+		F9: 2, F10: 3, F11: 4, F14: 1, F15: 1, F20: 1, F22: 5,
+	}); st != 0 {
+		t.Fatalf("CreateTeam RavenNest failed: %d", st)
+	}
+	// Team 3: "Anatolia" (Approval join=1, Lang=2, Nat=7, Stance=4, Base=9)
+	if st, _ := callRPCTest(t, srv, "LeadC", 1006, CreateTeam{
+		F3: []byte("Anatolia"), F4: []byte("ANA"), F7: 1,
+		F9: 2, F10: 7, F11: 4, F14: 1, F15: 1, F20: 1, F22: 9,
+	}); st != 0 {
+		t.Fatalf("CreateTeam Anatolia failed: %d", st)
+	}
+
+	// Helper to send raw ACV-style wire bytes to RPC 1019 and decode SearchTeamIDList.
+	searchRaw := func(wire []byte) []uint32 {
+		t.Helper()
+		ss := &session{identity: "Searcher"}
+		srv.mu.Lock()
+		resp, _ := srv.dispatch(ss, RPC{ID: 1019, Body: wire})
+		srv.mu.Unlock()
+		if len(resp) < 16 {
+			t.Fatalf("short 1019 response: %d", len(resp))
+		}
+		var out SearchTeamIDList
+		if err := UnmarshalProto(resp[16:], &out); err != nil {
+			t.Fatalf("unmarshal SearchTeamIDList: %v", err)
+		}
+		return out.F1
+	}
+
+	// 1. Exact wire bytes ACV sends when clicking Search with NO filters:
+	//    F1=32, F2=0, F3=TeamSearchItem{F1=1, F2=""}, F4=1
+	var noFilterWire ProtoWriter
+	noFilterWire.Varint(1, 32)
+	noFilterWire.Varint(2, 0)
+	var emptyNameCond ProtoWriter
+	emptyNameCond.Varint(1, 1)
+	emptyNameCond.Bytes(2, []byte{})
+	noFilterWire.Bytes(3, emptyNameCond)
+	noFilterWire.Varint(4, 1)
+	got := searchRaw(noFilterWire)
+	if len(got) != 3 {
+		t.Fatalf("no-filter search returned %v, want 3 teams", got)
+	}
+
+	// 2. Exact wire bytes ACV sends when searching by Team Name "ur" (case-insensitive):
+	var urWire ProtoWriter
+	urWire.Varint(1, 32)
+	urWire.Varint(2, 0)
+	var urCond ProtoWriter
+	urCond.Varint(1, 1)
+	urCond.Bytes(2, []byte("ur"))
+	urWire.Bytes(3, urCond)
+	urWire.Varint(4, 1)
+	got = searchRaw(urWire)
+	if len(got) != 1 || got[0] != 1 {
+		t.Fatalf("name search 'ur' returned %v, want [1]", got)
+	}
+
+	// 3. Exact wire bytes for multi-checkbox JoinType OR (0=Auto OR 2=Password):
+	var joinWire ProtoWriter
+	joinWire.Varint(1, 32)
+	joinWire.Varint(2, 0)
+	var jAuto, jPass ProtoWriter
+	jAuto.Varint(1, 7)
+	jAuto.Varint(8, 0)
+	jPass.Varint(1, 7)
+	jPass.Varint(8, 2)
+	joinWire.Bytes(3, jAuto)
+	joinWire.Bytes(3, jPass)
+	joinWire.Varint(4, 0) // ascending ID order
+	got = searchRaw(joinWire)
+	if len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("joinType (0 OR 2) returned %v, want [1 2]", got)
+	}
+
+	// 4. Combined AND across distinct filter kinds: Language=2 AND Base=5 -> [2] (RavenNest)
+	st, body := callRPCTest(t, srv, "Searcher", 1019, RequestSearchTeamIDList{
+		F1: 32,
+		F3: []TeamSearchItem{
+			{F1: 3, F4: 2}, // Language=2
+			{F1: 6, F7: 5}, // Base=5
+			{F1: 8, F9: 1}, // Activity=Active
+		},
+	})
+	if st != 0 {
+		t.Fatalf("combined search status=%d", st)
+	}
+	var out SearchTeamIDList
+	if err := UnmarshalProto(body, &out); err != nil || len(out.F1) != 1 || out.F1[0] != 2 {
+		t.Fatalf("combined Lang=2&Base=5 returned %v (err=%v), want [2]", out.F1, err)
+	}
+
+	// 5. ModifyMemberChangableTeamInfo (1007) updates Lang/Nat/Base/Stance and is immediately searchable.
+	if st, _ := callRPCTest(t, srv, "LeadA", 1007, ModifyMemberChangableTeamInfo{
+		F1: 1, F8: 11, F9: 12, F23: 13, F10: 14,
+	}); st != 0 {
+		t.Fatalf("ModifyMemberChangableTeamInfo status=%d", st)
+	}
+	st, body = callRPCTest(t, srv, "Searcher", 1019, RequestSearchTeamIDList{
+		F1: 32,
+		F3: []TeamSearchItem{
+			{F1: 3, F4: 11},
+			{F1: 4, F5: 12},
+			{F1: 6, F7: 13},
+			{F1: 5, F6: 14},
+		},
+	})
+	if st != 0 {
+		t.Fatalf("post-modify search status=%d", st)
+	}
+	if err := UnmarshalProto(body, &out); err != nil || len(out.F1) != 1 || out.F1[0] != 1 {
+		t.Fatalf("post-modify search returned %v (err=%v), want [1]", out.F1, err)
+	}
+
+	// 6. Pagination (F1=1 limit, F2=1 offset, F4=0 ascending) -> [2]
+	st, body = callRPCTest(t, srv, "Searcher", 1019, RequestSearchTeamIDList{
+		F1: 1, F2: 1, F4: 0,
+	})
+	if st != 0 {
+		t.Fatalf("paginated search status=%d", st)
+	}
+	if err := UnmarshalProto(body, &out); err != nil || len(out.F1) != 1 || out.F1[0] != 2 {
+		t.Fatalf("paginated search returned %v (err=%v), want [2]", out.F1, err)
+	}
+
+	// 7. Non-matching search returns empty SearchTeamIDList (status 0)
+	st, body = callRPCTest(t, srv, "Searcher", 1019, RequestSearchTeamIDList{
+		F1: 32,
+		F3: []TeamSearchItem{{F1: 1, F2: []byte("DoesNotExist")}},
+	})
+	if st != 0 {
+		t.Fatalf("non-matching search status=%d", st)
+	}
+	if err := UnmarshalProto(body, &out); err != nil || len(out.F1) != 0 {
+		t.Fatalf("non-matching search returned %v (err=%v), want []", out.F1, err)
+	}
+
+	// 8. RPC 1005 (GetTeamInfo) looks up by F1=teamID even when F2=playerID differs (live ACV wire shape).
+	st, body = callRPCTest(t, srv, "Searcher", 1005, GetTeamInfo{F1: 2, F2: 999})
+	var gotTeam TeamInfo
+	if st != 0 || UnmarshalProto(body, &gotTeam) != nil || gotTeam.F1 != 2 || string(gotTeam.F3) != "RavenNest" {
+		t.Fatalf("RPC 1005 GetTeamInfo{F1:2, F2:999} returned status=%d team=%+v, want ID=2 RavenNest", st, gotTeam)
+	}
+
+	// 9. RPC 1070 (RequestGetTeamKeyItemList) returns OK empty TeamKeyItemList
+	st, _ = callRPCTest(t, srv, "LeadA", 1070, GetTeamInfo{F1: 1, F2: 1})
+	if st != 0 {
+		t.Fatalf("RPC 1070 status=%d, want 0", st)
 	}
 }

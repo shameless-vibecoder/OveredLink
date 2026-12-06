@@ -494,7 +494,9 @@ type CreateTeam struct {
 func (m CreateTeam) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
 func (m *CreateTeam) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
+// GetTeamInfo (RPC 1005, client builder func_016FB3C0): F1=teamID, F2=playerID.
 type GetTeamInfo struct {
+	F1      uint32 `pb:"1"`
 	F2      uint32 `pb:"2"`
 	Unknown []Field
 }
@@ -593,11 +595,33 @@ type UserInfo struct {
 func (m UserInfo) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
 func (m *UserInfo) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
-type RequestSearchTeamIDList struct {
-	F1      uint64 `pb:"1"`
-	F2      uint64 `pb:"2"`
-	F3      []byte `pb:"3"`
+// TeamSearchItem (ACVRequestMessage.TeamSearchItem, MergePartialFromCodedStream
+// 0x01800748) carries one filter predicate in RequestSearchTeamIDList.F3.
+// Field 3 is unused in the compiled schema; F1 selects the predicate kind:
+// 1=TeamName (F2), 3=Language (F4), 4=Nationality (F5), 5=Stance (F6),
+// 6=Base (F7), 7=JoinType (F8, 0..3), 8=Activity (F9, 0/1).
+type TeamSearchItem struct {
+	F1      uint32 `pb:"1"`
+	F2      []byte `pb:"2"`
 	F4      uint32 `pb:"4"`
+	F5      uint32 `pb:"5"`
+	F6      uint32 `pb:"6"`
+	F7      uint32 `pb:"7"`
+	F8      uint32 `pb:"8"`
+	F9      uint32 `pb:"9"`
+	Unknown []Field
+}
+
+func (m TeamSearchItem) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
+func (m *TeamSearchItem) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
+
+// RequestSearchTeamIDList (0x0180A3C0): F1=maxCount (32), F2=offset (0),
+// F3=repeated TeamSearchItem predicates, F4=sortOrder (0/1).
+type RequestSearchTeamIDList struct {
+	F1      uint64           `pb:"1"`
+	F2      uint64           `pb:"2"`
+	F3      []TeamSearchItem `pb:"3"`
+	F4      uint32           `pb:"4"`
 	Unknown []Field
 }
 
