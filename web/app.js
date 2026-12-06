@@ -925,7 +925,7 @@ function renderLeaderboards(lb) {
   el.replaceChildren();
   if (!lb || !lb.enabled) {
     const d = document.createElement('div'); d.className = 'quiet';
-    d.textContent = 'Independent relay does not track rankings. Ranked Free Battle scores are hosted live on OVERED (RPCN) Board 1 in-game.';
+    d.textContent = 'Independent relay does not track rankings. Ranked Free Battle scores are hosted live on OveredLink (dedicated RPCN server) Board 1 in-game.';
     el.append(d);
     return;
   }

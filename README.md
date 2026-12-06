@@ -13,7 +13,7 @@ Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](htt
 | **Independent Relay (`psnr`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay. |
 | **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, coalesced atomic persistence, automated Seasons & World Boss rotation. |
 | **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | Unified Pilot Card / Login, Friends & Shareable Friend Links, Live Tactical Pilot Map, Operations Deck (Rooms, World Bosses, Season countdown, Leaderboards). |
-| **RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Optional persistent accounts, friends, Ranked Free Battle, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
+| **Dedicated RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Runs the open-source RPCN server software on your own independent network (separate from the main public RPCS3 RPCN server) for persistent accounts, friends, Ranked Free Battle, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
 
 ---
 

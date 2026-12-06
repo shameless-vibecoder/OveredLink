@@ -479,7 +479,7 @@ footer{
             <span class="stat-hero-r" id="uptime-meta">—</span>
           </div>
           <div class="s-row">
-            <span class="s-k"><span class="lg-dot ov"></span>OVERED (RPCN)</span>
+            <span class="s-k"><span class="lg-dot ov"></span>OVERED (OWN RPCN)</span>
             <span class="s-v or" id="rpcn-summary">Checking...</span>
           </div>
           <div class="s-row">
@@ -512,7 +512,7 @@ footer{
           <div class="terr-grid">
             <div class="terr-box">
               <div class="terr-k">ACTIVE SEASON</div>
-              <div class="terr-v or" id="tm-season">Phase 2 Preview</div>
+              <div class="terr-v or" id="tm-season">Live (Beta)</div>
             </div>
             <div class="terr-box">
               <div class="terr-k">REGISTERED PILOTS / TEAMS</div>
@@ -523,7 +523,7 @@ footer{
               <div class="terr-v" id="tm-boss">—</div>
             </div>
           </div>
-          <div class="quiet">Live Conquest Territory ownership overlay activates with World Mode Phase 3. Switch back to PILOTS for the real-time global radar.</div>
+          <div class="quiet">World Mode (Teams, Mercenaries, World Bosses, Seasons) is live in Beta — enable it under Online Modes in OveredV. Switch back to PILOTS for the real-time global radar.</div>
         </div>
       </div>
       <div class="map-ft">
@@ -556,9 +556,9 @@ footer{
         <div class="info-block">
           <div class="blk-hd"><span class="blk-title">OVEREDV REQUIREMENTS</span></div>
           <ul class="req-list">
-            <li>Your own decrypted copy of <b>Armored Core V</b> (<code>BLUS30516</code> v01.03).</li>
+            <li>Your own copy of <b>Armored Core V</b> (<code>BLUS30516</code> US). Official PSN Update <code>01.03</code> can be downloaded automatically by the OveredV launcher.</li>
             <li><b>OveredV</b> (Linux / Steam Deck / Windows) or <b>RPCS3</b> <code>0.0.43+</code> for crossplay.</li>
-            <li>Use <b>OVERED</b> for accounts, friends, ranked &amp; World Mode — or <b>INDEPENDENT</b> for instant no-account IP-private Free Battle.</li>
+            <li>Use <b>OVERED</b> (our dedicated server using RPCN software — separate from the main public RPCN network) for accounts, friends, ranked &amp; World Mode — or <b>INDEPENDENT</b> for instant no-account IP-private Free Battle.</li>
           </ul>
         </div>
 
@@ -571,11 +571,15 @@ footer{
             </div>
           </div>
           <div id="conn-overedv" class="connect-pane active">
-            <div>Open <b>Server &amp; Online ID</b> in the launcher and pick <code>OVERED</code> (sign in with your Pilot Card account) or <code>INDEPENDENT</code> (no account, instant relay).</div>
+            <div>Open <b>Online Modes</b> in the OveredV launcher and pick <code>OVERED</code> (dedicated OveredLink server running RPCN software — <b>not</b> the main RPCS3 RPCN network) or <code>INDEPENDENT</code> (no account, instant relay).</div>
             <div class="addr-list">
               <div class="addr-row">
-                <span class="addr-label">OVERED (RPCN / Crossplay)</span>
+                <span class="addr-label">OVERED (Dedicated RPCN · Crossplay)</span>
                 <span class="addr-pill">v.overed.link:31313<button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button></span>
+              </div>
+              <div class="addr-row">
+                <span class="addr-label">WORLD MODE (Opt-In Beta)</span>
+                <span class="addr-pill">v.overed.link:50017<button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button></span>
               </div>
               <div class="addr-row">
                 <span class="addr-label">INDEPENDENT (No-Account Relay)</span>
@@ -584,10 +588,10 @@ footer{
             </div>
           </div>
           <div id="conn-rpcs3" class="connect-pane">
-            <div>In RPCS3: <b>Configuration → RPCN → Host</b> → enter <code>v.overed.link</code> (port <code>31313</code>), set <b>Network Status</b> to Connected, and sign in with your OVERED account.</div>
+            <div>OveredLink runs the open-source <b>RPCN server software</b> on its own dedicated server — it is <b>not</b> connected to the main RPCS3 RPCN network (<code>np.rpcs3.net</code>), so register a separate OveredLink callsign on the right. In RPCS3: <b>Configuration → RPCN → Host</b> → enter <code>v.overed.link</code> (port <code>31313</code>), set <b>Network Status</b> to Connected, and sign in with your OveredLink account.</div>
             <div class="addr-list">
               <div class="addr-row">
-                <span class="addr-label">RPCS3 RPCN Host</span>
+                <span class="addr-label">RPCS3 RPCN Host (Dedicated OveredLink)</span>
                 <span class="addr-pill">v.overed.link<button class="copy-btn" type="button" data-copy="v.overed.link">COPY</button></span>
               </div>
             </div>
@@ -595,12 +599,12 @@ footer{
         </div>
 
         <details class="faq" open>
-          <summary>WHY NOT DEFAULT RPCN? (FAQ)</summary>
+          <summary>RPCN SOFTWARE VS. MAIN RPCN (FAQ)</summary>
           <ul class="faq-body">
+            <li><b>Separate network, same RPCN protocol:</b> OveredLink runs the open-source <b>RPCN</b> server software on our own independent server (<code>v.overed.link</code>), <b>not</b> the main public RPCS3 RPCN network. Your existing main-RPCN account does not carry over — create an OveredLink callsign on the right.</li>
             <li><b>One-time verification:</b> Verify your email once — no re-entering email tokens every time you sign in.</li>
-            <li><b>Dedicated World Mode:</b> ACV Teams, Mercenaries, World Bosses, and Conquest require an ACV game server tied to your pilot account (default RPCN does not run one).</li>
-            <li><b>Unified crossplay hub:</b> OveredV and RPCS3 pilots share one leaderboard, live radar map, web Pilot Card, and shareable friend links.</li>
-            <li><b>Zero-account option:</b> Switch to <b>INDEPENDENT</b> anytime for instant, IP-masked Free Battle without creating an account.</li>
+            <li><b>Dedicated World Mode:</b> ACV Teams, Mercenaries, World Bosses, and Seasons require an ACV game server tied to your pilot account (the main RPCN network does not run one).</li>
+            <li><b>Unified crossplay &amp; zero-account option:</b> OveredV and RPCS3 pilots share one lobby hub, live radar map, and shareable friend links — or switch to <b>INDEPENDENT</b> anytime for instant, IP-masked Free Battle without an account.</li>
           </ul>
         </details>
       </div>
@@ -653,7 +657,7 @@ footer{
               <button class="btn" type="submit" data-label="SIGN IN" data-busy="SIGNING IN...">SIGN IN</button>
               <button id="btn-toggle-tok" class="btn-link-subtle" type="button">FIRST-TIME CODE?</button>
             </div>
-            <p class="note">Sign in with your OVERED account to unlock your Pilot Card, web Friends manager, and shareable friend links.</p>
+            <p class="note">Sign in with your <b>OveredLink</b> account (separate from the main RPCS3 RPCN network) to unlock your Pilot Card, web Friends manager, and shareable friend links.</p>
             <div class="auth-perks">
               <div class="auth-perks-hd">PILOT ACCOUNT UNLOCKS</div>
               <div><b>Crossplay Friends:</b> Manage friends &amp; send 1-click invite links across OveredV and RPCS3.</div>
@@ -682,6 +686,7 @@ footer{
             <div class="actions">
               <button class="btn" type="submit" data-label="CREATE ACCOUNT" data-busy="CREATING...">CREATE ACCOUNT</button>
             </div>
+            <p class="note">Creates an account on OveredLink's dedicated RPCN server (<code>v.overed.link</code>) — independent from the main public RPCS3 RPCN network.</p>
           </form>
 
           <div id="pane-recover" class="pane">
@@ -745,7 +750,7 @@ footer{
 
         <div class="p-detail">
           <div class="p-kv">
-            <div class="p-kv-row"><span>NETWORK</span><span>OVERED (RPCN)</span></div>
+            <div class="p-kv-row"><span>NETWORK</span><span>OVEREDLINK (OWN RPCN)</span></div>
             <div class="p-kv-row"><span>WORLD TEAM</span><span id="pf-team">Independent</span></div>
             <div class="p-kv-row"><span>REQUESTS</span><span id="pf-req-brief">None</span></div>
           </div>
@@ -835,7 +840,7 @@ footer{
         <div class="toggle-row">
           <div>
             <div><b>Session Status</b></div>
-            <div id="set-meta" class="quiet">Signed in via OVERED RPCN.</div>
+            <div id="set-meta" class="quiet">Signed in via OveredLink (dedicated RPCN server — not main public RPCN).</div>
           </div>
           <button id="btn-logout" class="btn-ghost" type="button">SIGN OUT</button>
         </div>
