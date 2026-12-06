@@ -1,0 +1,16 @@
+# HTTPS termination for the OveredLink web portal & API only.
+# Game TCP/UDP ports (36100, 31313, 50017, 50018) go directly to their services.
+# Access logging is intentionally disabled so visitor IP addresses are never stored.
+{
+    admin off
+    log {
+        output discard
+    }
+}
+
+{$OVEREDLINK_DOMAIN:play.overedlink.example} {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+    reverse_proxy overedlink:36101
+}

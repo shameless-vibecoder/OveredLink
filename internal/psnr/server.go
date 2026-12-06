@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: MIT
+package psnr
+
+import (
+	"bufio"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"errors"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Config struct {
+	Name                string
+	RelayOnly           bool
+	Unranked            bool
+	DataDir             string
+	GeoIPCSV            string
+	WebDir              string
+	RPCNStatsURL        string
+	RPCNPeersURL        string
+	RPCNAddr            string
+	RPCNTLSName         string
+	RPCNInsecureTLS     bool
+	TrustedProxyCIDRs   string
+	WorldStatusFn       func() any
+	PilotLookupFn       func(name string) any
+	TLSConfig           *tls.Config
+	IdleTimeout         time.Duration
+	MaxConnections      int
+	ConnectionsPerIP    int
+	RequestsPerSecond   int
+	UDPPacketsPerSecond int
+	MatchFlag           uint32
+}
+
+func DefaultConfig() Config {
+	return Config{Name: "OveredV", RelayOnly: true, IdleTimeout: 90 * time.Second, MaxConnections: 512, ConnectionsPerIP: 32, RequestsPerSecond: 60, UDPPacketsPerSecond: 1200, MatchFlag: 0x40000001}
+}
+
+type client struct {
+	conn        net.Conn
+	queued      atomic.Int64
+	key         [32]byte
+	stop        chan struct{}
+	out         chan []byte
+	id, token   uint32
+	title, name string
+	ip          net.IP
+	port        uint16
+	udp         *net.UDPAddr
+	region      location
+	rooms       map[uint64]uint16
+}
+type room struct {
+	id      uint64
+	title   string
+	owner   uint16
+	max     byte
+	flags   uint32
+	ext, in []byte
+	members map[uint16]*client
+	data    map[uint16][]byte
+}
+type bucket struct {
+	at             time.Time
+	conn, req, udp int
+	active         int
+}
+type stream struct {
+	id, from, to uint32
+	room         uint64
+	conn         net.Conn
+	req          uint32
+	accepted     chan net.Conn
+	acceptReq    uint32
+	claimed      bool
+	finished     chan struct{}
+	cancel       chan struct{}
+	cancelOnce   sync.Once
+}
+type Server struct {
+	cfg             Config
+	mu              sync.Mutex
+	users           map[uint32]*client
+	rooms           map[uint64]*room
+	scores          map[string]*board
+	streams         map[uint32]*stream
+	sockets         map[net.Conn]bool
+	limits          map[[32]byte]*bucket
+	lastLimitSweep  time.Time
+	salt            [32]byte
+	geo             []geoBlock
+	geoLocs         []location
+	geoDisjoint     bool
+	rpcnMu          sync.Mutex
+	rpcnCached      *rpcnStats
+	rpcnCachedAt    time.Time
+	rpcnPeersCached []net.IP
+	rpcnPeersAt     time.Time
+	rpcnWeb         *rpcnWebStore
+	trustedProxies  []*net.IPNet
+	httpMu          sync.Mutex
+	httpLimits      map[[32]byte]*bucket
+	lastHTTPSweep   time.Time
+	nextUser        uint32
+	nextRoom        uint64
+	nextStream      uint32
+	start           time.Time
+	listener        net.Listener
+	udp             packetConn
+	closing         bool
+	wg              sync.WaitGroup
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 90 * time.Second
+	}
+	if cfg.MaxConnections <= 0 {
+		cfg.MaxConnections = 512
+	}
+	if cfg.ConnectionsPerIP <= 0 {
+		cfg.ConnectionsPerIP = 32
+	}
+	if cfg.RequestsPerSecond <= 0 {
+		cfg.RequestsPerSecond = 60
+	}
+	if cfg.UDPPacketsPerSecond <= 0 {
+		cfg.UDPPacketsPerSecond = 1200
+	}
+	s := &Server{cfg: cfg, users: make(map[uint32]*client), rooms: make(map[uint64]*room), scores: make(map[string]*board), streams: make(map[uint32]*stream), sockets: make(map[net.Conn]bool), limits: make(map[[32]byte]*bucket), httpLimits: make(map[[32]byte]*bucket), rpcnWeb: newRPCNWebStore(), start: time.Now()}
+	s.trustedProxies = parseTrustedProxies(cfg.TrustedProxyCIDRs)
+	if _, err := rand.Read(s.salt[:]); err != nil {
+		return nil, err
+	}
+	var err error
+	if cfg.GeoIPCSV != "" {
+		s.geo, s.geoLocs, s.geoDisjoint, err = loadGeo(cfg.GeoIPCSV)
+		if err != nil {
+			return nil, errors.New("invalid GeoIP CSV")
+		}
+	}
+	if cfg.DataDir != "" {
+		if err = os.MkdirAll(cfg.DataDir, 0700); err != nil {
+			return nil, errors.New("cannot create data directory")
+		}
+		if err = s.loadScores(); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+func (s *Server) key(ip net.IP) [32]byte {
+	h := hmac.New(sha256.New, s.salt[:])
+	h.Write([]byte(ip.String()))
+	var k [32]byte
+	copy(k[:], h.Sum(nil))
+	return k
+}
+
+// Limit entries are keyed by process-random HMAC, bounded and expire after inactivity.
+func (s *Server) allow(k [32]byte, kind byte) bool {
+	now := time.Now()
+	b := s.limits[k]
+	if b == nil {
+		if len(s.limits) >= 4096 {
+			if now.Sub(s.lastLimitSweep) < time.Second {
+				return false
+			}
+			s.lastLimitSweep = now
+			for key, v := range s.limits {
+				if v.active == 0 && now.Sub(v.at) > time.Minute {
+					delete(s.limits, key)
+				}
+			}
+			if len(s.limits) >= 4096 {
+				return false
+			}
+		}
+		b = &bucket{at: now}
+		s.limits[k] = b
+	}
+	if now.Sub(b.at) >= time.Second {
+		b.at = now
+		b.conn = 0
+		b.req = 0
+		b.udp = 0
+	}
+	switch kind {
+	case 'c':
+		b.conn++
+		return b.conn <= s.cfg.ConnectionsPerIP && b.active < s.cfg.ConnectionsPerIP
+	case 'r':
+		b.req++
+		return b.req <= s.cfg.RequestsPerSecond
+	default:
+		b.udp++
+		return b.udp <= s.cfg.UDPPacketsPerSecond
+	}
+}
+func (s *Server) Start(addr string) error {
+	l, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return errors.New("TCP bind failed")
+	}
+	a := l.Addr().(*net.TCPAddr)
+	u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: a.IP, Port: a.Port})
+	if err != nil {
+		l.Close()
+		return errors.New("UDP bind failed")
+	}
+	return s.startTransports(l, u)
+}
+
+// packetConn keeps the protocol independent of OS transport for deterministic tests.
+type packetConn interface {
+	ReadFromUDP([]byte) (int, *net.UDPAddr, error)
+	WriteToUDP([]byte, *net.UDPAddr) (int, error)
+	Close() error
+}
+
+func (s *Server) startTransports(l net.Listener, u packetConn) error {
+	s.mu.Lock()
+	if s.listener != nil || s.closing {
+		s.mu.Unlock()
+		l.Close()
+		u.Close()
+		return errors.New("server already started or closed")
+	}
+	s.listener = l
+	s.udp = u
+	s.wg.Add(2)
+	s.mu.Unlock()
+	go s.acceptLoop()
+	go s.udpLoop()
+	return nil
+}
+func (s *Server) Addr() net.Addr { s.mu.Lock(); defer s.mu.Unlock(); return s.listener.Addr() }
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.closing = true
+	if s.listener != nil {
+		s.listener.Close()
+	}
+	if s.udp != nil {
+		s.udp.Close()
+	}
+	for _, st := range s.streams {
+		st.abort()
+	}
+	for c := range s.sockets {
+		c.Close()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+	return nil
+}
+func (s *Server) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		c, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		ip := c.RemoteAddr().(*net.TCPAddr).IP
+		k := s.key(ip)
+		s.mu.Lock()
+		if s.closing || len(s.sockets) >= s.cfg.MaxConnections || !s.allow(k, 'c') {
+			s.mu.Unlock()
+			c.Close()
+			continue
+		}
+		s.limits[k].active++
+		s.sockets[c] = true
+		s.wg.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.wg.Done()
+			defer func() { c.Close(); s.mu.Lock(); delete(s.sockets, c); s.limits[k].active--; s.mu.Unlock() }()
+			s.serve(c, k)
+		}()
+	}
+}
+
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+func (s *Server) serve(raw net.Conn, k [32]byte) {
+	raw.SetDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReaderSize(raw, 1024)
+	first, err := br.Peek(1)
+	if err != nil {
+		return
+	}
+	var c net.Conn = bufferedConn{raw, br}
+	secure := first[0] == 0x16
+	if secure {
+		if s.cfg.TLSConfig == nil {
+			return
+		}
+		tc := tls.Server(c, s.cfg.TLSConfig)
+		if tc.Handshake() != nil {
+			return
+		}
+		c = tc
+	}
+	t, req, p, err := readRequest(c)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	allowed := s.allow(k, 'r')
+	s.mu.Unlock()
+	if !allowed {
+		writeAll(c, frame(Error, req, code(ELimit)))
+		return
+	}
+	if t == StreamConnect || t == StreamAccept {
+		s.streamLeg(c, k, t, req, p)
+		return
+	}
+	if s.cfg.TLSConfig != nil && !secure {
+		writeAll(c, frame(Error, req, code(ERefused)))
+		return
+	}
+	cl := &client{conn: c, out: make(chan []byte, 512), stop: make(chan struct{}), key: k, region: s.locate(raw.RemoteAddr().(*net.TCPAddr).IP), rooms: make(map[uint64]uint16)}
+	if !s.cfg.RelayOnly {
+		cl.ip = raw.RemoteAddr().(*net.TCPAddr).IP
+	}
+	if t != Hello {
+		writeAll(c, frame(Error, req, code(ENoHello)))
+		return
+	}
+	s.mu.Lock()
+	errCode := s.hello(cl, p)
+	if errCode == 0 {
+		var ack enc
+		ack.n32(cl.id)
+		ack.raw(s.endpointIP(cl))
+		ack.n32(cl.token)
+		ack.b(1)
+		s.send(cl, HelloAck, req, ack)
+	}
+	s.mu.Unlock()
+	if errCode != 0 {
+		writeAll(c, frame(Error, req, code(errCode)))
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case b := <-cl.out:
+				cl.queued.Add(-int64(len(b)))
+				c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if writeAll(c, b) != nil {
+					c.Close()
+					return
+				}
+			case <-cl.stop:
+				for {
+					select {
+					case b := <-cl.out:
+						cl.queued.Add(-int64(len(b)))
+						c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+						if writeAll(c, b) != nil {
+							return
+						}
+					default:
+						return
+					}
+				}
+			}
+		}
+	}()
+	// Drain bounded queued replies before closing (including final rate-limit errors).
+	defer func() {
+		s.mu.Lock()
+		s.depart(cl)
+		delete(s.users, cl.id)
+		s.mu.Unlock()
+		close(cl.stop)
+		<-done
+		c.Close()
+	}()
+	for {
+		c.SetReadDeadline(time.Now().Add(s.cfg.IdleTimeout))
+		t, req, p, err = readRequest(c)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		if !s.allow(k, 'r') {
+			s.send(cl, Error, req, code(ELimit))
+			s.mu.Unlock()
+			return
+		}
+		s.request(cl, t, req, p)
+		s.mu.Unlock()
+	}
+}

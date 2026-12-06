@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go-and-hygiene:
+    name: Go 1.23 Vet, Race Tests, Cross-Build & Hygiene
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Repo hygiene check
+        run: |
+          set -euo pipefail
+          if git grep -n -E "(^|[^A-Za-z0-9_])(/run/media/|/home/[a-zA-Z][a-zA-Z0-9._-]*/|/Users/[a-zA-Z][a-zA-Z0-9._-]*/)" -- ':!.github/workflows/ci.yml'; then
+            echo "ERROR: Hardcoded workstation path found" >&2
+            exit 1
+          fi
+          if git ls-files | grep -E "(\.pem$|world-keys/|\.env$)"; then
+            echo "ERROR: Key or secret file tracked in git" >&2
+            exit 1
+          fi
+          test -f LICENSE
+          test -f THIRD_PARTY_NOTICES.md
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: Format, vet, race-test, and build static binaries
+        run: |
+          set -euo pipefail
+          unfmt=$(gofmt -l cmd internal web)
+          if [ -n "$unfmt" ]; then
+            echo "Unformatted Go files: $unfmt" >&2
+            exit 1
+          fi
+          go vet ./...
+          go test -v -race ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/overedlink-linux-amd64 ./cmd/overedlink
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/overedlink-linux-arm64 ./cmd/overedlink
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/overedlink-win64.exe ./cmd/overedlink
+          CGO_ENABLED=0 go build -trimpath -o /tmp/overedv-server ./cmd/overedv-server
+          CGO_ENABLED=0 go build -trimpath -o /tmp/overedv-world ./cmd/overedv-world
+          CGO_ENABLED=0 go build -trimpath -o /tmp/overedv-mail-bridge ./cmd/overedv-mail-bridge
+          /tmp/overedlink-linux-amd64 -h 2>&1 | head -n 10 || true
+          python3 -m py_compile discord-bot/bot.py

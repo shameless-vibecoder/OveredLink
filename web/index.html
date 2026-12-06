@@ -1,0 +1,872 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Earth land geometry derived from Natural Earth 110m (Public Domain / CC0) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OVERED.LINK // ARMORED CORE NETWORK</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#06090d;
+  --surface:#0b1016;
+  --surface-hi:#0f161f;
+  --inset:#070b10;
+  --line:#1b2c3b;
+  --line-hi:#2f4d64;
+  --orange:#ff8a2a;
+  --amber:#f7be59;
+  --cyan:#54d4f7;
+  --green:#42e388;
+  --red:#ff554d;
+  --text:#e7f0f5;
+  --muted:#a6bbc8;
+  --dim:#7e96a6;
+  --ph:#5f7787;
+  --t-xs:11px;
+  --t-sm:12px;
+  --t-md:13px;
+  --t-lg:17px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%}
+body{
+  background:var(--bg);
+  color:var(--text);
+  font:var(--t-md)/1.5 ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  background-image:
+    linear-gradient(90deg,rgba(84,212,247,.024) 1px,transparent 1px),
+    linear-gradient(0deg,rgba(84,212,247,.024) 1px,transparent 1px);
+  background-size:64px 64px;
+}
+a{color:var(--cyan);text-decoration:none}
+a:hover{color:#fff}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+
+.wrap{max-width:1180px;margin:0 auto;padding:18px 18px 28px;display:grid;gap:16px}
+.wrap>*,.bento-top>*,.bento-mid>*,.top-left>*{min-width:0}
+
+/* Cards & corner ticks */
+.card{position:relative;background:var(--surface);border:1px solid var(--line);min-width:0}
+.card::before,.card::after{content:"";position:absolute;width:8px;height:8px;pointer-events:none}
+.card::before{top:-1px;left:-1px;border-top:1px solid var(--cyan);border-left:1px solid var(--cyan)}
+.card::after{bottom:-1px;right:-1px;border-bottom:1px solid var(--cyan);border-right:1px solid var(--cyan)}
+.card-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:10px 14px;border-bottom:1px solid var(--line);
+  font-size:var(--t-xs);letter-spacing:.16em;text-transform:uppercase;
+}
+.card-hd h2{margin:0;font-size:var(--t-xs);color:var(--text);font-weight:700;letter-spacing:.16em}
+.card-hd h2 em{color:var(--orange);font-style:normal;margin-right:6px}
+.card-hd .meta{color:var(--dim);font-size:var(--t-xs);letter-spacing:.1em}
+.hd-right{display:flex;align-items:center;gap:10px}
+.btn-full{width:100%;padding:6px 8px}
+.is-hidden{display:none}
+
+/* Shareable friend invite banner */
+.invite-bar{
+  display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:11px 16px;background:rgba(255,138,42,.08);border:1px solid rgba(255,138,42,.55);
+}
+.invite-bar.show{display:flex}
+.invite-bar .inv-txt{font-size:var(--t-sm);color:var(--text)}
+.invite-bar .inv-txt b{color:var(--orange);letter-spacing:.08em}
+.invite-bar .inv-sub{font-size:var(--t-xs);color:var(--muted);margin-left:8px}
+.invite-bar .inv-acts{display:flex;gap:8px;align-items:center}
+
+/* TOP BENTO ROW: [Logo + Server Status] | [Live Map] */
+.bento-top{display:grid;grid-template-columns:268px 1fr;gap:16px;align-items:stretch}
+.top-left{display:grid;grid-template-rows:auto 1fr;gap:16px}
+
+.brand-card{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:16px 14px 14px;text-align:center;
+  background:radial-gradient(circle at 50% 20%,rgba(255,138,42,.12),transparent 65%),var(--surface);
+}
+.v-mark{position:relative;width:120px;height:78px;display:flex;align-items:center;justify-content:center}
+.v-mark svg{width:112px;height:74px;display:block}
+.v-word{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  padding-top:6px;font-size:16px;font-weight:800;letter-spacing:.34em;padding-left:.34em;
+  color:#fff;text-shadow:0 0 14px rgba(255,138,42,.6),0 1px 2px #000;
+}
+.brand-sub{margin-top:4px;font-size:10px;letter-spacing:.22em;color:var(--dim);text-transform:uppercase}
+
+.status-card{display:flex;flex-direction:column}
+.status-body{padding:12px 14px;display:grid;gap:9px;flex:1;align-content:start}
+.stat-hero{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.stat-hero-l{display:flex;align-items:center;gap:8px;font-size:var(--t-sm);font-weight:700;letter-spacing:.12em}
+.stat-hero-r{font-size:var(--t-xs);color:var(--dim);letter-spacing:.08em}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim);display:inline-block;flex-shrink:0}
+.dot.on{background:var(--green);box-shadow:0 0 7px rgba(66,227,136,.65)}
+.dot.warn{background:var(--amber);box-shadow:0 0 7px rgba(247,190,89,.55)}
+.dot.err{background:var(--red);box-shadow:0 0 7px rgba(255,85,77,.65)}
+.s-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:var(--t-xs)}
+.s-k{color:var(--muted);letter-spacing:.1em;text-transform:uppercase;display:inline-flex;align-items:center;gap:6px}
+.s-v{color:var(--text);font-weight:600;text-align:right}
+.s-v.or{color:var(--orange)}
+.s-v.cy{color:var(--cyan)}
+.s-v.dim{color:var(--dim);font-weight:400}
+
+/* Map Card */
+.map-card{display:flex;flex-direction:column}
+.pill-group{display:inline-flex;border:1px solid var(--line-hi);background:var(--inset)}
+.pill{
+  background:transparent;border:none;color:var(--dim);padding:4px 10px;
+  font:var(--t-xs) inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+}
+.pill:hover{color:var(--text)}
+.pill.active{background:rgba(255,138,42,.18);color:var(--orange)}
+.map-stage{background:#060a0f;border-bottom:1px solid var(--line);position:relative;overflow:hidden;flex:1;min-height:220px;min-width:0}
+canvas{width:100%;max-width:100%;display:block}
+.territory-view{
+  display:none;padding:22px 20px;min-height:240px;
+  background:radial-gradient(circle at 50% 45%,rgba(84,212,247,.08),transparent 70%),#060a0f;
+}
+.territory-view.active{display:grid;gap:12px;align-content:center}
+.terr-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.terr-box{padding:12px;background:var(--surface);border:1px solid var(--line)}
+.terr-k{font-size:10px;letter-spacing:.14em;color:var(--dim);text-transform:uppercase}
+.terr-v{margin-top:4px;font-size:var(--t-md);font-weight:700;color:var(--text)}
+.terr-v.or{color:var(--orange)}
+.terr-v.cy{color:var(--cyan)}
+.map-ft{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:8px 14px;font-size:var(--t-xs);color:var(--dim);
+}
+.legend{display:flex;gap:14px;flex-wrap:wrap;align-items:center;letter-spacing:.08em}
+.lg-item{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
+.lg-dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
+.lg-dot.ov{background:var(--orange);box-shadow:0 0 6px rgba(255,138,42,.55)}
+.lg-dot.in{background:var(--cyan);box-shadow:0 0 6px rgba(84,212,247,.55)}
+.lg-dot.mx{background:linear-gradient(90deg,var(--orange) 50%,var(--cyan) 50%)}
+.lg-ring{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--cyan);display:inline-block;flex-shrink:0}
+.lg-cross{position:relative;width:10px;height:10px;display:inline-block;flex-shrink:0}
+.lg-cross::before,.lg-cross::after{content:"";position:absolute;background:var(--red);box-shadow:0 0 0 1px #fff}
+.lg-cross::before{left:4px;top:1px;width:2px;height:8px}
+.lg-cross::after{top:4px;left:1px;height:2px;width:8px}
+.sectors{color:var(--muted)}
+
+/* MIDDLE BENTO ROW: [Links / Requirements / Connect / FAQ] | [Pilot Card / Login] */
+.bento-mid{display:grid;grid-template-columns:1.05fr 1fr;gap:16px;align-items:stretch}
+
+.info-body{padding:14px 16px;display:grid;gap:14px}
+.link-row{display:flex;gap:8px;flex-wrap:wrap}
+.ext-btn{
+  display:inline-flex;align-items:center;gap:6px;padding:7px 12px;
+  border:1px solid var(--line-hi);background:var(--inset);color:var(--text);
+  font-size:var(--t-xs);letter-spacing:.12em;text-transform:uppercase;
+}
+.ext-btn:hover{border-color:var(--cyan);color:#fff}
+.ext-btn.primary{border-color:rgba(255,138,42,.7);color:var(--orange);background:rgba(255,138,42,.1)}
+.ext-btn.primary:hover{background:rgba(255,138,42,.2);color:#ffbb77}
+
+.info-block{border-top:1px solid var(--line);padding-top:12px}
+.blk-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.blk-title{font-size:var(--t-xs);letter-spacing:.15em;color:var(--amber);text-transform:uppercase;font-weight:700}
+.req-list{margin:0;padding-left:16px;color:var(--muted);font-size:var(--t-sm);display:grid;gap:4px}
+.req-list code,.faq-body code,.connect-pane code{color:var(--amber);background:var(--inset);padding:1px 5px;border:1px solid var(--line)}
+
+.mini-tabs{display:inline-flex;gap:4px}
+.mini-tab{
+  background:var(--inset);border:1px solid var(--line);color:var(--dim);
+  padding:3px 9px;font:10px inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+}
+.mini-tab.active{border-color:var(--cyan);color:var(--cyan);background:rgba(84,212,247,.08)}
+.connect-pane{display:none;font-size:var(--t-sm);color:var(--muted);gap:8px}
+.connect-pane.active{display:grid}
+
+.addr-list{display:grid;gap:6px}
+.addr-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.addr-label{font-size:var(--t-xs);color:var(--muted);letter-spacing:.08em}
+.addr-pill{
+  display:inline-flex;align-items:center;gap:6px;
+  padding:2px 2px 2px 8px;background:var(--inset);border:1px solid var(--line-hi);
+  color:var(--amber);font-size:var(--t-xs);letter-spacing:.04em;
+}
+.copy-btn{
+  background:transparent;border:none;border-left:1px solid var(--line-hi);
+  color:var(--cyan);padding:4px 8px;font:10px inherit;letter-spacing:.1em;
+  cursor:pointer;text-transform:uppercase;
+}
+.copy-btn:hover{color:#fff;background:rgba(84,212,247,.08)}
+
+details.faq{border-top:1px solid var(--line);padding-top:10px}
+details.faq summary{
+  list-style:none;cursor:pointer;font-size:var(--t-xs);letter-spacing:.14em;
+  color:var(--cyan);text-transform:uppercase;display:flex;justify-content:space-between;align-items:center;
+}
+details.faq summary::-webkit-details-marker{display:none}
+details.faq summary::after{content:"+";color:var(--orange);font-size:14px}
+details.faq[open] summary::after{content:"−"}
+.faq-body{margin:10px 0 0;padding-left:16px;color:var(--muted);font-size:var(--t-sm);display:grid;gap:6px}
+.faq-body b{color:var(--text)}
+
+/* Pilot Card / Login Card */
+.pilot-card{display:flex;flex-direction:column}
+.expand-btn{
+  background:rgba(84,212,247,.08);border:1px solid var(--line-hi);color:var(--cyan);
+  width:28px;height:26px;display:inline-flex;align-items:center;justify-content:center;
+  font:700 16px/1 inherit;cursor:pointer;transition:border-color .15s,background .15s;
+}
+.expand-btn:hover{border-color:var(--cyan);background:rgba(84,212,247,.18);color:#fff}
+.expand-btn[hidden]{display:none}
+
+.pilot-grid{
+  padding:16px;display:grid;
+  grid-template-columns:136px 1fr;
+  grid-template-rows:auto 1fr;
+  gap:12px;flex:1;
+}
+.p-emblem{
+  aspect-ratio:1/1;background:radial-gradient(circle at 50% 45%,rgba(255,138,42,.15),transparent 68%),var(--inset);
+  border:1px solid var(--line-hi);display:flex;flex-direction:column;align-items:center;justify-content:center;
+  position:relative;overflow:hidden;
+}
+.p-emblem-mono{font-size:34px;font-weight:800;letter-spacing:.08em;color:var(--orange);text-shadow:0 0 12px rgba(255,138,42,.4)}
+.p-emblem-tag{margin-top:4px;font-size:10px;letter-spacing:.16em;color:var(--dim);text-transform:uppercase}
+.p-banner{
+  background:var(--inset);border:1px solid var(--line);padding:12px 14px;
+  display:flex;flex-direction:column;justify-content:center;gap:4px;
+}
+.callsign{font-size:var(--t-lg);font-weight:700;letter-spacing:.12em;color:#fff;word-break:break-word}
+.pilot-meta{font-size:var(--t-xs);color:var(--dim);letter-spacing:.08em}
+.p-mini{
+  background:var(--inset);border:1px solid var(--line);padding:10px;
+  display:flex;flex-direction:column;justify-content:space-between;gap:8px;
+}
+.p-mini-k{font-size:10px;letter-spacing:.14em;color:var(--dim);text-transform:uppercase}
+.p-mini-v{font-size:var(--t-sm);color:var(--text);font-weight:600}
+.p-mini-v em{color:var(--orange);font-style:normal}
+.p-detail{
+  background:var(--inset);border:1px solid var(--line);padding:12px 14px;
+  display:flex;flex-direction:column;justify-content:space-between;gap:10px;
+}
+.p-kv{display:grid;gap:6px;font-size:var(--t-xs)}
+.p-kv-row{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid rgba(27,44,59,.6);padding-bottom:5px}
+.p-kv-row:last-child{border-bottom:none;padding-bottom:0}
+.p-kv-row span:first-child{color:var(--dim);letter-spacing:.1em;text-transform:uppercase}
+.p-kv-row span:last-child{color:var(--text);font-weight:600;text-align:right}
+.p-card-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
+
+/* Auth tabs & forms */
+.tabs{display:flex;border-bottom:1px solid var(--line);padding:0 14px;gap:16px}
+.tab{
+  background:transparent;border:none;border-bottom:2px solid transparent;
+  color:var(--dim);padding:10px 2px;font:var(--t-xs) inherit;letter-spacing:.14em;
+  text-transform:uppercase;cursor:pointer;margin-bottom:-1px;
+}
+.tab:hover{color:var(--text)}
+.tab.active{color:var(--orange);border-bottom-color:var(--orange)}
+.acct-body{padding:14px 16px}
+.pane{display:none}
+.pane.active{display:block}
+.field{margin-bottom:10px}
+.field label{
+  display:flex;justify-content:space-between;align-items:center;gap:8px;
+  font-size:var(--t-xs);letter-spacing:.12em;color:var(--muted);text-transform:uppercase;margin-bottom:4px;
+}
+.field-hint{margin-top:3px;font-size:var(--t-xs);color:var(--dim)}
+.input-row{display:flex;gap:6px;align-items:stretch}
+.input-row input{flex:1;min-width:0}
+.field input{
+  width:100%;padding:8px 10px;background:var(--inset);border:1px solid var(--line-hi);
+  color:var(--text);font:var(--t-md) inherit;
+}
+.field input:focus{border-color:var(--cyan);outline:2px solid rgba(84,212,247,.32);outline-offset:0}
+.field input::placeholder{color:var(--ph)}
+.pw-toggle{
+  background:var(--inset);border:1px solid var(--line-hi);color:var(--dim);
+  padding:0 9px;font:var(--t-xs) inherit;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;flex-shrink:0;
+}
+.pw-toggle:hover{color:var(--text);border-color:var(--cyan)}
+.step-hd{font-size:var(--t-xs);letter-spacing:.14em;color:var(--cyan);text-transform:uppercase;margin:0 0 8px}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.btn{
+  background:rgba(255,138,42,.15);border:1px solid var(--orange);color:var(--orange);
+  padding:8px 14px;font:var(--t-xs) inherit;letter-spacing:.14em;text-transform:uppercase;cursor:pointer;
+}
+.btn:hover{background:rgba(255,138,42,.26);color:#ffbd7a}
+.btn:disabled{opacity:.55;cursor:wait}
+.btn-ghost{
+  background:transparent;border:1px solid var(--line-hi);color:var(--muted);
+  padding:7px 11px;font:var(--t-xs) inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+}
+.btn-ghost:hover{border-color:var(--cyan);color:#fff}
+.btn-ghost:disabled{opacity:.55;cursor:wait}
+.btn-link-subtle{
+  background:transparent;border:none;color:var(--dim);padding:5px 2px;
+  font:var(--t-xs) inherit;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;
+}
+.btn-link-subtle:hover{color:var(--cyan)}
+.btn-danger{
+  background:rgba(255,85,77,.12);border:1px solid rgba(255,85,77,.7);color:var(--red);
+  padding:7px 12px;font:var(--t-xs) inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+}
+.btn-danger:hover{background:rgba(255,85,77,.24)}
+.msg{
+  margin-top:10px;padding:8px 10px;font-size:var(--t-sm);border:1px solid var(--line);
+  background:var(--inset);display:none;
+}
+.msg.show{display:block}
+.msg.ok{border-color:rgba(66,227,136,.5);color:var(--green)}
+.msg.err{border-color:rgba(255,85,77,.55);color:#ff8b84}
+.note{margin-top:10px;font-size:var(--t-xs);color:var(--dim);line-height:1.5}
+.auth-perks{margin-top:14px;padding:10px 12px;background:var(--inset);border:1px solid var(--line);display:grid;gap:6px;font-size:var(--t-xs);color:var(--muted)}
+.auth-perks-hd{color:var(--amber);letter-spacing:.14em;text-transform:uppercase;font-weight:700;margin-bottom:2px}
+.auth-perks b{color:var(--text)}
+.divider{height:1px;background:var(--line);margin:12px 0}
+.quiet{color:var(--dim);font-size:var(--t-sm)}
+
+/* BOTTOM FULL-WIDTH OPERATIONS DECK */
+.ops-tabs{display:flex;gap:14px;padding:0 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.ops-tab{
+  background:transparent;border:none;border-bottom:2px solid transparent;
+  color:var(--dim);padding:10px 2px;font:var(--t-xs) inherit;letter-spacing:.14em;
+  text-transform:uppercase;cursor:pointer;margin-bottom:-1px;
+}
+.ops-tab:hover{color:var(--text)}
+.ops-tab.active{color:var(--cyan);border-bottom-color:var(--cyan)}
+.ops-pane{display:none;padding:14px 16px}
+.ops-pane.active{display:block}
+.ops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.ops-box{padding:12px;background:var(--inset);border:1px solid var(--line)}
+.ops-box h3{margin:0 0 8px;font-size:var(--t-xs);letter-spacing:.15em;color:var(--amber);text-transform:uppercase}
+.room-list,.lb-list{display:grid;gap:6px}
+.room{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;
+  padding:8px 10px;background:var(--inset);border:1px solid var(--line);font-size:var(--t-sm);
+}
+.room b{color:var(--text);font-weight:600}
+.room small{color:var(--dim);margin-left:8px}
+.r-tag{font-size:var(--t-xs);letter-spacing:.1em;padding:2px 7px;border:1px solid var(--line-hi);color:var(--cyan)}
+.r-tag.live{border-color:rgba(255,85,77,.65);color:var(--red)}
+.boss-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(27,44,59,.6);font-size:var(--t-sm)}
+.boss-row:last-child{border-bottom:none}
+.boss-name{color:var(--text);font-weight:600}
+.boss-time{font-size:var(--t-xs);color:var(--dim)}
+
+/* OVERLAY MODAL FOR EXPANDED PILOT CARD (FRIENDS + SETTINGS + SHAREABLE LINKS) */
+.modal-backdrop{
+  position:fixed;inset:0;background:rgba(3,6,10,.82);backdrop-filter:blur(3px);
+  display:none;align-items:center;justify-content:center;padding:16px;z-index:100;
+}
+.modal-backdrop.open{display:flex}
+.modal{
+  width:100%;max-width:620px;max-height:90vh;overflow:auto;
+  background:var(--surface);border:1px solid var(--line-hi);position:relative;
+  box-shadow:0 20px 60px rgba(0,0,0,.7);
+}
+.modal-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 16px;border-bottom:1px solid var(--line);
+}
+.modal-hd h2{margin:0;font-size:var(--t-sm);letter-spacing:.16em;color:var(--orange);text-transform:uppercase}
+.modal-close{
+  background:transparent;border:1px solid var(--line-hi);color:var(--muted);
+  padding:4px 10px;font:var(--t-xs) inherit;letter-spacing:.12em;cursor:pointer;
+}
+.modal-close:hover{border-color:var(--red);color:var(--red)}
+.modal-body{padding:16px}
+.sub-hd{
+  display:flex;justify-content:space-between;align-items:center;gap:8px;
+  font-size:var(--t-xs);letter-spacing:.15em;color:var(--dim);text-transform:uppercase;margin-bottom:8px;
+}
+.friend-list{display:grid;gap:6px;margin-top:8px;max-height:240px;overflow:auto}
+.friend-row{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:7px 10px;background:var(--inset);border:1px solid var(--line);font-size:var(--t-sm);
+}
+.friend-l{display:flex;align-items:center;gap:8px;min-width:0}
+.friend-r{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.friend-st{font-size:var(--t-xs);color:var(--dim)}
+.friend-add{display:flex;gap:6px;margin-top:6px}
+.friend-add input{
+  flex:1;min-width:0;padding:7px 10px;background:var(--inset);border:1px solid var(--line-hi);
+  color:var(--text);font:var(--t-sm) inherit;
+}
+.friend-add input:focus{border-color:var(--cyan);outline:2px solid rgba(84,212,247,.32);outline-offset:0}
+.btn-xs{
+  background:transparent;border:1px solid var(--line-hi);color:var(--muted);
+  padding:3px 8px;font:var(--t-xs) inherit;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;
+}
+.btn-xs:hover{border-color:var(--cyan);color:#fff}
+.btn-xs.ok{border-color:rgba(66,227,136,.6);color:var(--green)}
+.btn-xs.ok:hover{background:rgba(66,227,136,.12);color:#9bf5c0}
+.btn-xs.rm:hover,.btn-xs.rm.armed{border-color:rgba(255,85,77,.75);color:var(--red);background:rgba(255,85,77,.12)}
+.btn-xs:disabled{opacity:.5;cursor:wait}
+.req-wrap{display:grid;gap:6px;margin-top:8px}
+.req-row{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 10px;background:rgba(84,212,247,.04);border:1px solid var(--line);font-size:var(--t-xs);
+}
+.req-row.in{border-color:rgba(255,138,42,.45);background:rgba(255,138,42,.06)}
+.req-tag{color:var(--dim);letter-spacing:.1em;margin-right:6px}
+.req-row.in .req-tag{color:var(--orange)}
+.share-box{
+  padding:10px 12px;background:var(--inset);border:1px solid var(--line);
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+}
+.share-url{font-size:var(--t-xs);color:var(--amber);word-break:break-all}
+.toggle-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:10px 12px;background:var(--inset);border:1px solid var(--line);font-size:var(--t-sm);
+}
+details.danger-box{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+details.danger-box summary{
+  list-style:none;cursor:pointer;font-size:var(--t-xs);letter-spacing:.14em;
+  color:var(--dim);text-transform:uppercase;padding:4px 0;
+}
+details.danger-box summary:hover{color:var(--red)}
+details.danger-box summary::-webkit-details-marker{display:none}
+.danger-inner{margin-top:10px}
+
+footer{
+  padding-top:12px;border-top:1px solid var(--line);
+  display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  font-size:var(--t-xs);color:var(--dim);letter-spacing:.08em;
+}
+
+@media(max-width:920px){
+  .bento-top,.bento-mid{grid-template-columns:1fr}
+  .top-left{grid-template-columns:220px 1fr;grid-template-rows:1fr}
+}
+@media(max-width:640px){
+  .wrap{padding:12px 10px 22px}
+  .top-left,.pilot-grid,.terr-grid{grid-template-columns:1fr}
+  .p-emblem{max-width:130px}
+  .field input{font-size:16px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Shareable friend-link banner (?add=PilotName) -->
+  <div id="invite-bar" class="invite-bar" role="region" aria-label="Friend Invite">
+    <div class="inv-txt">
+      FRIEND LINK: <b id="inv-pilot">—</b>
+      <span id="inv-sub" class="inv-sub"></span>
+    </div>
+    <div class="inv-acts">
+      <button id="btn-inv-act" class="btn" type="button">ADD FRIEND</button>
+      <button id="btn-inv-dismiss" class="btn-ghost" type="button">DISMISS</button>
+    </div>
+  </div>
+
+  <!-- TOP BENTO ROW: [V / OVERED + Server Status] | [Wide Live Map] -->
+  <div class="bento-top">
+    <div class="top-left">
+      <div class="card brand-card">
+        <div class="v-mark" aria-label="OVERED">
+          <svg viewBox="0 0 120 78" fill="none" aria-hidden="true">
+            <path d="M16 8 L60 70 L104 8" stroke="#ff8a2a" stroke-width="5.5" stroke-linecap="square" stroke-linejoin="miter"/>
+            <path d="M28 8 L60 54 L92 8" stroke="rgba(84,212,247,0.35)" stroke-width="1.5" stroke-linecap="square"/>
+          </svg>
+          <span class="v-word">OVERED</span>
+        </div>
+        <div class="brand-sub">OVERED.LINK // AC NETWORK</div>
+      </div>
+
+      <section class="card status-card" aria-label="Server Status">
+        <div class="card-hd">
+          <h2><em>//</em>SERVER STATUS</h2>
+          <span class="meta" id="net-meta">SYNCING</span>
+        </div>
+        <div class="status-body">
+          <div class="stat-hero" role="status">
+            <span class="stat-hero-l"><span id="dot" class="dot"></span><span id="status">CONNECTING...</span></span>
+            <span class="stat-hero-r" id="uptime-meta">—</span>
+          </div>
+          <div class="s-row">
+            <span class="s-k"><span class="lg-dot ov"></span>OVERED (RPCN)</span>
+            <span class="s-v or" id="rpcn-summary">Checking...</span>
+          </div>
+          <div class="s-row">
+            <span class="s-k"><span class="lg-dot in"></span>INDEPENDENT</span>
+            <span class="s-v cy" id="psnr-summary">Checking...</span>
+          </div>
+          <div class="s-row">
+            <span class="s-k">WORLD MODE</span>
+            <span class="s-v dim" id="world-summary">Standby</span>
+          </div>
+          <div class="s-row">
+            <span class="s-k">OPEN LOBBIES</span>
+            <span class="s-v" id="room-counts">0 / 0</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="card map-card" aria-label="Tactical Map">
+      <div class="card-hd">
+        <h2><em>//</em>TACTICAL MAP</h2>
+        <div class="pill-group" role="tablist" aria-label="Map layer">
+          <button id="map-tab-pilots" class="pill active" type="button" role="tab" aria-selected="true">PILOTS</button>
+          <button id="map-tab-world" class="pill" type="button" role="tab" aria-selected="false">WORLD</button>
+        </div>
+      </div>
+      <div class="map-stage" id="map-stage">
+        <canvas id="map" width="1280" height="540" aria-label="Global pilot density map"></canvas>
+        <div id="territory-view" class="territory-view">
+          <div class="terr-grid">
+            <div class="terr-box">
+              <div class="terr-k">ACTIVE SEASON</div>
+              <div class="terr-v or" id="tm-season">Phase 2 Preview</div>
+            </div>
+            <div class="terr-box">
+              <div class="terr-k">REGISTERED PILOTS / TEAMS</div>
+              <div class="terr-v cy" id="tm-counts">—</div>
+            </div>
+            <div class="terr-box">
+              <div class="terr-k">WORLD BOSS ALERT</div>
+              <div class="terr-v" id="tm-boss">—</div>
+            </div>
+          </div>
+          <div class="quiet">Live Conquest Territory ownership overlay activates with World Mode Phase 3. Switch back to PILOTS for the real-time global radar.</div>
+        </div>
+      </div>
+      <div class="map-ft">
+        <div class="legend" aria-label="Map legend">
+          <span class="lg-item"><span class="lg-dot ov"></span>OVERED</span>
+          <span class="lg-item"><span class="lg-dot in"></span>INDEPENDENT</span>
+          <span class="lg-item"><span class="lg-dot mx"></span>MIXED</span>
+          <span class="lg-item"><span class="lg-ring"></span>LOBBY</span>
+          <span class="lg-item"><span class="lg-cross"></span>SORTIE</span>
+        </div>
+        <div id="regions" class="sectors">Checking sectors...</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- MIDDLE BENTO ROW: [Links / Requirements / How to Connect / FAQ] | [Pilot Card / Login] -->
+  <div class="bento-mid">
+    <section class="card" aria-label="Quickstart and Info">
+      <div class="card-hd">
+        <h2><em>//</em>DISPATCH &amp; BRIEFING</h2>
+        <span class="meta">OVEREDV + RPCS3 CROSSPLAY</span>
+      </div>
+      <div class="info-body">
+        <div class="link-row">
+          <a class="ext-btn primary" href="https://github.com/shameless-vibecoder/OveredV/releases" rel="noopener">DOWNLOAD OVEREDV</a>
+          <a class="ext-btn" href="https://github.com/shameless-vibecoder/OveredV" rel="noopener">CLIENT GITHUB</a>
+          <a class="ext-btn" href="https://github.com/shameless-vibecoder/OveredLink" rel="noopener">SELF-HOST SERVER</a>
+        </div>
+
+        <div class="info-block">
+          <div class="blk-hd"><span class="blk-title">OVEREDV REQUIREMENTS</span></div>
+          <ul class="req-list">
+            <li>Your own decrypted copy of <b>Armored Core V</b> (<code>BLUS30516</code> v01.03).</li>
+            <li><b>OveredV</b> (Linux / Steam Deck / Windows) or <b>RPCS3</b> <code>0.0.43+</code> for crossplay.</li>
+            <li>Use <b>OVERED</b> for accounts, friends, ranked &amp; World Mode — or <b>INDEPENDENT</b> for instant no-account IP-private Free Battle.</li>
+          </ul>
+        </div>
+
+        <div class="info-block">
+          <div class="blk-hd">
+            <span class="blk-title">HOW TO CONNECT</span>
+            <div class="mini-tabs" role="tablist">
+              <button class="mini-tab active" data-conn="overedv" type="button" role="tab" aria-selected="true">OVEREDV</button>
+              <button class="mini-tab" data-conn="rpcs3" type="button" role="tab" aria-selected="false">RPCS3</button>
+            </div>
+          </div>
+          <div id="conn-overedv" class="connect-pane active">
+            <div>Open <b>Server &amp; Online ID</b> in the launcher and pick <code>OVERED</code> (sign in with your Pilot Card account) or <code>INDEPENDENT</code> (no account, instant relay).</div>
+            <div class="addr-list">
+              <div class="addr-row">
+                <span class="addr-label">OVERED (RPCN / Crossplay)</span>
+                <span class="addr-pill">v.overed.link:31313<button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button></span>
+              </div>
+              <div class="addr-row">
+                <span class="addr-label">INDEPENDENT (No-Account Relay)</span>
+                <span class="addr-pill">v.overed.link:36100<button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button></span>
+              </div>
+            </div>
+          </div>
+          <div id="conn-rpcs3" class="connect-pane">
+            <div>In RPCS3: <b>Configuration → RPCN → Host</b> → enter <code>v.overed.link</code> (port <code>31313</code>), set <b>Network Status</b> to Connected, and sign in with your OVERED account.</div>
+            <div class="addr-list">
+              <div class="addr-row">
+                <span class="addr-label">RPCS3 RPCN Host</span>
+                <span class="addr-pill">v.overed.link<button class="copy-btn" type="button" data-copy="v.overed.link">COPY</button></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <details class="faq" open>
+          <summary>WHY NOT DEFAULT RPCN? (FAQ)</summary>
+          <ul class="faq-body">
+            <li><b>One-time verification:</b> Verify your email once — no re-entering email tokens every time you sign in.</li>
+            <li><b>Dedicated World Mode:</b> ACV Teams, Mercenaries, World Bosses, and Conquest require an ACV game server tied to your pilot account (default RPCN does not run one).</li>
+            <li><b>Unified crossplay hub:</b> OveredV and RPCS3 pilots share one leaderboard, live radar map, web Pilot Card, and shareable friend links.</li>
+            <li><b>Zero-account option:</b> Switch to <b>INDEPENDENT</b> anytime for instant, IP-masked Free Battle without creating an account.</li>
+          </ul>
+        </details>
+      </div>
+    </section>
+
+    <!-- PILOT CARD (doubles as Login when signed out; + opens Friends & Settings overlay modal) -->
+    <section class="card pilot-card" id="account-card" aria-label="Pilot Card">
+      <div class="card-hd">
+        <h2><em>//</em><span id="pilot-card-title">PILOT CARD</span></h2>
+        <div class="hd-right">
+          <span class="meta" id="acct-state">CHECKING...</span>
+          <button id="btn-expand" class="expand-btn" type="button" title="Friends &amp; Settings" aria-label="Open Friends and Settings" hidden>+</button>
+        </div>
+      </div>
+
+      <div id="view-loading" class="acct-body">
+        <div class="quiet">Checking active pilot session...</div>
+      </div>
+
+      <div id="view-offline" class="acct-body" style="display:none">
+        <div class="quiet">OVERED account portal is not enabled on this node. Connect via <b>INDEPENDENT</b> or a custom server.</div>
+      </div>
+
+      <!-- Signed-out Login / Register / Recover mode -->
+      <div id="view-auth" style="display:none">
+        <div class="tabs" role="tablist" aria-label="Pilot account actions">
+          <button class="tab active" data-tab="login" type="button" role="tab" aria-selected="true" tabindex="0">SIGN IN</button>
+          <button class="tab" data-tab="register" type="button" role="tab" aria-selected="false" tabindex="-1">REGISTER</button>
+          <button class="tab" data-tab="recover" type="button" role="tab" aria-selected="false" tabindex="-1">RECOVER</button>
+        </div>
+        <div class="acct-body">
+          <form id="pane-login" class="pane active" autocomplete="on">
+            <div class="field">
+              <label for="li-user">Callsign (Username)</label>
+              <input id="li-user" name="username" autocomplete="username" minlength="3" maxlength="16" required placeholder="Raven">
+            </div>
+            <div class="field">
+              <label for="li-pass">Password</label>
+              <div class="input-row">
+                <input id="li-pass" name="password" type="password" autocomplete="current-password" required placeholder="••••••••">
+                <button class="pw-toggle" type="button" data-pw="li-pass" aria-label="Show password">SHOW</button>
+              </div>
+            </div>
+            <div id="tok-wrap" class="field" style="display:none">
+              <label for="li-tok"><span>Verification Code</span><button id="btn-resend" class="btn-link-subtle" type="button">RESEND</button></label>
+              <input id="li-tok" name="token" autocomplete="one-time-code" maxlength="64" placeholder="From your welcome email">
+              <div class="field-hint">Required once for brand-new accounts.</div>
+            </div>
+            <div class="actions">
+              <button class="btn" type="submit" data-label="SIGN IN" data-busy="SIGNING IN...">SIGN IN</button>
+              <button id="btn-toggle-tok" class="btn-link-subtle" type="button">FIRST-TIME CODE?</button>
+            </div>
+            <p class="note">Sign in with your OVERED account to unlock your Pilot Card, web Friends manager, and shareable friend links.</p>
+            <div class="auth-perks">
+              <div class="auth-perks-hd">PILOT ACCOUNT UNLOCKS</div>
+              <div><b>Crossplay Friends:</b> Manage friends &amp; send 1-click invite links across OveredV and RPCS3.</div>
+              <div><b>World Mode Ready:</b> Persistent Teams, Mercenaries, World Bosses, and Seasonal Conquest.</div>
+              <div><b>Zero-Account Option:</b> Just want instant Free Battle? Pick <b>INDEPENDENT</b> in OveredV — no login needed.</div>
+            </div>
+          </form>
+
+          <form id="pane-register" class="pane" autocomplete="on">
+            <div class="field">
+              <label for="rg-user">Callsign (Username)</label>
+              <input id="rg-user" name="username" autocomplete="username" minlength="3" maxlength="16" required placeholder="3–16 chars: letters, digits, _ -">
+            </div>
+            <div class="field">
+              <label for="rg-email">Email</label>
+              <input id="rg-email" name="email" type="email" autocomplete="email" required placeholder="pilot@example.com">
+              <div class="field-hint">Used only for one-time verification and password resets.</div>
+            </div>
+            <div class="field">
+              <label for="rg-pass">Password</label>
+              <div class="input-row">
+                <input id="rg-pass" name="password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required placeholder="At least 6 characters">
+                <button class="pw-toggle" type="button" data-pw="rg-pass" aria-label="Show password">SHOW</button>
+              </div>
+            </div>
+            <div class="actions">
+              <button class="btn" type="submit" data-label="CREATE ACCOUNT" data-busy="CREATING...">CREATE ACCOUNT</button>
+            </div>
+          </form>
+
+          <div id="pane-recover" class="pane">
+            <form id="form-send-reset" autocomplete="on">
+              <p class="step-hd">Step 1 — Request reset code</p>
+              <div class="field">
+                <label for="rc-user">Callsign (Username)</label>
+                <input id="rc-user" name="username" autocomplete="username" minlength="3" maxlength="16" required>
+              </div>
+              <div class="field">
+                <label for="rc-email">Account Email</label>
+                <input id="rc-email" name="email" type="email" autocomplete="email" required>
+              </div>
+              <div class="actions">
+                <button class="btn-ghost" type="submit" data-label="SEND RESET CODE" data-busy="SENDING...">SEND RESET CODE</button>
+              </div>
+            </form>
+            <div class="divider"></div>
+            <form id="form-apply-reset" autocomplete="off">
+              <p class="step-hd">Step 2 — Set new password</p>
+              <div class="field">
+                <label for="rc-code">Reset Code</label>
+                <input id="rc-code" name="token" autocomplete="one-time-code" maxlength="64" required placeholder="Paste code from email">
+              </div>
+              <div class="field">
+                <label for="rc-newpass">New Password</label>
+                <div class="input-row">
+                  <input id="rc-newpass" name="new_password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
+                  <button class="pw-toggle" type="button" data-pw="rc-newpass" aria-label="Show password">SHOW</button>
+                </div>
+              </div>
+              <div class="actions">
+                <button class="btn" type="submit" data-label="UPDATE PASSWORD" data-busy="UPDATING...">UPDATE PASSWORD</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="auth-msg" class="msg" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <!-- Signed-in Pilot Card grid matching wireframe -->
+      <div id="view-profile" class="pilot-grid" style="display:none">
+        <div class="p-emblem" aria-hidden="true">
+          <div id="pf-mono" class="p-emblem-mono">OV</div>
+          <div id="pf-emblem-tag" class="p-emblem-tag">PILOT CREST</div>
+        </div>
+
+        <div class="p-banner">
+          <div id="pf-name" class="callsign">—</div>
+          <div id="pf-meta" class="pilot-meta">—</div>
+        </div>
+
+        <div class="p-mini">
+          <div>
+            <div class="p-mini-k">FRIENDS</div>
+            <div id="pf-friend-brief" class="p-mini-v">0 / 0</div>
+          </div>
+          <button id="btn-copy-link" class="btn-ghost btn-full" type="button">FRIEND LINK</button>
+        </div>
+
+        <div class="p-detail">
+          <div class="p-kv">
+            <div class="p-kv-row"><span>NETWORK</span><span>OVERED (RPCN)</span></div>
+            <div class="p-kv-row"><span>WORLD TEAM</span><span id="pf-team">Independent</span></div>
+            <div class="p-kv-row"><span>REQUESTS</span><span id="pf-req-brief">None</span></div>
+          </div>
+          <div class="p-card-actions">
+            <button id="btn-open-modal" class="btn" type="button">FRIENDS &amp; SETTINGS</button>
+            <button id="btn-logout-quick" class="btn-ghost" type="button">SIGN OUT</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- BOTTOM FULL-WIDTH DECK: Live Lobbies / World Operations / Leaderboards -->
+  <section class="card" aria-label="Operations Deck">
+    <div class="card-hd">
+      <h2><em>//</em>OPERATIONS DECK</h2>
+      <span class="meta" id="ops-meta">LIVE TELEMETRY</span>
+    </div>
+    <div class="ops-tabs" role="tablist" aria-label="Operations views">
+      <button class="ops-tab active" data-ops="rooms" type="button" role="tab" aria-selected="true">LIVE LOBBIES</button>
+      <button class="ops-tab" data-ops="world" type="button" role="tab" aria-selected="false">WORLD &amp; BOSSES</button>
+      <button class="ops-tab" data-ops="boards" type="button" role="tab" aria-selected="false">LEADERBOARDS</button>
+    </div>
+
+    <div id="ops-rooms" class="ops-pane active">
+      <div id="rooms" class="room-list"><div class="quiet">Checking open lobbies...</div></div>
+    </div>
+
+    <div id="ops-world" class="ops-pane">
+      <div class="ops-grid">
+        <div class="ops-box">
+          <h3>CURRENT SEASON</h3>
+          <div id="w-season-info" class="quiet">World server standby.</div>
+        </div>
+        <div class="ops-box">
+          <h3>WORLD BOSS SCHEDULE</h3>
+          <div id="w-boss-list" class="quiet">No active boss schedule published.</div>
+        </div>
+        <div class="ops-box">
+          <h3>TOP TEAMS</h3>
+          <div id="w-team-list" class="quiet">No teams registered yet.</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="ops-boards" class="ops-pane">
+      <div id="lb-list" class="lb-list"><div class="quiet">Checking rankings...</div></div>
+    </div>
+  </section>
+
+  <footer>
+    <span><span id="name">OVERED.LINK</span><span id="mode"></span></span>
+    <span>MIT + AGPLv3 (RPCN) · ZERO IP LOGGING · NO TRACKERS</span>
+  </footer>
+</div>
+
+<!-- EXPANDED PILOT MODAL (+ button): Friends, Shareable Link & Basic Settings -->
+<div id="pilot-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <div class="modal-hd">
+      <h2 id="modal-title">// PILOT MANAGEMENT</h2>
+      <button id="btn-modal-close" class="modal-close" type="button">CLOSE [ESC]</button>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Pilot management tabs">
+      <button class="tab modal-tab active" data-mtab="friends" type="button" role="tab" aria-selected="true">FRIENDS</button>
+      <button class="tab modal-tab" data-mtab="settings" type="button" role="tab" aria-selected="false">SETTINGS</button>
+    </div>
+    <div class="modal-body">
+      <div id="mpane-friends" class="pane active">
+        <div class="sub-hd"><span>SHAREABLE FRIEND LINK</span><span class="meta">1-CLICK INVITE</span></div>
+        <div class="share-box">
+          <span id="pf-share-url" class="share-url">—</span>
+          <button id="btn-modal-copy-link" class="btn-xs ok" type="button">COPY LINK</button>
+        </div>
+
+        <div class="divider"></div>
+        <div class="sub-hd"><span>FRIENDS</span><span id="pf-friend-count">0 ONLINE / 0 TOTAL</span></div>
+        <form id="form-add-friend" class="friend-add" autocomplete="off">
+          <input id="fr-add" name="friend" minlength="3" maxlength="16" required placeholder="Add pilot callsign..." aria-label="Pilot callsign to add">
+          <button class="btn-ghost" type="submit" data-label="ADD" data-busy="...">ADD</button>
+        </form>
+        <div id="pf-reqs" class="req-wrap"></div>
+        <div id="pf-friends" class="friend-list"></div>
+      </div>
+
+      <div id="mpane-settings" class="pane">
+        <div class="toggle-row">
+          <div>
+            <div><b>Session Status</b></div>
+            <div id="set-meta" class="quiet">Signed in via OVERED RPCN.</div>
+          </div>
+          <button id="btn-logout" class="btn-ghost" type="button">SIGN OUT</button>
+        </div>
+        <div class="divider"></div>
+        <div class="toggle-row">
+          <div>
+            <div><b>Password Reset</b></div>
+            <div class="quiet">Use the Recover tab on the Pilot Card to rotate your password by email code.</div>
+          </div>
+          <button id="btn-goto-recover" class="btn-ghost" type="button">RECOVER</button>
+        </div>
+        <details class="danger-box">
+          <summary>DELETE ACCOUNT</summary>
+          <form id="form-delete" class="danger-inner" autocomplete="off">
+            <div class="field">
+              <label for="del-pass">Confirm Password</label>
+              <div class="input-row">
+                <input id="del-pass" name="password" type="password" required placeholder="Re-enter password">
+                <button class="pw-toggle" type="button" data-pw="del-pass" aria-label="Show password">SHOW</button>
+              </div>
+            </div>
+            <button class="btn-danger" type="submit" data-label="PERMANENTLY DELETE ACCOUNT" data-busy="DELETING...">PERMANENTLY DELETE ACCOUNT</button>
+          </form>
+        </details>
+      </div>
+
+      <div id="pf-msg" class="msg" role="status" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

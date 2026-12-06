@@ -1,0 +1,1291 @@
+// SPDX-License-Identifier: MIT
+package world
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Config configures a standalone or embedded OveredLink ACVSV World Server.
+// When TicketVerifier is nil, ticket identities are parsed without signature
+// verification (development/LAN mode); production servers should supply a
+// cryptographic TicketVerifier bound to the deployment's RPCN server.
+type Config struct {
+	GateAddr, GameAddr, AdvertiseIPv4 string
+	PrivateKey                        *rsa.PrivateKey
+	DataDir                           string
+	SeasonDays                        int
+	BossRotateHours                   int
+	AllBossesWeekend                  bool
+	PublishBossMissions               bool
+	BossCatalog                       []BossSpec
+	TicketVerifier                    func(ticket []byte) (onlineID string, ok bool)
+	AllowUnverifiedTickets            bool
+	Verbose                           bool
+	Logger                            *log.Logger
+}
+
+const (
+	maxGateConnections      = 128
+	maxGateConnsPerIP       = 16
+	maxSessions             = 1024
+	maxSessionsPerIP        = 32
+	maxPlayers              = 4096
+	maxTeams                = 1024
+	maxSearchTeamResults    = 128
+	maxGateRecordSize       = 8192
+	maxGateTicketSize       = 4096
+	maxUDPDatagramSize      = 2048
+	maxUDPPacketsPerSecIP   = 200
+	maxUDPRateLimitEntries  = 4096
+	maxRPCsPerSecSession    = 120
+	maxPlayerFieldBytes     = 128
+	maxACDataBytes          = 131072
+	unboundSessionTTL       = 30 * time.Second
+	idleSessionTTL          = 5 * time.Minute
+	gateHandshakeTotalLimit = 30 * time.Second
+)
+
+type udpRateBucket struct {
+	windowStart time.Time
+	count       int
+}
+
+type session struct {
+	id                 uint64
+	key                []byte
+	identity           string
+	sourceIP           string
+	conn               *FSDPConn
+	peer               *net.UDPAddr
+	lastSeen, lastSent time.Time
+	rpcWindowStart     time.Time
+	rpcWindowCount     int
+	noncePrefix        [3]byte
+	nonceCounter       uint64
+}
+type player struct {
+	info         UserInfo
+	money        uint64
+	emblem       []byte
+	emblemUGC    uint64
+	acData       []byte
+	lastSeenUnix int64
+}
+type Server struct {
+	cfg                  Config
+	mu                   sync.Mutex
+	persistMu            sync.Mutex
+	store                *worldStore
+	worldEpoch           string
+	season               SeasonState
+	hallOfFame           []SeasonRecord
+	gate                 net.Listener
+	game                 *net.UDPConn
+	started, closed      bool
+	connections          map[net.Conn]string
+	gateConnsByIP        map[string]int
+	sessions             map[uint64]*session
+	sessionsByIP         map[string]int
+	players              map[string]*player
+	playersByID          map[uint32]*player
+	teams                map[uint32]TeamInfo
+	nextPlayer, nextTeam uint32
+	wg                   sync.WaitGroup
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.PrivateKey == nil || cfg.PrivateKey.N.BitLen() != 2048 {
+		return nil, fmt.Errorf("RSA-2048 private key required")
+	}
+	if e := cfg.PrivateKey.Validate(); e != nil {
+		return nil, e
+	}
+	cfg.PrivateKey.Precompute()
+	if cfg.GateAddr == "" {
+		cfg.GateAddr = "127.0.0.1:50017"
+	}
+	if cfg.GameAddr == "" {
+		cfg.GameAddr = "127.0.0.1:50018"
+	}
+	if cfg.TicketVerifier == nil && !cfg.AllowUnverifiedTickets &&
+		(!isLoopbackListenAddr(cfg.GateAddr) || !isLoopbackListenAddr(cfg.GameAddr)) {
+		return nil, fmt.Errorf("refusing to bind World Server publicly without TicketVerifier (bind loopback or set AllowUnverifiedTickets for private LAN/dev)")
+	}
+	if cfg.AdvertiseIPv4 == "" {
+		cfg.AdvertiseIPv4 = "127.0.0.1"
+	}
+	if net.ParseIP(cfg.AdvertiseIPv4).To4() == nil || net.ParseIP(cfg.AdvertiseIPv4).IsUnspecified() {
+		return nil, fmt.Errorf("advertise must be a concrete IPv4 address")
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = log.New(io.Discard, "", 0)
+	}
+	st, err := openWorldStore(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := st.load()
+	if err != nil {
+		return nil, err
+	}
+	srv := &Server{
+		cfg:           cfg,
+		store:         st,
+		worldEpoch:    newWorldEpoch(),
+		season:        defaultSeason(time.Now().UTC(), cfg.SeasonDays),
+		connections:   make(map[net.Conn]string),
+		gateConnsByIP: make(map[string]int),
+		sessions:      make(map[uint64]*session),
+		sessionsByIP:  make(map[string]int),
+		players:       make(map[string]*player),
+		playersByID:   make(map[uint32]*player),
+		teams:         make(map[uint32]TeamInfo),
+	}
+	if loaded != nil {
+		srv.worldEpoch = loaded.WorldEpoch
+		srv.nextPlayer = loaded.NextPlayer
+		srv.nextTeam = loaded.NextTeam
+		srv.season = loaded.Season
+		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
+		for k, pp := range loaded.Players {
+			key := strings.ToLower(k)
+			p := &player{
+				info:         normalizeUserInfo(pp.Info),
+				money:        pp.Money,
+				emblemUGC:    pp.EmblemUGC,
+				lastSeenUnix: pp.LastSeenUnix,
+				acData:       st.loadBlob("acdata", pp.Info.F1, maxACDataBytes),
+				emblem:       st.loadBlob("emblems", pp.Info.F1, maxACDataBytes),
+			}
+			srv.players[key] = p
+			if p.info.F1 != 0 {
+				srv.playersByID[p.info.F1] = p
+			}
+		}
+		for id, tm := range loaded.Teams {
+			srv.teams[id] = normalizeTeamInfo(tm)
+		}
+	}
+	if srv.ensureSeasonCurrentLocked(time.Now().UTC()) || (st != nil && loaded == nil) {
+		if err := srv.persistSnapshot(srv.snapshotPersistedStateLocked()); err != nil {
+			return nil, fmt.Errorf("world initial persist failed: %w", err)
+		}
+	}
+	return srv, nil
+}
+
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+func (s *Server) Start() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.closed {
+		return fmt.Errorf("server already started or closed")
+	}
+	addr, e := net.ResolveUDPAddr("udp4", s.cfg.GameAddr)
+	if e != nil {
+		return e
+	}
+	game, e := net.ListenUDP("udp4", addr)
+	if e != nil {
+		return e
+	}
+	gate, e := net.Listen("tcp4", s.cfg.GateAddr)
+	if e != nil {
+		game.Close()
+		return e
+	}
+	s.game = game
+	s.gate = gate
+	s.started = true
+	s.wg.Add(2)
+	go s.acceptLoop()
+	go s.gameLoop()
+	return nil
+}
+func (s *Server) GateAddr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gate == nil {
+		return nil
+	}
+	return s.gate.Addr()
+}
+func (s *Server) GameAddr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.game == nil {
+		return nil
+	}
+	return s.game.LocalAddr()
+}
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		if s.gate != nil {
+			s.gate.Close()
+		}
+		if s.game != nil {
+			s.game.Close()
+		}
+		for c := range s.connections {
+			c.Close()
+		}
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+	return nil
+}
+func remoteIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
+}
+
+func (s *Server) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		c, e := s.gate.Accept()
+		if e != nil {
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed || errors.Is(e, net.ErrClosed) {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		ip := remoteIP(c.RemoteAddr())
+		s.mu.Lock()
+		if s.closed || len(s.connections) >= maxGateConnections || s.gateConnsByIP[ip] >= maxGateConnsPerIP {
+			s.mu.Unlock()
+			c.Close()
+			continue
+		}
+		s.connections[c] = ip
+		s.gateConnsByIP[ip]++
+		s.wg.Add(1)
+		s.mu.Unlock()
+		go s.serveGate(c, ip)
+	}
+}
+
+type GateRecord struct {
+	AssemblyID           uint32
+	Command, Correlation uint32
+	Parameter            uint64
+	Body                 []byte
+}
+
+func ReadGateRecord(r io.Reader) (GateRecord, error) {
+	return readGateRecordLimit(r, MaxMessageSize)
+}
+
+func readGateRecordLimit(r io.Reader, maxTotal int) (GateRecord, error) {
+	var asm fragmentAssembly
+	for {
+		var size [2]byte
+		if _, e := io.ReadFull(r, size[:]); e != nil {
+			return GateRecord{}, e
+		}
+		n := int(binary.BigEndian.Uint16(size[:]))
+		if n < 12 || n > maxTotal+12 {
+			return GateRecord{}, fmt.Errorf("invalid gate fragment length")
+		}
+		b := make([]byte, n)
+		if _, e := io.ReadFull(r, b); e != nil {
+			return GateRecord{}, e
+		}
+		asmID := binary.BigEndian.Uint32(b)
+		if total := binary.BigEndian.Uint32(b[4:]); total > uint32(maxTotal) {
+			return GateRecord{}, fmt.Errorf("gate message too large")
+		}
+		msg, e := asm.add(b)
+		if e != nil {
+			return GateRecord{}, fmt.Errorf("invalid gate fragment: %w", e)
+		}
+		if msg == nil {
+			continue
+		}
+		if len(msg) < 16 {
+			return GateRecord{}, fmt.Errorf("short gate envelope")
+		}
+		return GateRecord{
+			AssemblyID:  asmID,
+			Command:     binary.BigEndian.Uint32(msg),
+			Correlation: binary.BigEndian.Uint32(msg[4:]),
+			Parameter:   binary.BigEndian.Uint64(msg[8:]),
+			Body:        msg[16:],
+		}, nil
+	}
+}
+func WriteGateRecord(w io.Writer, r GateRecord) error {
+	if len(r.Body) > 65535-28 {
+		return fmt.Errorf("gate body too large")
+	}
+	total := 16 + len(r.Body)
+	asmID := r.AssemblyID
+	if asmID == 0 {
+		asmID = 1
+	}
+	b := make([]byte, 30, 30+len(r.Body))
+	binary.BigEndian.PutUint16(b[0:], uint16(12+total))
+	binary.BigEndian.PutUint32(b[2:], asmID)
+	binary.BigEndian.PutUint32(b[6:], uint32(total))
+	binary.BigEndian.PutUint16(b[10:], 0)
+	binary.BigEndian.PutUint16(b[12:], uint16(total))
+	binary.BigEndian.PutUint32(b[14:], r.Command)
+	binary.BigEndian.PutUint32(b[18:], r.Correlation)
+	binary.BigEndian.PutUint64(b[22:], r.Parameter)
+	b = append(b, r.Body...)
+	for len(b) > 0 {
+		n, e := w.Write(b)
+		if e != nil {
+			return e
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
+}
+func cleanIdentity(b []byte) string {
+	// Fixed-width identity fields are NUL-terminated; ignore anything after it.
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		b = b[:i]
+	}
+	if len(b) == 0 || len(b) > 16 {
+		return ""
+	}
+	for _, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return ""
+		}
+	}
+	return string(b)
+}
+
+// TicketOnlineID reads the online-ID member of the PSN/RPCN ticket body TLV.
+// Unknown ticket formats yield "", leaving the session unbound until the
+// authenticated Game SYN supplies the NP ID.
+func TicketOnlineID(ticket []byte) string {
+	if len(ticket) < 12 || uint64(binary.BigEndian.Uint32(ticket[4:])) != uint64(len(ticket)-8) {
+		return ""
+	}
+	b := ticket[8:]
+	for len(b) >= 4 {
+		typ, n := binary.BigEndian.Uint16(b), int(binary.BigEndian.Uint16(b[2:]))
+		b = b[4:]
+		if n > len(b) {
+			return ""
+		}
+		section := b[:n]
+		b = b[n:]
+		if typ != 0x3000 {
+			continue
+		}
+		for index := 0; len(section) >= 4; index++ {
+			t, l := binary.BigEndian.Uint16(section), int(binary.BigEndian.Uint16(section[2:]))
+			section = section[4:]
+			if l > len(section) {
+				return ""
+			}
+			value := section[:l]
+			section = section[l:]
+			if index == 5 && t == 4 {
+				return cleanIdentity(value)
+			}
+		}
+	}
+	return ""
+}
+func (s *Server) serveGate(c net.Conn, ip string) {
+	defer s.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			s.cfg.Logger.Printf("gate handler panic recovered: %v", r)
+		}
+		c.Close()
+		s.mu.Lock()
+		delete(s.connections, c)
+		if n := s.gateConnsByIP[ip] - 1; n <= 0 {
+			delete(s.gateConnsByIP, ip)
+		} else {
+			s.gateConnsByIP[ip] = n
+		}
+		s.mu.Unlock()
+	}()
+	if s.cfg.Verbose {
+		s.cfg.Logger.Printf("gate connected")
+	}
+	_ = c.SetDeadline(time.Now().Add(gateHandshakeTotalLimit))
+	var identity string
+	var key []byte
+	var replyAsm uint32
+	stage := 0
+	rsaBlock := s.cfg.PrivateKey.Size()
+	for {
+		r, e := readGateRecordLimit(c, maxGateRecordSize)
+		if e != nil {
+			if s.cfg.Verbose && !errors.Is(e, io.EOF) {
+				s.cfg.Logger.Printf("gate read error at stage %d: %v", stage, e)
+			}
+			return
+		}
+		if s.cfg.Verbose {
+			s.cfg.Logger.Printf("gate cmd=%d corr=%d param=0x%x body=%dB stage=%d", r.Command, r.Correlation, r.Parameter, len(r.Body), stage)
+		}
+		var body []byte
+		switch r.Command {
+		case 2:
+			if stage != 0 || len(r.Body) == 0 || len(r.Body) > 2*rsaBlock {
+				return
+			}
+			pt, err := DecryptOAEP(s.cfg.PrivateKey, r.Body)
+			if err != nil {
+				if s.cfg.Verbose {
+					s.cfg.Logger.Printf("gate cmd=2 OAEP decrypt failed: %v", err)
+				}
+				return
+			}
+			var req GetServiceStatus
+			if req.UnmarshalBinary(pt) != nil {
+				if s.cfg.Verbose {
+					s.cfg.Logger.Printf("gate cmd=2 proto decode failed")
+				}
+				return
+			}
+			// f2 has no established meaning in the wire inventory, so it must
+			// not bind the session identity: an empty or unrelated value would
+			// otherwise reject the NP ID carried by a valid Game SYN.
+			// GetServiceStatusResponse::IsInitialized() (0x01758580) requires both
+			// F1 (status) and F2 (message string; non-nil empty slice emits tag 2).
+			encoded, _ := (GetServiceStatusResponse{F1: 2, F2: []byte{}}).MarshalBinary()
+			body, e = EncryptX931(s.cfg.PrivateKey, encoded)
+			if s.cfg.Verbose && e == nil {
+				s.cfg.Logger.Printf("gate cmd=2 ok (f1=%d f2=%q f4=%d) -> status=2 (%dB)", req.F1, string(req.F2), req.F4, len(body))
+			}
+			stage = 1
+		case 1:
+			if stage != 1 || len(r.Body) != rsaBlock {
+				return
+			}
+			pt, err := DecryptOAEP(s.cfg.PrivateKey, r.Body)
+			if err != nil || len(pt) != 16 {
+				if s.cfg.Verbose {
+					s.cfg.Logger.Printf("gate cmd=1 OAEP decrypt failed (len=%d err=%v)", len(pt), err)
+				}
+				return
+			}
+			key = make([]byte, 16)
+			copy(key, pt[8:])
+			if _, e = rand.Read(key[8:]); e != nil {
+				return
+			}
+			body, e = EncryptX931(s.cfg.PrivateKey, key)
+			if s.cfg.Verbose && e == nil {
+				s.cfg.Logger.Printf("gate cmd=1 key-exchange ok (hdr=0x%x) -> %dB X9.31", pt[:8], len(body))
+			}
+			stage = 2
+		case 3:
+			if stage != 2 || len(r.Body) == 0 || len(r.Body) > maxGateTicketSize {
+				return
+			}
+			if s.cfg.TicketVerifier != nil {
+				id, ok := s.cfg.TicketVerifier(r.Body)
+				id = cleanIdentity([]byte(id))
+				if !ok || id == "" {
+					if s.cfg.Verbose {
+						s.cfg.Logger.Printf("gate cmd=3 ticket verification failed")
+					}
+					return
+				}
+				identity = id
+			} else if id := TicketOnlineID(r.Body); id != "" {
+				identity = id
+			}
+			body, e = s.registerSession(key, identity, ip)
+			if s.cfg.Verbose && e == nil {
+				s.cfg.Logger.Printf("gate cmd=3 handoff issued (ticket=%dB identity=%q)", len(r.Body), identity)
+			}
+			stage = 3
+		default:
+			return
+		}
+		if e != nil {
+			return
+		}
+		replyAsm++
+		r.AssemblyID = replyAsm
+		// ACV's Gate dispatcher (0x018C1B08) routes server responses via the
+		// handler registered under Command=0 (0x0186AD40 -> 0x018C2EB8).
+		r.Command = 0
+		r.Body = OKResponse(body)
+		if WriteGateRecord(c, r) != nil {
+			return
+		}
+		if stage == 3 {
+			return
+		}
+	}
+}
+func (s *Server) deleteSessionLocked(id uint64, ss *session) {
+	delete(s.sessions, id)
+	if ss != nil && ss.sourceIP != "" {
+		if n := s.sessionsByIP[ss.sourceIP] - 1; n <= 0 {
+			delete(s.sessionsByIP, ss.sourceIP)
+		} else {
+			s.sessionsByIP[ss.sourceIP] = n
+		}
+	}
+}
+func (s *Server) registerSession(key []byte, identity, ip string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || len(s.sessions) >= maxSessions || (ip != "" && s.sessionsByIP[ip] >= maxSessionsPerIP) {
+		return nil, fmt.Errorf("session capacity reached")
+	}
+	var random [13]byte
+	var id uint64
+	for {
+		if _, e := rand.Read(random[:]); e != nil {
+			return nil, e
+		}
+		id = binary.BigEndian.Uint64(random[:])
+		if _, ok := s.sessions[id]; id != 0 && !ok {
+			break
+		}
+	}
+	now := time.Now()
+	ss := &session{
+		id:       id,
+		key:      bytes.Clone(key),
+		identity: identity,
+		sourceIP: ip,
+		conn:     NewFSDPConn(binary.BigEndian.Uint16(random[8:]) & 4095),
+		lastSeen: now,
+		lastSent: now,
+	}
+	copy(ss.noncePrefix[:], random[10:])
+	s.sessions[id] = ss
+	if ip != "" {
+		s.sessionsByIP[ip]++
+	}
+	out := make([]byte, 48)
+	binary.BigEndian.PutUint64(out, id)
+	copy(out[8:12], net.ParseIP(s.cfg.AdvertiseIPv4).To4())
+	binary.BigEndian.PutUint16(out[12:], uint16(s.game.LocalAddr().(*net.UDPAddr).Port))
+	for i, v := range []uint32{65536, 65536, 16384, 16384, 128, 300000, 25000, 12} {
+		binary.BigEndian.PutUint32(out[16+i*4:], v)
+	}
+	return out, nil
+}
+func (s *Server) sendPackets(ss *session, packets []FSDPPacket) {
+	if ss.peer == nil {
+		return
+	}
+	for _, p := range packets {
+		raw, e := p.MarshalBinary()
+		if e != nil {
+			continue
+		}
+		var nonce [11]byte
+		copy(nonce[:3], ss.noncePrefix[:])
+		ss.nonceCounter++
+		binary.BigEndian.PutUint64(nonce[3:], ss.nonceCounter)
+		payload, e := SealServerPacket(ss.key, nonce[:], raw)
+		if e != nil {
+			continue
+		}
+		if _, e = s.game.WriteToUDP(payload, ss.peer); e == nil {
+			ss.lastSent = time.Now()
+		}
+	}
+}
+func (s *Server) gameLoop() {
+	defer s.wg.Done()
+	buf := make([]byte, maxUDPDatagramSize+1)
+	udpRates := make(map[string]*udpRateBucket)
+	lastRateSweep := time.Now()
+	lastSessionSweep := time.Now()
+	allowUDP := func(peer *net.UDPAddr, now time.Time) bool {
+		if peer == nil || peer.IP == nil {
+			return false
+		}
+		ipKey := peer.IP.String()
+		b := udpRates[ipKey]
+		if b == nil {
+			if len(udpRates) >= maxUDPRateLimitEntries {
+				if now.Sub(lastRateSweep) < time.Second {
+					return false
+				}
+				lastRateSweep = now
+				for k, v := range udpRates {
+					if now.Sub(v.windowStart) > time.Minute {
+						delete(udpRates, k)
+					}
+				}
+				if len(udpRates) >= maxUDPRateLimitEntries {
+					return false
+				}
+			}
+			b = &udpRateBucket{windowStart: now}
+			udpRates[ipKey] = b
+		}
+		if now.Sub(b.windowStart) >= time.Second {
+			b.windowStart = now
+			b.count = 0
+		}
+		if b.count >= maxUDPPacketsPerSecIP {
+			return false
+		}
+		b.count++
+		return true
+	}
+	for {
+		_ = s.game.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		n, peer, e := s.game.ReadFromUDP(buf)
+		now := time.Now()
+		if e == nil {
+			if n <= maxUDPDatagramSize && allowUDP(peer, now) {
+				s.mu.Lock()
+				s.safeHandleDatagram(buf[:n], peer)
+				s.mu.Unlock()
+			}
+		} else if errors.Is(e, net.ErrClosed) {
+			return
+		} else if ne, ok := e.(net.Error); !ok || !ne.Timeout() {
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed {
+				return
+			}
+			s.cfg.Logger.Printf("game UDP read error: %v", e)
+			time.Sleep(50 * time.Millisecond)
+		}
+		if now.Sub(lastSessionSweep) < 100*time.Millisecond {
+			continue
+		}
+		lastSessionSweep = now
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		for id, ss := range s.sessions {
+			ttl := idleSessionTTL
+			if ss.peer == nil {
+				ttl = unboundSessionTTL
+			}
+			if now.Sub(ss.lastSeen) > ttl {
+				s.deleteSessionLocked(id, ss)
+				continue
+			}
+			packets, closed := ss.conn.Tick(now)
+			if closed {
+				s.deleteSessionLocked(id, ss)
+				continue
+			}
+			s.sendPackets(ss, packets)
+			if ss.peer != nil && now.Sub(ss.lastSent) > 25*time.Second {
+				if hb, ok := ss.conn.Keepalive(); ok {
+					s.sendPackets(ss, []FSDPPacket{hb})
+				}
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *Server) safeHandleDatagram(b []byte, peer *net.UDPAddr) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.cfg.Logger.Printf("game datagram panic recovered: %v", r)
+		}
+	}()
+	s.handleDatagram(b, peer)
+}
+
+func sameUDPAddr(a, b *net.UDPAddr) bool {
+	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
+}
+
+// Called only under s.mu; UDP work and all application mutations are serialized.
+func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
+	if len(b) < 36 || len(b) > maxUDPDatagramSize {
+		return
+	}
+	id := binary.BigEndian.Uint64(b)
+	ss := s.sessions[id]
+	if ss == nil {
+		return
+	}
+	_, flag, np, raw, e := OpenClientPacket(ss.key, b)
+	if e != nil {
+		if s.cfg.Verbose {
+			s.cfg.Logger.Printf("game CWC open failed (len=%d): %v", len(b), e)
+		}
+		return
+	}
+	p, e := ParseFSDP(raw)
+	if e != nil {
+		if s.cfg.Verbose {
+			s.cfg.Logger.Printf("game FSDP parse failed (len=%d hex=%x): %v", len(raw), raw[:min(len(raw), 32)], e)
+		}
+		return
+	}
+	if ss.peer == nil {
+		if flag == 0 || (p.Type != SYN && p.Type != SYNACK) {
+			if s.cfg.Verbose {
+				s.cfg.Logger.Printf("game unbound packet ignored (flag=%d type=0x%02x)", flag, p.Type)
+			}
+			return
+		}
+		identity := cleanIdentity(np)
+		// Only a ticket-derived identity is binding; online IDs compare
+		// case-insensitively.
+		if identity == "" || (ss.identity != "" && !strings.EqualFold(identity, ss.identity)) {
+			if s.cfg.Verbose {
+				s.cfg.Logger.Printf("game identity mismatch (syn=%q bound=%q)", identity, ss.identity)
+			}
+			return
+		}
+		if ss.identity == "" {
+			ss.identity = identity
+		}
+		ss.peer = peer
+		if s.cfg.Verbose {
+			s.cfg.Logger.Printf("game UDP session bound (identity=%q syn_seq=%d)", ss.identity, p.Seq)
+		}
+	} else if !sameUDPAddr(ss.peer, peer) {
+		return
+	}
+	if flag != 0 && !strings.EqualFold(cleanIdentity(np), ss.identity) {
+		return
+	}
+	// Handle may report a dropped record alongside ACKs and decoded requests.
+	out, requests, closed, e := ss.conn.Handle(p)
+	if e != nil && s.cfg.Verbose {
+		s.cfg.Logger.Printf("invalid FSDP packet, record or state (type=0x%02x seq=%d ack=%d len=%d hex=%x): %v",
+			p.Type, p.Seq, p.Ack, len(p.Payload), p.Payload[:min(len(p.Payload), 64)], e)
+	}
+	ss.lastSeen = time.Now()
+	s.sendPackets(ss, out)
+	for _, req := range requests {
+		nowRPC := time.Now()
+		if ss.rpcWindowStart.IsZero() || nowRPC.Sub(ss.rpcWindowStart) >= time.Second {
+			ss.rpcWindowStart = nowRPC
+			ss.rpcWindowCount = 0
+		}
+		ss.rpcWindowCount++
+		var reply []byte
+		var disconnect bool
+		if ss.rpcWindowCount > maxRPCsPerSecSession {
+			reply = rpcError()
+		} else {
+			reply, disconnect = s.dispatch(ss, req)
+		}
+		// Re-check session liveness after dispatch (disk persistence releases s.mu).
+		if s.closed || s.sessions[ss.id] != ss {
+			return
+		}
+		// ACV's Game RPC dispatcher (0x018C3CD0) routes server responses via the
+		// handler registered under ID=0 (0x0186AD40 -> 0x018C5A00); non-zero IDs
+		// (0x387..0x38A) are reserved for server-initiated pushes.
+		packets, e := ss.conn.SendRPC(RPC{ID: 0, Correlation: req.Correlation, Body: reply})
+		if e != nil {
+			s.cfg.Logger.Printf("SendRPC failed for RPC %d: %v", req.ID, e)
+			if fallback, fe := ss.conn.SendRPC(RPC{ID: 0, Correlation: req.Correlation, Body: rpcError()}); fe == nil {
+				s.sendPackets(ss, fallback)
+			}
+		} else {
+			s.sendPackets(ss, packets)
+		}
+		if disconnect {
+			closed = true
+		}
+	}
+	if closed {
+		s.deleteSessionLocked(id, ss)
+	}
+}
+func marshalOK(m any) []byte {
+	b, e := MarshalProto(m)
+	if e != nil {
+		return rpcError()
+	}
+	return OKResponse(b)
+}
+func rpcError() []byte { b := make([]byte, 16); binary.BigEndian.PutUint32(b, 1); return b }
+func nonNilBytes(b []byte) []byte {
+	if b == nil {
+		return []byte{}
+	}
+	return b
+}
+func dateTimeFrom(t time.Time) DateTime {
+	t = t.UTC()
+	return DateTime{
+		F1: uint32(t.Year()),
+		F2: uint32(t.Month()),
+		F3: uint32(t.Day()),
+		F4: uint32(t.Hour()),
+		F5: uint32(t.Minute()),
+		F6: uint32(t.Second()),
+		F7: uint32(t.Nanosecond() / 1000000),
+	}
+}
+func nowDateTime() DateTime { return dateTimeFrom(time.Now()) }
+func normalizeUserInfo(u UserInfo) UserInfo {
+	// UserInfo::IsInitialized (0x01758668, mask 0x3FFF) requires all 14 fields.
+	u.F2 = nonNilBytes(u.F2)
+	u.F4 = nonNilBytes(u.F4)
+	u.F5 = nonNilBytes(u.F5)
+	u.F12 = nonNilBytes(u.F12)
+	return u
+}
+func normalizeUpdateDateInfo(u UpdateDateInfo) UpdateDateInfo {
+	// UpdateDateInfo::IsInitialized (0x017636F4, mask 0x1F) requires all 5 fields.
+	u.F2 = nonNilBytes(u.F2)
+	u.F3 = nonNilBytes(u.F3)
+	u.F5 = nonNilBytes(u.F5)
+	return u
+}
+func normalizeTeamInfo(t TeamInfo) TeamInfo {
+	// TeamInfo::IsInitialized (0x017BDD48, mask 0x3FFFFFEF) requires all 29 singular fields.
+	t.F3 = nonNilBytes(t.F3)
+	t.F4 = nonNilBytes(t.F4)
+	t.F17 = nonNilBytes(t.F17)
+	t.F27 = nonNilBytes(t.F27)
+	t.F33 = normalizeUpdateDateInfo(t.F33)
+	t.F34 = normalizeUpdateDateInfo(t.F34)
+	t.F35 = nonNilBytes(t.F35)
+	t.F38 = normalizeUpdateDateInfo(t.F38)
+	return t
+}
+func (s *Server) lookupPlayer(identity string) *player {
+	return s.players[strings.ToLower(identity)]
+}
+func (s *Server) getOrCreatePlayer(identity string) *player {
+	key := strings.ToLower(identity)
+	if p := s.players[key]; p != nil {
+		p.lastSeenUnix = time.Now().UTC().Unix()
+		return p
+	}
+	if len(s.players) >= maxPlayers {
+		return nil
+	}
+	prevNext := s.nextPlayer
+	s.nextPlayer++
+	p := &player{
+		info:         normalizeUserInfo(UserInfo{F1: s.nextPlayer, F2: []byte(identity), F4: []byte(identity)}),
+		lastSeenUnix: time.Now().UTC().Unix(),
+	}
+	s.players[key] = p
+	s.playersByID[p.info.F1] = p
+	if err := s.persistStateWhileUnlocking(); err != nil {
+		delete(s.players, key)
+		delete(s.playersByID, p.info.F1)
+		s.nextPlayer = prevNext
+		return nil
+	}
+	return p
+}
+func trimField(b []byte, limit int) []byte {
+	if len(b) > limit {
+		b = b[:limit]
+	}
+	return nonNilBytes(bytes.Clone(b))
+}
+func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
+	if s.cfg.Verbose {
+		s.cfg.Logger.Printf("RPC %d\n%s", r.ID, DumpProto(r.Body))
+	}
+	decode := func(m any) bool { return UnmarshalProto(r.Body, m) == nil }
+	switch r.ID {
+	case 902:
+		var q WaitForUserLogin
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return OKResponse(nil), false
+	case 1095:
+		var q GetServerDateTime
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return marshalOK(ServerTime{F1: nowDateTime()}), false
+	case 1103:
+		var q ServerPing
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return marshalOK(q), false
+	case 1136:
+		var q RequestCheckValidPlayer
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return OKResponse(nil), false
+	case 1001:
+		var q GetUserInfo
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		id := ss.identity
+		if len(q.F1) > 0 {
+			id = cleanIdentity(q.F1)
+			if id == "" {
+				return rpcError(), false
+			}
+		}
+		var p *player
+		if strings.EqualFold(id, ss.identity) {
+			p = s.getOrCreatePlayer(ss.identity)
+		} else {
+			p = s.lookupPlayer(id)
+		}
+		if p == nil {
+			return marshalOK(normalizeUserInfo(UserInfo{})), false
+		}
+		return marshalOK(normalizeUserInfo(p.info)), false
+	case 1002:
+		var q GetUserInfoByPlayerID
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		if p := s.playersByID[q.F1]; p != nil {
+			return marshalOK(normalizeUserInfo(p.info)), false
+		}
+		return marshalOK(normalizeUserInfo(UserInfo{})), false
+	case 1003:
+		var q CreateUserInfo
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil {
+			return rpcError(), false
+		}
+		prevF4, prevF5 := p.info.F4, p.info.F5
+		p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
+		p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			p.info.F4, p.info.F5 = prevF4, prevF5
+			return rpcError(), false
+		}
+		return marshalOK(normalizeUserInfo(p.info)), false
+	case 1004:
+		var q ModifyUserInfo
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			return rpcError(), false
+		}
+		prevF4, prevF5 := p.info.F4, p.info.F5
+		p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
+		p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			p.info.F4, p.info.F5 = prevF4, prevF5
+			return rpcError(), false
+		}
+		return marshalOK(normalizeUserInfo(p.info)), false
+	case 1073:
+		var q RequestRegisterPlayer
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil {
+			return rpcError(), false
+		}
+		prevF4, prevF5 := p.info.F4, p.info.F5
+		p.info.F4 = trimField(q.F2, maxPlayerFieldBytes)
+		p.info.F5 = trimField(q.F3, maxPlayerFieldBytes)
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			p.info.F4, p.info.F5 = prevF4, prevF5
+			return rpcError(), false
+		}
+		return marshalOK(normalizeUserInfo(p.info)), false
+	case 1067:
+		var q RequestCheckRegulationData
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		// RegulationCheckResult::IsInitialized (0x0175864C, mask 0x7) requires F1..F3.
+		return marshalOK(RegulationCheckResult{F1: false, F2: 0, F3: 0}), false
+	case 1144:
+		var q RequestSyncOfflineData
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return OKResponse(nil), false
+	case 1145:
+		var q RequestSyncMoney
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil {
+			return rpcError(), false
+		}
+		if p.money != q.F4 {
+			prevMoney := p.money
+			p.money = q.F4
+			if err := s.persistStateWhileUnlocking(); err != nil {
+				p.money = prevMoney
+				return rpcError(), false
+			}
+		}
+		return marshalOK(SyncMoneyResult{F1: p.money}), false
+	case 1006:
+		var q CreateTeam
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || p.info.F3 != 0 || len(s.teams) >= maxTeams {
+			return rpcError(), false
+		}
+		prevNextTeam := s.nextTeam
+		s.nextTeam++
+		now := nowDateTime()
+		team := normalizeTeamInfo(TeamInfo{
+			F1:  s.nextTeam,
+			F3:  trimField(q.F3, maxPlayerFieldBytes),
+			F4:  trimField(q.F4, maxPlayerFieldBytes),
+			F7:  []TeamMemberInfo{{F1: p.info.F1, F2: 1, F3: 0}},
+			F8:  q.F9,
+			F9:  q.F10,
+			F10: q.F11,
+			F14: q.F14,
+			F15: q.F15,
+			F18: q.F18,
+			F20: q.F20,
+			F33: UpdateDateInfo{F4: now},
+			F34: UpdateDateInfo{F4: now},
+			F38: UpdateDateInfo{F4: now},
+		})
+		s.teams[team.F1] = team
+		p.info.F3 = team.F1
+		if err := s.persistStateWhileUnlocking(); err != nil {
+			delete(s.teams, team.F1)
+			p.info.F3 = 0
+			s.nextTeam = prevNextTeam
+			return rpcError(), false
+		}
+		// CreateTeam callback (0x0188BC68) parses the updated creator UserInfo.
+		return marshalOK(normalizeUserInfo(p.info)), false
+	case 1005:
+		var q GetTeamInfo
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		id := q.F2
+		if id == 0 {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				id = p.info.F3
+			}
+		}
+		return marshalOK(normalizeTeamInfo(s.teams[id])), false
+	case 1019:
+		var q RequestSearchTeamIDList
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		ids := make([]uint32, 0, len(s.teams))
+		for id := range s.teams {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		if len(ids) > maxSearchTeamResults {
+			ids = ids[:maxSearchTeamResults]
+		}
+		return marshalOK(SearchTeamIDList{F1: ids}), false
+	case 1043:
+		var q RequestGetWorldIDList
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return marshalOK(WorldIDList{F1: []uint32{1}}), false
+	case 1044:
+		var q RequestGetWorldInfo
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		// WorldInfo::IsInitialized (0x01785A9C, mask 0xFF) requires F1..F8
+		// including nested DateTime submessages F2, F3, and F6.
+		worldID := q.F1
+		if worldID == 0 {
+			worldID = 1
+		}
+		now := time.Now().UTC()
+		if s.ensureSeasonCurrentLocked(now) {
+			_ = s.persistStateWhileUnlocking()
+		}
+		return marshalOK(WorldInfo{
+			F1: worldID,
+			F2: dateTimeFrom(time.Unix(s.season.StartUnix, 0).UTC()),
+			F3: dateTimeFrom(time.Unix(s.season.EndUnix, 0).UTC()),
+			F4: false,
+			F5: false,
+			F6: dateTimeFrom(now),
+			F7: false,
+			F8: s.season.Number,
+		}), false
+	case 1010:
+		var q RequestGetAreaIDList
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return marshalOK(AreaIDList{}), false
+	case 1054:
+		var q RequestGetPlayerEmblem
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		p := s.playersByID[q.F1]
+		if p == nil && q.F1 == 0 {
+			p = s.lookupPlayer(ss.identity)
+		}
+		if p == nil {
+			return marshalOK(PlayerEmblem{F1: []byte{}}), false
+		}
+		// PlayerEmblem::IsInitialized (0x017587A8, mask 0x7) requires F1..F3.
+		return marshalOK(PlayerEmblem{F1: nonNilBytes(p.emblem), F2: p.emblemUGC, F3: false}), false
+	case 1061, 1109:
+		// Verified empty-response callbacks (slot[3]=0x01875648).
+		return OKResponse(nil), false
+	case 1074:
+		var q RequestGetACData
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		p := s.playersByID[q.F1]
+		if p == nil && q.F1 == 0 {
+			p = s.lookupPlayer(ss.identity)
+		}
+		if p == nil {
+			return marshalOK(ACData{F1: []byte{}}), false
+		}
+		// ACData::IsInitialized (0x01758640, mask 0x1) requires F1.
+		return marshalOK(ACData{F1: nonNilBytes(p.acData)}), false
+	case 1075:
+		var q RequestRegisterACData
+		if !decode(&q) || len(q.F2) > maxACDataBytes {
+			return rpcError(), false
+		}
+		p := s.getOrCreatePlayer(ss.identity)
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			return rpcError(), false
+		}
+		prevAC := p.acData
+		p.acData = bytes.Clone(q.F2)
+		if err := s.persistBlobWhileUnlocking("acdata", p.info.F1, p.acData); err != nil {
+			p.acData = prevAC
+			return rpcError(), false
+		}
+		return OKResponse(nil), false
+	case 1088:
+		var q RequestGetWorldDataForAreaMenu
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		// WorldDataForAreaMenu::IsInitialized (0x0175FF40) requires F1, and
+		// AcvServerDataGetter (0x017353C8) requires at least one AreaDataForAreaMenu
+		// entry in F2 with AreaInfo (IsInitialized 0x017608C0, mask 0x1E3).
+		worldID := q.F2
+		if worldID == 0 {
+			worldID = 1
+		}
+		return marshalOK(WorldDataForAreaMenu{
+			F1: worldID,
+			F2: []AreaDataForAreaMenu{{
+				F1: AreaInfo{F1: 1, F2: worldID, F3: 0, F4: []byte{}, F6: 0, F7: 0, F8: 0, F9: 0},
+			}},
+		}), false
+	case 1033, 1064, 1093, 1097, 1147:
+		// Repeated-list responses whose IsInitialized (0x0175BEA8) accepts an empty list:
+		// 1033 SmallItemInfoList, 1064 NoticeList, 1093 WelcomeMessageInfoList,
+		// 1097 KeyItemList, 1147 DLCStatusList.
+		return OKResponse(nil), false
+	case 1110:
+		var q RequestGetGarageCustomInfo
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		// GarageCustomInfo::IsInitialized (0x01758580, mask 0x3) requires F1..F2.
+		return marshalOK(GarageCustomInfo{}), false
+	case 1111:
+		var q RequestGetPartsInventorySize
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		// PartsInventorySize::IsInitialized (0x01758640, mask 0x1) requires F1.
+		return marshalOK(PartsInventorySize{F1: 100}), false
+	case 1146:
+		var q RequestGetDLCStatus
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		// DLCStatus::IsInitialized (0x01758754, mask 0x1F) requires F1..F5.
+		return marshalOK(DLCStatus{}), false
+	case 1153:
+		var q RequestGetDLCAdditionalInfo
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		// DLCAdditionalInfo::IsInitialized (0x01758624, mask 0xF) requires F1..F4.
+		return marshalOK(DLCAdditionalInfo{}), false
+	case 1131:
+		var q RequestGetAvailableBossMissionList
+		if !decode(&q) {
+			return rpcError(), false
+		}
+		return marshalOK(AvailableBossMissionList{F1: s.activeBossProtoList(time.Now().UTC())}), false
+	case 1162:
+		return OKResponse(nil), true
+	default:
+		if !s.cfg.Verbose {
+			s.cfg.Logger.Printf("unknown RPC %d", r.ID)
+		}
+		return OKResponse(nil), false
+	}
+}
+
+// Identity strings and live packet field dumps are never persisted by this package.

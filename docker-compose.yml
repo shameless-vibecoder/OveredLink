@@ -1,0 +1,78 @@
+services:
+  overedlink:
+    build: .
+    restart: unless-stopped
+    command:
+      - serve
+      - -data-dir=/data
+      - -listen=:36100
+      - -http=0.0.0.0:36101
+      - -server-name=${SERVER_NAME:-OveredLink}
+      - -relay-only=${RELAY_ONLY:-true}
+      - -independent=${INDEPENDENT:-true}
+      - -world=${WORLD_ENABLE:-false}
+      - -world-gate=${WORLD_LISTEN_GATE:-127.0.0.1:50017}
+      - -world-game=${WORLD_LISTEN_GAME:-127.0.0.1:50018}
+      - -world-advertise=${WORLD_ADVERTISE_IP:-127.0.0.1}
+      - -world-season-days=${WORLD_SEASON_DAYS:-30}
+      - -world-boss-hours=${WORLD_BOSS_HOURS:-48}
+      - -trusted-proxy-cidr=${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8}
+      - -rpcn-addr=${RPCN_ADDR:-}
+      - -rpcn-stats-url=${RPCN_STATS_URL:-}
+      - -rpcn-peers-url=${RPCN_PEERS_URL:-}
+    ports:
+      - "36100:36100/tcp"
+      - "36100:36100/udp"
+      - "127.0.0.1:36101:36101/tcp"
+      - "${WORLD_BIND_ADDR:-127.0.0.1}:50017:50017/tcp"
+      - "${WORLD_BIND_ADDR:-127.0.0.1}:50018:50018/udp"
+    volumes:
+      - overedlink_data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 128
+    environment:
+      GOMEMLIMIT: 128MiB
+      GOGC: "50"
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: [tls]
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      OVEREDLINK_DOMAIN: ${OVEREDLINK_DOMAIN:-play.overedlink.example}
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [overedlink]
+
+  discord-bot:
+    image: python:3.13-alpine
+    profiles: [discord]
+    restart: unless-stopped
+    user: "10001:10001"
+    command: ["python3", "-B", "/app/bot.py"]
+    volumes:
+      - ./discord-bot/bot.py:/app/bot.py:ro
+    tmpfs: ["/state:uid=10001,gid=10001,mode=0700"]
+    environment:
+      OVEREDV_API: http://overedlink:36101
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      DISCORD_MESSAGE_ID: ${DISCORD_MESSAGE_ID:-}
+      POLL_SECONDS: ${POLL_SECONDS:-60}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on: [overedlink]
+
+volumes:
+  overedlink_data:
+  caddy_data:
+  caddy_config:

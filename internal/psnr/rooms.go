@@ -1,0 +1,530 @@
+// SPDX-License-Identifier: MIT
+package psnr
+
+import (
+	"crypto/rand"
+	"net"
+	"sort"
+	"strings"
+)
+
+func code(n uint32) []byte { var e enc; e.n32(n); return e }
+func (s *Server) send(c *client, t byte, req uint32, b []byte) {
+	f := frame(t, req, b)
+	if f == nil {
+		f = frame(Error, req, code(ELimit))
+	}
+	if c.queued.Add(int64(len(f))) > 128<<10 {
+		c.queued.Add(-int64(len(f)))
+		c.conn.Close()
+		return
+	}
+	select {
+	case c.out <- f:
+	default:
+		c.queued.Add(-int64(len(f)))
+		c.conn.Close()
+	}
+}
+func (s *Server) hello(c *client, p []byte) uint32 {
+	if len(p) != 30 {
+		if len(p) < 32 || int(u16(p[30:])) != len(p)-32 {
+			return EBadRequest
+		}
+	}
+	c.title = strings.TrimRight(string(p[:12]), "\x00")
+	c.name = strings.TrimRight(string(p[12:28]), "\x00")
+	c.port = u16(p[28:])
+	if c.title == "" || c.name == "" {
+		return EBadRequest
+	}
+	for _, v := range s.users {
+		if v.title == c.title && v.name == c.name {
+			return ENameTaken
+		}
+	}
+	for i := 0; i < 65535; i++ {
+		s.nextUser = s.nextUser%65535 + 1
+		if s.users[s.nextUser] == nil {
+			c.id = s.nextUser
+			break
+		}
+	}
+	if c.id == 0 {
+		return ELimit
+	}
+	var token [4]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return ELimit
+	}
+	c.token = u32(token[:])
+	s.users[c.id] = c
+	return 0
+}
+
+// RFC 2544 non-Internet benchmark range (198.18.0.0/15): never routed on the public
+// Internet and not flagged as a LAN/local address by ps3recomp's ps3_net_ip_local().
+func synthetic(id uint32) []byte { return []byte{198, 18, byte(id >> 8), byte(id)} }
+func (s *Server) endpointIP(c *client) []byte {
+	if s.cfg.RelayOnly {
+		return synthetic(c.id)
+	}
+	if c.udp != nil {
+		return c.udp.IP.To4()
+	}
+	ip := c.ip.To4()
+	if ip == nil {
+		return net.IPv4zero.To4()
+	}
+	return ip
+}
+func (s *Server) endpointPort(c *client) uint16 {
+	if s.cfg.RelayOnly {
+		return 3658
+	}
+	if c.udp != nil {
+		return uint16(c.udp.Port)
+	}
+	return c.port
+}
+func memberIDs(r *room) []uint16 {
+	ids := make([]uint16, 0, len(r.members))
+	for id := range r.members {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+func (s *Server) member(r *room, id uint16) []byte {
+	c := r.members[id]
+	var e enc
+	e.n16(id)
+	e.n32(c.id)
+	e.fixed(c.name, 16)
+	e.raw(s.endpointIP(c))
+	e.n16(s.endpointPort(c))
+	if id == r.owner {
+		e.b(1)
+	} else {
+		e.b(0)
+	}
+	e.blob(r.data[id])
+	return e
+}
+func (s *Server) broadcast(r *room, t byte, p []byte, except *client) {
+	for _, v := range r.members {
+		if v != except {
+			s.send(v, t, 0, p)
+		}
+	}
+}
+func (s *Server) joined(c *client, r *room, data []byte, req uint32) {
+	var mid uint16
+	for mid = 1; r.members[mid] != nil; mid++ {
+	}
+	r.members[mid] = c
+	r.data[mid] = append([]byte(nil), data...)
+	c.rooms[r.id] = mid
+	if r.owner == 0 {
+		r.owner = mid
+	}
+	// Push ROUTE (flags=3: stream + UDP relay) BEFORE ROOM_JOINED / MEMBER_JOINED so
+	// clients mark peers as forced-relay before signaling fires (no direct UDP punches).
+	for _, v := range r.members {
+		var route enc
+		route.n64(r.id)
+		route.n32(v.id)
+		route.b(3)
+		s.send(c, Route, 0, route)
+		if v != c {
+			route = nil
+			route.n64(r.id)
+			route.n32(c.id)
+			route.b(3)
+			s.send(v, Route, 0, route)
+		}
+	}
+	var e enc
+	e.n64(r.id)
+	e.n16(mid)
+	e.n16(r.owner)
+	e.b(r.max)
+	e.n32(r.flags)
+	e.blob(r.ext)
+	e.blob(r.in)
+	e.b(byte(len(r.members)))
+	for _, id := range memberIDs(r) {
+		e.raw(s.member(r, id))
+	}
+	s.send(c, RoomJoined, req, e)
+	e = nil
+	e.n64(r.id)
+	e.raw(s.member(r, mid))
+	s.broadcast(r, MemberJoined, e, c)
+}
+func (s *Server) remove(c *client, r *room) {
+	mid := c.rooms[r.id]
+	delete(c.rooms, r.id)
+	delete(r.members, mid)
+	delete(r.data, mid)
+	if len(r.members) == 0 {
+		delete(s.rooms, r.id)
+	} else {
+		if mid == r.owner {
+			r.owner = memberIDs(r)[0]
+		}
+		var e enc
+		e.n64(r.id)
+		e.n16(mid)
+		e.n16(r.owner)
+		s.broadcast(r, MemberLeft, e, nil)
+	}
+	for _, st := range s.streams {
+		if st.room == r.id && (st.from == c.id || st.to == c.id) {
+			st.abort()
+		}
+	}
+}
+func (s *Server) depart(c *client) {
+	for id := range c.rooms {
+		if r := s.rooms[id]; r != nil {
+			s.remove(c, r)
+		}
+	}
+	for _, st := range s.streams {
+		if st.from == c.id || st.to == c.id {
+			st.abort()
+		}
+	}
+}
+func (s *Server) shared(a, b *client) uint64 {
+	if a == nil || b == nil || a == b {
+		return 0
+	}
+	for id := range a.rooms {
+		if b.rooms[id] != 0 {
+			return id
+		}
+	}
+	return 0
+}
+func validAttrs(b []byte) bool {
+	d := dec{b: b}
+	n := 0
+	for len(d.b) > 0 && !d.bad {
+		d.n16()
+		kind := d.b8()
+		if kind == 0 {
+			d.n32()
+		} else if kind == 1 {
+			d.blob()
+		} else {
+			return false
+		}
+		n++
+		if n > 64 {
+			return false
+		}
+	}
+	return d.done()
+}
+func roomBudget(r *room, ext, in, member []byte) bool {
+	n := 22 + len(ext) + len(in) + 31*int(r.max) + len(member)
+	for _, d := range r.data {
+		n += len(d)
+	}
+	return n <= 65531
+}
+func (s *Server) request(c *client, t byte, req uint32, p []byte) {
+	fail := func(n uint32) { s.send(c, Error, req, code(n)) }
+	d := dec{b: p}
+	switch t {
+	case Hello:
+		fail(EBadRequest)
+	case Heartbeat:
+		if len(p) != 0 {
+			fail(EBadRequest)
+		} else {
+			s.send(c, OK, req, nil)
+		}
+	case CreateRoom:
+		max := d.b8()
+		flags := d.n32()
+		ext, in, mine := d.blob(), d.blob(), d.blob()
+		if !d.done() || max == 0 || !validAttrs(ext) || !validAttrs(in) || !validAttrs(mine) {
+			fail(EBadRequest)
+			return
+		}
+		if len(s.rooms) >= 1024 || len(c.rooms) >= 8 {
+			fail(ELimit)
+			return
+		}
+		r := &room{title: c.title, max: max, flags: flags, ext: ext, in: in, members: make(map[uint16]*client), data: make(map[uint16][]byte)}
+		if !roomBudget(r, ext, in, mine) {
+			fail(ELimit)
+			return
+		}
+		s.nextRoom++
+		r.id = s.nextRoom
+		s.rooms[r.id] = r
+		s.joined(c, r, mine, req)
+	case SearchRooms:
+		off, n := int(d.n16()), int(d.n16())
+		if !d.done() {
+			fail(EBadRequest)
+			return
+		}
+		if n > 100 {
+			n = 100
+		}
+		ids := make([]uint64, 0)
+		for id, r := range s.rooms {
+			if r.title == c.title {
+				ids = append(ids, id)
+			}
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		var entries enc
+		count := 0
+		for i := off; i < len(ids) && count < n; i++ {
+			r := s.rooms[ids[i]]
+			var e enc
+			e.n64(r.id)
+			e.fixed(r.members[r.owner].name, 16)
+			e.b(byte(len(r.members)))
+			e.b(r.max)
+			e.n32(r.flags)
+			e.blob(r.ext)
+			if len(entries)+len(e) > 65527 {
+				break
+			}
+			entries.raw(e)
+			count++
+		}
+		var e enc
+		e.n16(uint16(len(ids)))
+		e.n16(uint16(count))
+		e.raw(entries)
+		// sceNpMatching2 on_search checks p+34 before reading a 32-byte
+		// fixed entry. Two ignored trailing bytes let it see empty attrs.
+		if count > 0 {
+			e.n16(0)
+		}
+		s.send(c, RoomList, req, e)
+	case JoinRoom:
+		id := d.n64()
+		data := d.blob()
+		if !d.done() || !validAttrs(data) {
+			fail(EBadRequest)
+			return
+		}
+		r := s.rooms[id]
+		if r == nil || r.title != c.title {
+			fail(ENotFound)
+			return
+		}
+		if c.rooms[id] != 0 {
+			fail(EBadRequest)
+			return
+		}
+		if len(r.members) >= int(r.max) {
+			fail(ERoomFull)
+			return
+		}
+		if len(c.rooms) >= 8 || !roomBudget(r, r.ext, r.in, data) {
+			fail(ELimit)
+			return
+		}
+		s.joined(c, r, data, req)
+	case LeaveRoom, SetRoomData, RoomMessage, KickMember:
+		id := d.n64()
+		if d.bad {
+			fail(EBadRequest)
+			return
+		}
+		r := s.rooms[id]
+		if r == nil {
+			fail(ENotFound)
+			return
+		}
+		mid := c.rooms[id]
+		if mid == 0 {
+			fail(ENotInRoom)
+			return
+		}
+		switch t {
+		case LeaveRoom:
+			if !d.done() {
+				fail(EBadRequest)
+				return
+			}
+			s.remove(c, r)
+		case SetRoomData:
+			which := d.b8()
+			data := d.blob()
+			if !d.done() || which > 2 || (which == 2 && len(data) != 4) || (which < 2 && !validAttrs(data)) {
+				fail(EBadRequest)
+				return
+			}
+			if mid != r.owner {
+				fail(ENotOwner)
+				return
+			}
+			ext, in := r.ext, r.in
+			if which == 0 {
+				ext = data
+			}
+			if which == 1 {
+				in = data
+			}
+			if !roomBudget(r, ext, in, nil) {
+				fail(ELimit)
+				return
+			}
+			r.ext, r.in = ext, in
+			if which == 2 {
+				r.flags = u32(data)
+			}
+			s.broadcast(r, RoomData, p, c)
+		case RoomMessage:
+			to := d.n16()
+			data := d.blob()
+			if !d.done() || len(data) > 65280 {
+				fail(EBadRequest)
+				return
+			}
+			if to != 0 && r.members[to] == nil {
+				fail(ENotFound)
+				return
+			}
+			var e enc
+			e.n64(id)
+			e.n16(mid)
+			e.n16(to)
+			e.blob(data)
+			if to == 0 {
+				s.broadcast(r, RoomMsg, e, nil)
+			} else {
+				s.send(r.members[to], RoomMsg, 0, e)
+			}
+		case KickMember:
+			target := d.n16()
+			if !d.done() {
+				fail(EBadRequest)
+				return
+			}
+			if mid != r.owner {
+				fail(ENotOwner)
+				return
+			}
+			v := r.members[target]
+			if v == nil {
+				fail(ENotFound)
+				return
+			}
+			if v == c {
+				fail(EBadRequest)
+				return
+			}
+			var e enc
+			e.n64(id)
+			s.send(v, Kicked, 0, e)
+			s.remove(v, r)
+		}
+		s.send(c, OK, req, nil)
+	case QueryPresence:
+		count := int(d.b8())
+		if d.bad || count > 64 {
+			fail(EBadRequest)
+			return
+		}
+		names := make([]string, count)
+		for i := 0; i < count; i++ {
+			names[i] = strings.TrimRight(string(d.take(16)), "\x00")
+		}
+		if !d.done() {
+			fail(EBadRequest)
+			return
+		}
+		byName := make(map[string]*client, len(s.users))
+		for _, v := range s.users {
+			if v.title == c.title {
+				byName[v.name] = v
+			}
+		}
+		var e enc
+		e.b(byte(count))
+		for _, nm := range names {
+			e.fixed(nm, 16)
+			v := byName[nm]
+			if v == nil {
+				e.b(0)
+				e.n64(0)
+				e.b(0)
+				e.b(0)
+				continue
+			}
+			var status byte = 1
+			var rid uint64
+			var cur, mx byte
+			for id := range v.rooms {
+				if r := s.rooms[id]; r != nil && (rid == 0 || id < rid) {
+					rid = id
+					cur = byte(len(r.members))
+					mx = r.max
+					if s.cfg.MatchFlag != 0 && r.flags&s.cfg.MatchFlag != 0 {
+						status = 3
+					} else {
+						status = 2
+					}
+				}
+			}
+			e.b(status)
+			e.n64(rid)
+			e.b(cur)
+			e.b(mx)
+		}
+		s.send(c, PresenceList, req, e)
+	case SendInvite:
+		targetName := strings.TrimRight(string(d.take(16)), "\x00")
+		rid := d.n64()
+		payload := d.blob()
+		if !d.done() || targetName == "" || targetName == c.name || len(payload) > 256 {
+			fail(EBadRequest)
+			return
+		}
+		r := s.rooms[rid]
+		if r == nil || r.title != c.title || c.rooms[rid] == 0 {
+			fail(ENotInRoom)
+			return
+		}
+		var target *client
+		for _, v := range s.users {
+			if v.title == c.title && v.name == targetName {
+				target = v
+				break
+			}
+		}
+		if target == nil {
+			fail(ENotFound)
+			return
+		}
+		var push enc
+		push.n32(c.id)
+		push.fixed(c.name, 16)
+		push.n64(r.id)
+		push.b(byte(len(r.members)))
+		push.b(r.max)
+		push.blob(payload)
+		s.send(target, InviteReceived, 0, push)
+		s.send(c, OK, req, nil)
+	case RecordScore, GetRanking, GetRankingByID:
+		s.scoreRequest(c, t, req, p)
+	default:
+		fail(EBadRequest)
+	}
+}
+
+func sharesRoom(a, b *client, id uint64) bool {
+	return a != nil && b != nil && a != b && a.rooms[id] != 0 && b.rooms[id] != 0
+}

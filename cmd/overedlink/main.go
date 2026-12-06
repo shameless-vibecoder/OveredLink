@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+// overedlink: Unified self-hostable server binary for OveredV / Armored Core.
+//
+// Subcommands:
+//
+//	overedlink [serve]      Run Independent Relay + Web UI/API + optional ACVSV World Server in one process
+//	overedlink relay        Alias of serve with World Server disabled
+//	overedlink world        Run standalone ACVSV World Server (TCP Gate + UDP Game)
+//	overedlink mail-bridge  Run localhost ESMTP-to-Resend bridge for self-hosted RPCN
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/mailbridge"
+	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
+	"github.com/shameless-vibecoder/OveredLink/internal/world"
+)
+
+func main() {
+	if err := dispatch(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "overedlink:", err)
+		os.Exit(1)
+	}
+}
+
+func dispatch(args []string) error {
+	if len(args) == 0 {
+		return runServe(nil, false)
+	}
+	switch args[0] {
+	case "serve":
+		return runServe(args[1:], false)
+	case "relay":
+		return runServe(args[1:], true)
+	case "world":
+		return runWorldOnly(args[1:])
+	case "mail-bridge":
+		return mailbridge.RunFromEnv()
+	case "-h", "--help", "help":
+		printUsage()
+		return nil
+	default:
+		if len(args[0]) > 0 && args[0][0] == '-' {
+			return runServe(args, false)
+		}
+		printUsage()
+		return fmt.Errorf("unknown subcommand %q", args[0])
+	}
+}
+
+func printUsage() {
+	fmt.Fprintln(os.Stderr, `OveredLink — Unified Armored Core Multiplayer & World Server
+
+Usage:
+  overedlink [serve] [flags]      Run Independent Relay + Web Portal + optional World Server
+  overedlink relay [flags]        Run Independent Relay + Web Portal only
+  overedlink world [flags]        Run standalone ACVSV World Server
+  overedlink mail-bridge          Run localhost ESMTP-to-Resend bridge (env-configured)
+
+Run "overedlink serve -h" or "overedlink world -h" for full flag reference.`)
+}
+
+func runServe(args []string, relayOnlySubcmd bool) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	cfg := psnr.DefaultConfig()
+	cfg.Name = "OveredLink"
+
+	addr := fs.String("listen", ":36100", "Independent PSNR TCP/UDP listen address (empty disables relay)")
+	httpAddr := fs.String("http", "127.0.0.1:36101", "Web UI & API HTTP listen address (empty disables)")
+	cert := fs.String("tls-cert", "", "optional PEM certificate for PSNR control TLS")
+	key := fs.String("tls-key", "", "optional PEM private key for PSNR control TLS")
+	fs.StringVar(&cfg.Name, "server-name", "OveredLink", "public server name")
+	fs.BoolVar(&cfg.RelayOnly, "relay-only", true, "publish IP-private synthetic relay endpoints")
+	unranked := fs.Bool("unranked", true, "disable PSNR ranked leaderboards (alias of -independent)")
+	independent := fs.Bool("independent", true, "Independent (no-account) relay mode (disables PSNR scores)")
+	fs.StringVar(&cfg.DataDir, "data-dir", "data", "persistent data directory")
+	fs.StringVar(&cfg.GeoIPCSV, "geoip-csv", "", "optional coarse region CSV (.csv or .csv.gz)")
+	fs.StringVar(&cfg.WebDir, "web-dir", "", "override embedded web UI directory")
+	fs.StringVar(&cfg.RPCNStatsURL, "rpcn-stats-url", "", "optional loopback RPCN stats URL")
+	fs.StringVar(&cfg.RPCNPeersURL, "rpcn-peers-url", "", "optional loopback RPCN peer list URL for map")
+	fs.StringVar(&cfg.RPCNAddr, "rpcn-addr", "", "optional RPCN host:port for web Pilot Card & friends")
+	fs.StringVar(&cfg.RPCNTLSName, "rpcn-tls-name", "", "optional TLS ServerName override when dialing -rpcn-addr")
+	fs.StringVar(&cfg.TrustedProxyCIDRs, "trusted-proxy-cidr", "127.0.0.1/32,::1/128", "trusted reverse-proxy CIDRs")
+	fs.IntVar(&cfg.MaxConnections, "max-connections", 512, "global TCP connection cap")
+	fs.IntVar(&cfg.ConnectionsPerIP, "connections-per-ip", 32, "per-IP active connections and accepts/sec")
+	fs.IntVar(&cfg.RequestsPerSecond, "requests-per-second", 60, "per-IP TCP/HTTP requests/sec")
+	fs.IntVar(&cfg.UDPPacketsPerSecond, "udp-per-second", cfg.UDPPacketsPerSecond, "per-IP UDP packets/sec")
+	matchFlag := fs.Uint("match-flag", uint(cfg.MatchFlag), "room flag mask indicating a live match")
+
+	worldEnable := fs.Bool("world", false, "enable embedded ACVSV World Server in this process")
+	worldGate := fs.String("world-gate", "127.0.0.1:50017", "ACVSV World TCP Gate listen address")
+	worldGame := fs.String("world-game", "127.0.0.1:50018", "ACVSV World UDP Game listen address")
+	worldAdvertise := fs.String("world-advertise", "127.0.0.1", "IPv4 address advertised in World Gate handoff")
+	worldKeyDir := fs.String("world-key-dir", "", "RSA key directory (defaults to <data-dir>/world-keys)")
+	worldSeasonDays := fs.Int("world-season-days", 30, "World Mode season duration in days")
+	worldBossHours := fs.Int("world-boss-hours", 48, "World Boss rotation interval in hours")
+	worldAllBossWeekend := fs.Bool("world-all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
+	worldPublishBosses := fs.Bool("world-publish-bosses", false, "send active World Boss list on RPC 1131")
+	worldAllowUnverified := fs.Bool("world-allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
+	worldVerbose := fs.Bool("world-verbose", false, "log World Mode RPC dumps (dev only; may include pilot IDs)")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg.Unranked = *unranked && *independent
+	cfg.MatchFlag = uint32(*matchFlag)
+
+	if (*cert == "") != (*key == "") {
+		return fmt.Errorf("provide both -tls-cert and -tls-key")
+	}
+	if *cert != "" {
+		pair, err := tls.LoadX509KeyPair(*cert, *key)
+		if err != nil {
+			return fmt.Errorf("cannot load TLS certificate/key")
+		}
+		cfg.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	}
+
+	var ws *world.Server
+	if *worldEnable && !relayOnlySubcmd {
+		keyDir := *worldKeyDir
+		if keyDir == "" {
+			keyDir = filepath.Join(cfg.DataDir, "world-keys")
+		}
+		priv, err := world.LoadOrGenerateKey(keyDir)
+		if err != nil {
+			return fmt.Errorf("world key init: %w", err)
+		}
+		wcfg := world.Config{
+			GateAddr:               *worldGate,
+			GameAddr:               *worldGame,
+			AdvertiseIPv4:          *worldAdvertise,
+			PrivateKey:             priv,
+			DataDir:                filepath.Join(cfg.DataDir, "world"),
+			SeasonDays:             *worldSeasonDays,
+			BossRotateHours:        *worldBossHours,
+			AllBossesWeekend:       *worldAllBossWeekend,
+			PublishBossMissions:    *worldPublishBosses,
+			AllowUnverifiedTickets: *worldAllowUnverified,
+			Verbose:                *worldVerbose,
+			Logger:                 log.New(os.Stderr, "world: ", log.LstdFlags),
+		}
+		ws, err = world.New(wcfg)
+		if err != nil {
+			return fmt.Errorf("world init: %w", err)
+		}
+		if err = ws.Start(); err != nil {
+			return fmt.Errorf("world start: %w", err)
+		}
+		defer ws.Close()
+
+		pub := filepath.Join(keyDir, "PublicKey.pem")
+		if abs, err := filepath.Abs(pub); err == nil {
+			pub = abs
+		}
+		fmt.Printf("OveredLink World ready: Gate %s, Game %s, advertising %s (PublicKey: %s)\n",
+			ws.GateAddr(), ws.GameAddr(), wcfg.AdvertiseIPv4, pub)
+
+		cfg.WorldStatusFn = func() any { return ws.StatusSnapshot() }
+		cfg.PilotLookupFn = func(name string) any { return ws.LookupPilotCard(name) }
+	}
+
+	s, err := psnr.New(cfg)
+	if err != nil {
+		return err
+	}
+	if *addr != "" {
+		if err = s.Start(*addr); err != nil {
+			return err
+		}
+		defer s.Close()
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	var hs *http.Server
+	if *httpAddr != "" {
+		hs = &http.Server{
+			Addr:              *httpAddr,
+			Handler:           s.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       30 * time.Second,
+			MaxHeaderBytes:    8192,
+			ErrorLog:          log.New(io.Discard, "", 0),
+		}
+		go func() { errCh <- hs.ListenAndServe() }()
+	}
+
+	fmt.Printf("OveredLink ready (relay=%q http=%q world=%v; access logging disabled)\n", *addr, *httpAddr, ws != nil)
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		if hs != nil {
+			hs.Close()
+		}
+		return fmt.Errorf("HTTP listener stopped: %w", err)
+	}
+	if hs != nil {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(shutdown)
+	}
+	return nil
+}
+
+func runWorldOnly(args []string) error {
+	fs := flag.NewFlagSet("world", flag.ContinueOnError)
+	var cfg world.Config
+	fs.StringVar(&cfg.GateAddr, "gate", "127.0.0.1:50017", "TCP Gate listen address")
+	fs.StringVar(&cfg.GameAddr, "game", "127.0.0.1:50018", "UDP Game listen address")
+	fs.StringVar(&cfg.AdvertiseIPv4, "advertise", "127.0.0.1", "IPv4 address advertised in Gate handoff")
+	fs.StringVar(&cfg.AdvertiseIPv4, "advertise-ip", "127.0.0.1", "alias of -advertise")
+	dir := fs.String("key-dir", "world-keys", "RSA key directory")
+	fs.StringVar(&cfg.DataDir, "data-dir", "data/world", "persistent world state directory (empty = memory only)")
+	fs.IntVar(&cfg.SeasonDays, "season-days", 30, "season duration in days")
+	fs.IntVar(&cfg.BossRotateHours, "boss-hours", 48, "World Boss rotation interval in hours")
+	fs.BoolVar(&cfg.AllBossesWeekend, "all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
+	fs.BoolVar(&cfg.PublishBossMissions, "publish-bosses", false, "send active World Boss list on RPC 1131")
+	fs.BoolVar(&cfg.AllowUnverifiedTickets, "allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
+	fs.BoolVar(&cfg.Verbose, "verbose", false, "log RPC IDs and raw protobuf dumps (dev only)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	key, err := world.LoadOrGenerateKey(*dir)
+	if err != nil {
+		return err
+	}
+	cfg.PrivateKey = key
+	cfg.Logger = log.New(os.Stderr, "world: ", log.LstdFlags)
+	s, err := world.New(cfg)
+	if err != nil {
+		return err
+	}
+	if err = s.Start(); err != nil {
+		return err
+	}
+	defer s.Close()
+	pub := filepath.Join(*dir, "PublicKey.pem")
+	if abs, err := filepath.Abs(pub); err == nil {
+		pub = abs
+	}
+	fmt.Printf("OveredLink World ready: Gate %s, Game %s, advertising %s\nPublic key: %s\n",
+		s.GateAddr(), s.GameAddr(), cfg.AdvertiseIPv4, pub)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	<-ctx.Done()
+	return nil
+}

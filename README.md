@@ -1,0 +1,87 @@
+# OveredLink
+
+Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](https://github.com/shameless-vibecoder/OveredV)** (*Armored Core V* native PC port) and **RPCS3** crossplay — designed cleanly to expand long-term to *Armored Core: Verdict Day*, *Armored Core 4*, and *Armored Core: For Answer*.
+
+**Zero external Go dependencies.** Single static binary (`overedlink`) using only the Go standard library, with an embedded web portal (`overed.link` UI), IP-private **Independent** relay, clean-room **ACVSV World Mode** server, optional localhost **SMTP-to-Resend** mail bridge, and AGPLv3 **RPCN** patch series.
+
+---
+
+## Architecture at a Glance
+
+| Component | Default Ports | Purpose |
+|---|---|---|
+| **Independent Relay (`psnr`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay. |
+| **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate → AES-128-CWC + FSDP UDP Game server, atomic persistence, automated Seasons & World Boss rotation. |
+| **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | Unified Pilot Card / Login, Friends & Shareable Friend Links, Live Tactical Pilot Map, Operations Deck (Rooms, World Bosses, Season countdown, Leaderboards). |
+| **RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Optional persistent accounts, friends, Ranked Free Battle, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
+
+---
+
+## 1. Quickstart: Single Binary (LAN / Friend Group)
+
+Requires Go 1.23+. Builds completely offline in ~2 seconds:
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o overedlink ./cmd/overedlink
+
+# Independent Relay + Web UI (loopback HTTP on :36101)
+./overedlink serve -data-dir ./data -server-name "My Squad"
+
+# Enable embedded ACVSV World Mode too (advertise your LAN/public IPv4):
+./overedlink serve -data-dir ./data -world -world-gate :50017 -world-game :50018 -world-advertise 192.168.1.50
+```
+
+Startup prints the path to `data/world-keys/PublicKey.pem` (auto-generated on first boot; never commit `PrivateKey.pem`).
+
+### Subcommands
+- `overedlink serve [flags]` — All-in-one Relay + Web Portal + optional embedded World Server (default).
+- `overedlink relay [flags]` — Independent Relay + Web Portal only.
+- `overedlink world [flags]` — Standalone ACVSV World Server.
+- `overedlink mail-bridge` — Hardened localhost-only ESMTP-to-Resend HTTPS bridge (configured via env vars).
+
+Backward-compatible entrypoints also build cleanly from `cmd/overedv-server`, `cmd/overedv-world`, and `cmd/overedv-mail-bridge`.
+
+---
+
+## 2. Quickstart: Public VPS with Docker Compose + Auto-TLS
+
+```sh
+cp .env.example .env
+# Edit .env (SERVER_NAME, OVEREDLINK_DOMAIN, optional WORLD_ENABLE / WORLD_ADVERTISE_IP / RPCN_ADDR)
+chmod 600 .env
+
+# Launch OveredLink + automatic Let's Encrypt HTTPS via Caddy
+docker compose --profile tls up -d --build
+```
+
+Open firewall ports as needed:
+- `80/tcp`, `443/tcp` — HTTPS web portal (Caddy)
+- `36100/tcp`, `36100/udp` — Independent Relay
+- `50017/tcp`, `50018/udp` — ACVSV World Mode (only if `WORLD_ENABLE=true`)
+- Keep `36101/tcp` and `2525/tcp` loopback/private only.
+
+---
+
+## 3. Save Safety & Persistence
+
+- World state persists atomically (`fsync` + rename) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`) with a unique `world_epoch` per instance.
+- Corrupt `state.json` fails closed at startup rather than silently serving empty profiles.
+- Automated Season rotation records winners into `hall_of_fame`, and World Boss rotations run automatically (`-world-boss-hours 48`, Weekend All-Bosses Surge enabled by default).
+- **Backup:** Back up `<data-dir>/` regularly (contains `scores.json`, `world/state.json`, `world/acdata/`, `world/emblems/`, and `world-keys/`).
+
+---
+
+## 4. Testing
+
+```sh
+go vet ./...
+go test -v -race ./...
+```
+
+---
+
+## Licensing
+
+- Go server, Web UI, Mail Bridge, and Discord bot: **MIT** (`LICENSE`).
+- `rpcn-patches/` against `RipleyTom/rpcn`: **AGPL-3.0** (`THIRD_PARTY_NOTICES.md`).
+- Zero copyrighted game bytes, disc files, or private keys are included.

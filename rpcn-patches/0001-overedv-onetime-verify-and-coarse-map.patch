@@ -1,0 +1,162 @@
+diff --git a/src/server/client.rs b/src/server/client.rs
+index ce2240a..31f9f3f 100644
+--- a/src/server/client.rs
++++ b/src/server/client.rs
+@@ -192,6 +192,7 @@ pub struct Client {
+ 	terminate_watch: TerminateWatch,
+ 	filecleaner_send: mpsc::UnboundedSender<(u32, cleaners::FileType)>,
+ 	current_game: (Option<ComId>, Option<String>),
++	peer_ip: Option<std::net::IpAddr>,
+ }
+ 
+ #[repr(u8)]
+@@ -383,6 +384,7 @@ impl Drop for Client {
+ 
+ 				// Remove user from game stats
+ 				self_clone.shared.game_tracker.decrease_num_users();
++				self_clone.shared.game_tracker.remove_peer_ip(self_clone.client_info.user_id);
+ 
+ 				// Notify friends that the user went offline and remove him from signaling infos
+ 				let mut to_notif: HashSet<i64> = HashSet::new();
+@@ -425,6 +427,7 @@ impl Client {
+ 			banned: false,
+ 		};
+ 
++		let peer_ip = tls_stream.get_ref().0.peer_addr().ok().map(|a| a.ip());
+ 		let (channel_sender, mut channel_receiver) = mpsc::channel::<Vec<u8>>(32);
+ 		let (tls_reader, mut tls_writer) = io::split(tls_stream);
+ 
+@@ -450,6 +453,7 @@ impl Client {
+ 				terminate_watch,
+ 				filecleaner_send,
+ 				current_game: (None, None),
++				peer_ip,
+ 			},
+ 			tls_reader,
+ 		)
+diff --git a/src/server/client/cmd_account.rs b/src/server/client/cmd_account.rs
+index c4a5807..28047b2 100644
+--- a/src/server/client/cmd_account.rs
++++ b/src/server/client/cmd_account.rs
+@@ -168,6 +168,9 @@ impl Client {
+ 					client_infos.insert(self.client_info.user_id, ClientSharedInfo::new(friend_userids.clone(), self.channel_sender.clone()));
+ 
+ 					self.shared.game_tracker.increase_num_users();
++					if let Some(ip) = self.peer_ip {
++						self.shared.game_tracker.set_peer_ip(self.client_info.user_id, ip);
++					}
+ 				}
+ 				Err(e) => {
+ 					return Err(match e {
+diff --git a/src/server/database.rs b/src/server/database.rs
+index bb62989..c3489bb 100644
+--- a/src/server/database.rs
++++ b/src/server/database.rs
+@@ -961,10 +961,6 @@ impl Database {
+ 
+ 		let res = res.unwrap();
+ 
+-		if check_token && res.token != token {
+-			return Err(DbError::WrongToken);
+-		}
+-
+ 		let config = argon2::Config::original();
+ 		let hash = argon2::hash_raw(password.as_bytes(), &res.salt, &config).expect("Password hashing failed!");
+ 
+@@ -972,6 +968,23 @@ impl Database {
+ 			return Err(DbError::WrongPass);
+ 		}
+ 
++		if check_token {
++			// Require the emailed verification code ONLY for first-time (unverified) logins
++			// where account_timestamp.last_login IS NULL. Once verified, returning logins work
++			// without re-entering the code (while still accepting a saved token from RPCS3/OveredV).
++			let last_login: Option<u32> = self
++				.conn
++				.query_row("SELECT last_login FROM account_timestamp WHERE user_id = ?1", rusqlite::params![res.user_id], |r| r.get(0))
++				.unwrap_or(None);
++			if last_login.is_none() {
++				if res.token != token {
++					return Err(DbError::WrongToken);
++				}
++			} else if !token.is_empty() && res.token != token {
++				return Err(DbError::WrongToken);
++			}
++		}
++
+ 		Ok(res)
+ 	}
+ 
+diff --git a/src/server/game_tracker.rs b/src/server/game_tracker.rs
+index 503c2e9..3be226c 100644
+--- a/src/server/game_tracker.rs
++++ b/src/server/game_tracker.rs
+@@ -1,4 +1,5 @@
+ use std::collections::{HashMap, HashSet};
++use std::net::IpAddr;
+ use std::sync::atomic::{AtomicI64, Ordering};
+ 
+ use parking_lot::RwLock;
+@@ -15,6 +16,7 @@ pub struct GameTracker {
+ 	pub num_users: AtomicI64,
+ 	pub psn_games: RwLock<HashMap<ComId, GameInfo>>,
+ 	pub ticket_games: RwLock<HashMap<String, AtomicI64>>,
++	pub active_peers: RwLock<HashMap<i64, IpAddr>>,
+ }
+ 
+ impl GameTracker {
+@@ -23,9 +25,22 @@ impl GameTracker {
+ 			num_users: AtomicI64::new(0),
+ 			psn_games: RwLock::new(HashMap::new()),
+ 			ticket_games: RwLock::new(HashMap::new()),
++			active_peers: RwLock::new(HashMap::new()),
+ 		}
+ 	}
+ 
++	pub fn set_peer_ip(&self, user_id: i64, ip: IpAddr) {
++		self.active_peers.write().insert(user_id, ip);
++	}
++
++	pub fn remove_peer_ip(&self, user_id: i64) {
++		self.active_peers.write().remove(&user_id);
++	}
++
++	pub fn snapshot_peer_ips(&self) -> Vec<IpAddr> {
++		self.active_peers.read().values().copied().collect()
++	}
++
+ 	pub fn add_gamename_hint(&self, com_id: &ComId, name_hint: &str) {
+ 		let psn_games = self.psn_games.read();
+ 		let game_info = psn_games.get(com_id);
+diff --git a/src/server/stat_server.rs b/src/server/stat_server.rs
+index a2016fb..98b5ec6 100644
+--- a/src/server/stat_server.rs
++++ b/src/server/stat_server.rs
+@@ -402,6 +402,7 @@ impl StatServer {
+ 
+ 		let req_path = req.uri().path();
+ 		let usage_path = format!("{}/usage", path);
++		let map_peers_path = format!("{}/map_peers", path);
+ 		let score_prefix = format!("{}/score/", path);
+ 		let trophy_prefix = format!("{}/trophy/", path);
+ 
+@@ -409,6 +410,19 @@ impl StatServer {
+ 			return StatServer::handle_usage_req(cache_life, &game_tracker, &json_cache);
+ 		}
+ 
++		if req_path == map_peers_path {
++			let ips = game_tracker.snapshot_peer_ips();
++			let mut body = String::from("{\"peers\":[");
++			for (i, ip) in ips.iter().enumerate() {
++				if i > 0 {
++					body.push(',');
++				}
++				let _ = write!(body, "\"{}\"", ip);
++			}
++			body.push_str("]}");
++			return Ok(Response::builder().header("content-type", "application/json").body(body).unwrap());
++		}
++
+ 		if let Some(rest) = req_path.strip_prefix(&score_prefix) {
+ 			let parts: Vec<&str> = rest.splitn(2, '/').collect();
+ 			let com_id_str = parts[0];

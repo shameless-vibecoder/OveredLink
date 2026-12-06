@@ -1,0 +1,14 @@
+# Runtime data, keys & build artifacts (never commit secrets or player data)
+data/
+world-keys/
+PrivateKey.pem
+*.pem
+.env
+/overedlink
+/overedv-server
+/overedv-world
+/overedv-mail-bridge
+*.exe
+__pycache__/
+*.pyc
+*.log
