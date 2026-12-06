@@ -963,6 +963,7 @@ func marshalOK(m any) []byte {
 	}
 	return OKResponse(b)
 }
+
 const rpcErrUserNotFound uint32 = 0x1C // ACV GetUserInfo not-found detail code (checked at 0x009821CC / 0x00982144)
 
 func rpcError() []byte { return rpcErrorCode(1, 0) }
