@@ -28,13 +28,17 @@ type persistedState struct {
 	NextPlayer   uint32                      `json:"next_player"`
 	NextTeam     uint32                      `json:"next_team"`
 	NextUGC      uint64                      `json:"next_ugc,omitempty"`
+	NextHeadline uint64                      `json:"next_headline,omitempty"`
 	Season       SeasonState                 `json:"season"`
 	HallOfFame   []SeasonRecord              `json:"hall_of_fame,omitempty"`
+	BossOverride BossOverride                `json:"boss_override,omitempty"`
 	Players      map[string]persistedPlayer  `json:"players"`
 	Teams        map[uint32]TeamInfo         `json:"teams"`
 	TeamExtras   map[uint32]teamExtra        `json:"team_extras,omitempty"`
 	UGCOwners    map[uint64]uint32           `json:"ugc_owners,omitempty"`
 	MercProfiles map[uint32]mercenaryProfile `json:"merc_profiles,omitempty"`
+	Territories  map[uint32]TerritoryBlock   `json:"territories,omitempty"`
+	Headlines    []HeadlineEvent             `json:"headlines,omitempty"`
 }
 
 type worldStore struct {
@@ -45,7 +49,7 @@ func openWorldStore(dir string) (*worldStore, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	for _, sub := range []string{"", "acdata", "emblems", "team_emblems", "ugc"} {
+	for _, sub := range []string{"", "acdata", "emblems", "team_emblems", "ugc", "land"} {
 		p := filepath.Join(dir, sub)
 		if info, err := os.Lstat(p); err == nil {
 			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
@@ -115,6 +119,9 @@ func (st *worldStore) load() (*persistedState, error) {
 	}
 	if ps.MercProfiles == nil {
 		ps.MercProfiles = make(map[uint32]mercenaryProfile)
+	}
+	if ps.Territories == nil {
+		ps.Territories = make(map[uint32]TerritoryBlock)
 	}
 	seenKeys := make(map[string]bool, len(ps.Players))
 	seenPIDs := make(map[uint32]bool, len(ps.Players))
@@ -291,13 +298,17 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 		NextPlayer:   s.nextPlayer,
 		NextTeam:     s.nextTeam,
 		NextUGC:      s.nextUGC,
+		NextHeadline: s.nextHeadline,
 		Season:       s.season,
 		HallOfFame:   append([]SeasonRecord(nil), s.hallOfFame...),
+		BossOverride: s.bossOverride,
 		Players:      make(map[string]persistedPlayer, len(s.players)),
 		Teams:        make(map[uint32]TeamInfo, len(s.teams)),
 		TeamExtras:   make(map[uint32]teamExtra, len(s.teamExtras)),
 		UGCOwners:    make(map[uint64]uint32, len(s.ugcOwners)),
 		MercProfiles: make(map[uint32]mercenaryProfile, len(s.mercProfiles)),
+		Territories:  make(map[uint32]TerritoryBlock, len(s.territories)),
+		Headlines:    append([]HeadlineEvent(nil), s.headlines...),
 	}
 	for k, p := range s.players {
 		ps.Players[strings.ToLower(k)] = persistedPlayer{
@@ -326,6 +337,12 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 			continue
 		}
 		ps.MercProfiles[pid] = *cloneMercenaryProfile(mp)
+	}
+	for bid, b := range s.territories {
+		if b == nil {
+			continue
+		}
+		ps.Territories[bid] = *cloneTerritoryBlock(b)
 	}
 	return ps
 }

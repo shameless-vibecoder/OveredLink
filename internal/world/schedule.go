@@ -61,18 +61,19 @@ type PilotCardSummary struct {
 
 // WorldStatus is exported to /api/world/status and /api/stats.
 type WorldStatus struct {
-	Enabled           bool           `json:"enabled"`
-	WorldEpoch        string         `json:"world_epoch,omitempty"`
-	OnlinePilots      int            `json:"online_pilots"`
-	RegisteredPilots  int            `json:"registered_pilots"`
-	Teams             int            `json:"teams"`
-	ActiveMercenaries int            `json:"active_mercenaries"`
-	ActiveSessions    int            `json:"active_sessions"`
-	Season            SeasonState    `json:"season"`
-	ActiveBosses      []BossWindow   `json:"active_bosses"`
-	UpcomingBosses    []BossWindow   `json:"upcoming_bosses"`
-	TopTeams          []TeamSummary  `json:"top_teams"`
-	HallOfFame        []SeasonRecord `json:"hall_of_fame,omitempty"`
+	Enabled           bool              `json:"enabled"`
+	WorldEpoch        string            `json:"world_epoch,omitempty"`
+	OnlinePilots      int               `json:"online_pilots"`
+	RegisteredPilots  int               `json:"registered_pilots"`
+	Teams             int               `json:"teams"`
+	ActiveMercenaries int               `json:"active_mercenaries"`
+	ActiveSessions    int               `json:"active_sessions"`
+	Season            SeasonState       `json:"season"`
+	ActiveBosses      []BossWindow      `json:"active_bosses"`
+	UpcomingBosses    []BossWindow      `json:"upcoming_bosses"`
+	TopTeams          []TeamSummary     `json:"top_teams"`
+	HallOfFame        []SeasonRecord    `json:"hall_of_fame,omitempty"`
+	Conquest          *ConquestSnapshot `json:"conquest,omitempty"`
 }
 
 // DefaultBossCatalog lists Armored Core V's iconic Extra / World Boss encounters.
@@ -169,6 +170,34 @@ func (s *Server) bossScheduleAt(now time.Time) (active []BossWindow, upcoming []
 	epochSlot := now.Unix() / slotSec
 	slotStart := epochSlot * slotSec
 	slotEnd := slotStart + slotSec
+
+	// Admin boss override ("all" or "single").
+	switch s.bossOverride.Mode {
+	case "all":
+		for _, b := range catalog {
+			active = append(active, BossWindow{
+				ID:        b.ID,
+				Name:      b.Name,
+				StartUnix: slotStart,
+				EndUnix:   slotEnd,
+				Active:    true,
+			})
+		}
+		return active, nil
+	case "single":
+		for _, b := range catalog {
+			if b.ID == s.bossOverride.BossID {
+				active = append(active, BossWindow{
+					ID:        b.ID,
+					Name:      b.Name,
+					StartUnix: slotStart,
+					EndUnix:   slotEnd,
+					Active:    true,
+				})
+				return active, nil
+			}
+		}
+	}
 
 	// Weekend All-Bosses Surge (Saturday & Sunday UTC) when enabled.
 	wd := now.Weekday()
@@ -280,7 +309,9 @@ func (s *Server) StatusSnapshot() WorldStatus {
 	}
 	s.sweepExpiredMercenariesLocked(now)
 	s.sweepExpiredSessionsLocked(now)
+	s.sweepConquestLocked(now)
 	active, upcoming := s.bossScheduleAt(now)
+	conq := s.conquestSnapshotLocked(now)
 	st := WorldStatus{
 		Enabled:           true,
 		WorldEpoch:        s.worldEpoch,
@@ -294,6 +325,7 @@ func (s *Server) StatusSnapshot() WorldStatus {
 		UpcomingBosses:    upcoming,
 		TopTeams:          s.topTeamsLocked(10),
 		HallOfFame:        append([]SeasonRecord(nil), s.hallOfFame...),
+		Conquest:          &conq,
 	}
 	s.mu.Unlock()
 	if persistSnap != nil {

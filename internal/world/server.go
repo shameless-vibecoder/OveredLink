@@ -116,8 +116,14 @@ type Server struct {
 	gameSessions         map[uint64]*gameSession
 	battleSessions       map[uint64]*battleSession
 	matchingSessions     map[uint64]*matchingSession
+	territories          map[uint32]*TerritoryBlock
+	landMemBlobs         map[uint32][]byte
+	arbitrations         map[uint64]*arbitrationSession
+	headlines            []HeadlineEvent
+	bossOverride         BossOverride
 	nextPlayer, nextTeam uint32
 	nextUGC              uint64
+	nextHeadline         uint64
 	nextGameSession      uint64
 	nextBattleSession    uint64
 	nextMatchingSession  uint64
@@ -179,6 +185,9 @@ func New(cfg Config) (*Server, error) {
 		gameSessions:     make(map[uint64]*gameSession),
 		battleSessions:   make(map[uint64]*battleSession),
 		matchingSessions: make(map[uint64]*matchingSession),
+		territories:      make(map[uint32]*TerritoryBlock),
+		landMemBlobs:     make(map[uint32][]byte),
+		arbitrations:     make(map[uint64]*arbitrationSession),
 		pwFails:          make(map[pwFailKey]*pwFailBucket),
 		mercMsgCooldown:  make(map[mercMsgKey]time.Time),
 	}
@@ -187,8 +196,11 @@ func New(cfg Config) (*Server, error) {
 		srv.nextPlayer = loaded.NextPlayer
 		srv.nextTeam = loaded.NextTeam
 		srv.nextUGC = loaded.NextUGC
+		srv.nextHeadline = loaded.NextHeadline
 		srv.season = loaded.Season
 		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
+		srv.bossOverride = loaded.BossOverride
+		srv.headlines = append([]HeadlineEvent(nil), loaded.Headlines...)
 		for k, pp := range loaded.Players {
 			key := strings.ToLower(k)
 			p := &player{
@@ -222,8 +234,20 @@ func New(cfg Config) (*Server, error) {
 		for pid, mp := range loaded.MercProfiles {
 			srv.mercProfiles[pid] = cloneMercenaryProfile(&mp)
 		}
+		for bid, tb := range loaded.Territories {
+			cp := tb
+			srv.territories[bid] = &cp
+			if blob := st.loadBlob("land", bid, maxLandDataBytes); len(blob) > 0 {
+				srv.landMemBlobs[bid] = blob
+			}
+		}
 	}
-	if srv.ensureSeasonCurrentLocked(time.Now().UTC()) || (st != nil && loaded == nil) {
+	nowInit := time.Now().UTC()
+	changed := srv.ensureSeasonCurrentLocked(nowInit)
+	if srv.ensureTerritoriesInitializedLocked(nowInit) {
+		changed = true
+	}
+	if changed || (st != nil && loaded == nil) {
 		srv.stateGen++
 		if err := srv.persistSnapshot(srv.snapshotPersistedStateLocked(), srv.stateGen); err != nil {
 			return nil, fmt.Errorf("world initial persist failed: %w", err)
@@ -644,6 +668,7 @@ func (s *Server) deleteSessionLocked(id uint64, ss *session) {
 		if !hasOther {
 			if p := s.lookupPlayer(ss.identity); p != nil {
 				s.cleanupPlayerEphemeralLocked(p.info.F1)
+				s.cleanupPlayerConquestLocked(p.info.F1)
 			}
 		}
 	}
@@ -816,6 +841,7 @@ func (s *Server) safeSweepLocked(now time.Time) {
 	}
 	s.sweepExpiredMercenariesLocked(now.UTC())
 	s.sweepExpiredSessionsLocked(now.UTC())
+	s.sweepConquestLocked(now.UTC())
 }
 
 func (s *Server) safeHandleDatagram(b []byte, peer *net.UDPAddr) {
@@ -1253,12 +1279,6 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			F7: false,
 			F8: s.season.Number,
 		}), false
-	case 1010:
-		var q RequestGetAreaIDList
-		if !decode(&q) {
-			return rpcError(), false
-		}
-		return marshalOK(AreaIDList{}), false
 	case 1054:
 		var q RequestGetPlayerEmblem
 		if !decode(&q) {
@@ -1306,24 +1326,6 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		return OKResponse(nil), false
-	case 1088:
-		var q RequestGetWorldDataForAreaMenu
-		if !decode(&q) {
-			return rpcError(), false
-		}
-		// WorldDataForAreaMenu::IsInitialized (0x0175FF40) requires F1, and
-		// AcvServerDataGetter (0x017353C8) requires at least one AreaDataForAreaMenu
-		// entry in F2 with AreaInfo (IsInitialized 0x017608C0, mask 0x1E3).
-		worldID := q.F2
-		if worldID == 0 {
-			worldID = 1
-		}
-		return marshalOK(WorldDataForAreaMenu{
-			F1: worldID,
-			F2: []AreaDataForAreaMenu{{
-				F1: AreaInfo{F1: 1, F2: worldID, F3: 0, F4: []byte{}, F6: 0, F7: 0, F8: 0, F9: 0},
-			}},
-		}), false
 	case 1033, 1064, 1093, 1097, 1147:
 		// Repeated-list responses whose IsInitialized (0x0175BEA8) accepts an empty list:
 		// 1033 SmallItemInfoList, 1064 NoticeList, 1093 WelcomeMessageInfoList,
@@ -1373,6 +1375,9 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return resp, disc
 		}
 		if resp, disc, handled := s.dispatchSessions(ss, r); handled {
+			return resp, disc
+		}
+		if resp, disc, handled := s.dispatchConquest(ss, r); handled {
 			return resp, disc
 		}
 		if !s.cfg.Verbose {

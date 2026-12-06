@@ -436,7 +436,7 @@ func TestWorldEndToEnd(t *testing.T) {
 	}
 	var areas AreaIDList
 	decodeOK(t, 1010, g.call(0, 1010, RequestGetAreaIDList{}), &areas)
-	if len(areas.F1) != 0 {
+	if len(areas.F1) != 7 || areas.F1[0] != 1 || areas.F1[6] != 7 {
 		t.Fatalf("area IDs %v", areas.F1)
 	}
 	var missions AvailableBossMissionList

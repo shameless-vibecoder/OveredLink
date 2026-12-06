@@ -38,6 +38,9 @@ func (s *Server) hello(c *client, p []byte) uint32 {
 	if c.title == "" || c.name == "" {
 		return EBadRequest
 	}
+	if _, banned := s.bannedNames[strings.ToLower(c.name)]; banned {
+		return ERefused
+	}
 	for _, v := range s.users {
 		if v.title == c.title && v.name == c.name {
 			return ENameTaken

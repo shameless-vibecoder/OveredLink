@@ -804,14 +804,15 @@ func (m *RequestGetWorldDataForAreaMenu) UnmarshalBinary(b []byte) error {
 }
 
 type AreaInfo struct {
-	F1      uint32 `pb:"1"`
-	F2      uint32 `pb:"2"`
-	F3      uint32 `pb:"3"`
-	F4      []byte `pb:"4"`
-	F6      uint32 `pb:"6"`
-	F7      uint32 `pb:"7"`
-	F8      uint32 `pb:"8"`
-	F9      uint32 `pb:"9"`
+	F1      uint32           `pb:"1"`
+	F2      uint32           `pb:"2"`
+	F3      uint32           `pb:"3"`
+	F4      []byte           `pb:"4"`
+	F5      []OccupationInfo `pb:"5"`
+	F6      uint32           `pb:"6"`
+	F7      uint32           `pb:"7"`
+	F8      uint32           `pb:"8"`
+	F9      []uint32         `pb:"9"`
 	Unknown []Field
 }
 
@@ -819,7 +820,8 @@ func (m AreaInfo) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
 func (m *AreaInfo) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
 type AreaDataForAreaMenu struct {
-	F1      AreaInfo `pb:"1"`
+	F1      AreaInfo                  `pb:"1"`
+	F2      []DistrictDataForAreaMenu `pb:"2"`
 	Unknown []Field
 }
 
@@ -827,8 +829,9 @@ func (m AreaDataForAreaMenu) MarshalBinary() ([]byte, error)  { return MarshalPr
 func (m *AreaDataForAreaMenu) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
 type WorldDataForAreaMenu struct {
-	F1      uint32                `pb:"1"`
-	F2      []AreaDataForAreaMenu `pb:"2"`
+	F1      uint32                    `pb:"1"`
+	F2      []AreaDataForAreaMenu     `pb:"2"`
+	F3      []WorldDataTerritoryGrade `pb:"3"`
 	Unknown []Field
 }
 

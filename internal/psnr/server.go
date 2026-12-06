@@ -29,6 +29,7 @@ type Config struct {
 	RPCNInsecureTLS     bool
 	TrustedProxyCIDRs   string
 	WorldStatusFn       func() any
+	WorldTerritoriesFn  func() any
 	PilotLookupFn       func(name string) any
 	WorldPubKeyPEM      []byte
 	TLSConfig           *tls.Config
@@ -95,6 +96,8 @@ type Server struct {
 	sockets         map[net.Conn]bool
 	limits          map[[32]byte]*bucket
 	lastLimitSweep  time.Time
+	bannedNames     map[string]int64
+	eventLog        []AdminLogEntry
 	salt            [32]byte
 	geo             []geoBlock
 	geoLocs         []location
@@ -135,7 +138,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.UDPPacketsPerSecond <= 0 {
 		cfg.UDPPacketsPerSecond = 1200
 	}
-	s := &Server{cfg: cfg, users: make(map[uint32]*client), rooms: make(map[uint64]*room), scores: make(map[string]*board), streams: make(map[uint32]*stream), sockets: make(map[net.Conn]bool), limits: make(map[[32]byte]*bucket), httpLimits: make(map[[32]byte]*bucket), rpcnWeb: newRPCNWebStore(), start: time.Now()}
+	s := &Server{cfg: cfg, users: make(map[uint32]*client), rooms: make(map[uint64]*room), scores: make(map[string]*board), streams: make(map[uint32]*stream), sockets: make(map[net.Conn]bool), limits: make(map[[32]byte]*bucket), httpLimits: make(map[[32]byte]*bucket), bannedNames: make(map[string]int64), rpcnWeb: newRPCNWebStore(), start: time.Now()}
 	s.trustedProxies = parseTrustedProxies(cfg.TrustedProxyCIDRs)
 	if _, err := rand.Read(s.salt[:]); err != nil {
 		return nil, err
@@ -154,7 +157,9 @@ func New(cfg Config) (*Server, error) {
 		if err = s.loadScores(); err != nil {
 			return nil, err
 		}
+		_ = s.loadBans()
 	}
+	s.RecordEvent("relay", "info", "OveredLink relay initialized")
 	return s, nil
 }
 func (s *Server) key(ip net.IP) [32]byte {

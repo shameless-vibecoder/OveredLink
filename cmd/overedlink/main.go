@@ -6,6 +6,7 @@
 //	overedlink [serve]      Run Independent Relay + Web UI/API + optional ACVSV World Server in one process
 //	overedlink relay        Alias of serve with World Server disabled
 //	overedlink world        Run standalone ACVSV World Server (TCP Gate + UDP Game)
+//	overedlink admin        Interactive TUI (or scriptable CLI fallback) to administer the running server
 //	overedlink mail-bridge  Run localhost ESMTP-to-Resend bridge for self-hosted RPCN
 package main
 
@@ -20,15 +21,20 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
+	"github.com/shameless-vibecoder/OveredLink/internal/admin"
 	"github.com/shameless-vibecoder/OveredLink/internal/mailbridge"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		os.Exit(admin.RunCLI(os.Args[2:]))
+	}
 	if err := dispatch(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "overedlink:", err)
 		os.Exit(1)
@@ -67,9 +73,10 @@ Usage:
   overedlink [serve] [flags]      Run Independent Relay + Web Portal + optional World Server
   overedlink relay [flags]        Run Independent Relay + Web Portal only
   overedlink world [flags]        Run standalone ACVSV World Server
+  overedlink admin [flags] [cmd]  Interactive admin TUI (or scriptable CLI fallback)
   overedlink mail-bridge          Run localhost ESMTP-to-Resend bridge (env-configured)
 
-Run "overedlink serve -h" or "overedlink world -h" for full flag reference.`)
+Run "overedlink serve -h", "overedlink world -h", or "overedlink admin --help" for full reference.`)
 }
 
 func runServe(args []string, relayOnlySubcmd bool) error {
@@ -113,6 +120,12 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldServiceID := fs.String("world-service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified World Mode tickets")
 	worldAllowUnverified := fs.Bool("world-allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	worldVerbose := fs.Bool("world-verbose", false, "log World Mode RPC dumps (dev only; may include pilot IDs)")
+
+	adminDisable := fs.Bool("no-admin", false, "disable local OveredLink Admin API")
+	adminSocket := fs.String("admin-socket", "", "Admin API Unix socket path (defaults to <data-dir>/admin.sock on Linux/macOS)")
+	adminListen := fs.String("admin-listen", "", "optional loopback TCP Admin API address (e.g. 127.0.0.1:36102; default on Windows)")
+	adminTokenFile := fs.String("admin-token-file", "", "Admin TCP bearer token file path (defaults to <data-dir>/admin.token)")
+	rpcnDB := fs.String("rpcn-db", "", "optional path to self-hosted RPCN rpcn.db for admin account management")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -191,6 +204,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			ws.GateAddr(), ws.GameAddr(), wcfg.AdvertiseIPv4, pub)
 
 		cfg.WorldStatusFn = func() any { return ws.StatusSnapshot() }
+		cfg.WorldTerritoriesFn = func() any { return ws.TerritoriesSnapshot() }
 		cfg.PilotLookupFn = func(name string) any { return ws.LookupPilotCard(name) }
 		cfg.WorldPubKeyPEM = world.PublicKeyPEM(&priv.PublicKey)
 	}
@@ -204,6 +218,41 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			return err
 		}
 		defer s.Close()
+	}
+
+	var admSrv *admin.Server
+	if !*adminDisable {
+		sockPath := *adminSocket
+		tcpAddr := *adminListen
+		tokFile := *adminTokenFile
+		if runtime.GOOS == "windows" {
+			if tcpAddr == "" {
+				tcpAddr = "127.0.0.1:36102"
+			}
+			sockPath = ""
+		} else if sockPath == "" && tcpAddr == "" {
+			sockPath = filepath.Join(cfg.DataDir, "admin.sock")
+		}
+		if tcpAddr != "" && tokFile == "" {
+			tokFile = filepath.Join(cfg.DataDir, "admin.token")
+		}
+		admSrv, err = admin.NewServer(admin.Config{
+			SocketPath: sockPath,
+			TCPAddr:    tcpAddr,
+			TokenFile:  tokFile,
+			DataDir:    cfg.DataDir,
+			HTTPAddr:   *httpAddr,
+			RPCNDBPath: *rpcnDB,
+			Relay:      s,
+			World:      ws,
+		})
+		if err != nil {
+			return fmt.Errorf("admin init: %w", err)
+		}
+		if err := admSrv.Start(); err != nil {
+			return fmt.Errorf("admin start: %w", err)
+		}
+		defer admSrv.Close()
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -260,6 +309,10 @@ func runWorldOnly(args []string) error {
 	serviceID := fs.String("service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified tickets")
 	fs.BoolVar(&cfg.AllowUnverifiedTickets, "allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	fs.BoolVar(&cfg.Verbose, "verbose", false, "log RPC IDs and raw protobuf dumps (dev only)")
+	adminDisable := fs.Bool("no-admin", false, "disable local Admin API")
+	adminSocket := fs.String("admin-socket", "", "Admin API Unix socket path (defaults to <data-dir>/admin.sock on Linux/macOS)")
+	adminListen := fs.String("admin-listen", "", "optional loopback TCP Admin API address (default on Windows)")
+	adminTokenFile := fs.String("admin-token-file", "", "Admin TCP bearer token file path")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -291,6 +344,41 @@ func runWorldOnly(args []string) error {
 		return err
 	}
 	defer s.Close()
+
+	if !*adminDisable {
+		sockPath := *adminSocket
+		tcpAddr := *adminListen
+		tokFile := *adminTokenFile
+		dataDir := cfg.DataDir
+		if dataDir == "" {
+			dataDir = "."
+		}
+		if runtime.GOOS == "windows" {
+			if tcpAddr == "" {
+				tcpAddr = "127.0.0.1:36102"
+			}
+			sockPath = ""
+		} else if sockPath == "" && tcpAddr == "" {
+			sockPath = filepath.Join(dataDir, "admin.sock")
+		}
+		if tcpAddr != "" && tokFile == "" {
+			tokFile = filepath.Join(dataDir, "admin.token")
+		}
+		admSrv, err := admin.NewServer(admin.Config{
+			SocketPath: sockPath,
+			TCPAddr:    tcpAddr,
+			TokenFile:  tokFile,
+			DataDir:    dataDir,
+			World:      s,
+		})
+		if err != nil {
+			return fmt.Errorf("admin init: %w", err)
+		}
+		if err := admSrv.Start(); err != nil {
+			return fmt.Errorf("admin start: %w", err)
+		}
+		defer admSrv.Close()
+	}
 	pub := filepath.Join(*dir, "PublicKey.pem")
 	if abs, err := filepath.Abs(pub); err == nil {
 		pub = abs

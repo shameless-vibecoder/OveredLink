@@ -335,7 +335,7 @@ func TestPhase1MessagesRoundTrip(t *testing.T) {
 		&RequestGetGarageCustomInfo{F1: 1, F2: 2},
 		&GarageCustomInfo{F1: 1, F2: 2},
 		&RequestGetWorldDataForAreaMenu{F1: 1, F2: 13, F3: 0, F4: 0, F5: 16},
-		&AreaInfo{F1: 1, F2: 13, F3: 2, F4: text, F6: 6, F7: 7, F8: 8, F9: 9},
+		&AreaInfo{F1: 1, F2: 13, F3: 2, F4: text, F6: 6, F7: 7, F8: 8, F9: []uint32{9}},
 		&AreaDataForAreaMenu{F1: AreaInfo{F1: 1, F2: 13, F4: text}},
 		&WorldDataForAreaMenu{F1: 13, F2: []AreaDataForAreaMenu{{F1: AreaInfo{F1: 1, F2: 13, F4: text}}}},
 		&RequestGetWorldInfo{F1: 13},

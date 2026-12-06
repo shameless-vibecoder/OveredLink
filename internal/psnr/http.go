@@ -490,7 +490,11 @@ func validPilotName(s string) bool {
 	if len(s) < 3 || len(s) > 16 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
 		c := s[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
 			return false
@@ -565,6 +569,13 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		jsonReply(w, r, s.cfg.WorldStatusFn())
+	})
+	mux.HandleFunc("/api/world/territories", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.WorldTerritoriesFn == nil {
+			jsonReply(w, r, map[string]any{"enabled": false, "areas": []any{}})
+			return
+		}
+		jsonReply(w, r, s.cfg.WorldTerritoriesFn())
 	})
 	mux.HandleFunc("/api/world/pubkey", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

@@ -841,7 +841,11 @@ func validRPCNUsername(s string) bool {
 	if len(s) < 3 || len(s) > 16 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	c0 := s[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
 		c := s[i]
 		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
 			return false
@@ -1015,15 +1019,15 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		req.Username = strings.TrimSpace(req.Username)
 		req.Email = strings.TrimSpace(req.Email)
 		if !validRPCNUsername(req.Username) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Username must be 3–16 chars [A-Za-z0-9_-]"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Callsign must be 3–16 chars, start with a letter, and use only letters, digits, _ or -"})
 			return
 		}
 		if !validRPCNEmail(req.Email) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter a valid email address"})
 			return
 		}
-		if !validRPCNPassword(req.Password) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Password must be 4–64 printable ASCII characters"})
+		if len(req.Password) < 6 || !validRPCNPassword(req.Password) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Password must be 6–64 printable ASCII characters"})
 			return
 		}
 		if !s.rpcnWeb.allowUser(req.Username) {
@@ -1225,8 +1229,8 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		}
 		req.Username = strings.TrimSpace(req.Username)
 		req.Token = strings.TrimSpace(req.Token)
-		if !validRPCNUsername(req.Username) || req.Token == "" || !validRPCNToken(req.Token) || !validRPCNPassword(req.NewPassword) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter username, emailed reset code, and new password (4–64 chars)"})
+		if !validRPCNUsername(req.Username) || req.Token == "" || !validRPCNToken(req.Token) || len(req.NewPassword) < 6 || !validRPCNPassword(req.NewPassword) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter callsign, emailed reset code, and new password (6–64 chars)"})
 			return
 		}
 		if !s.rpcnWeb.allowUser(req.Username) {

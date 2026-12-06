@@ -20,21 +20,23 @@
   --cyan:#54d4f7;
   --green:#42e388;
   --red:#ff554d;
-  --text:#e7f0f5;
-  --muted:#a6bbc8;
-  --dim:#7e96a6;
-  --ph:#5f7787;
-  --t-xs:11px;
-  --t-sm:12px;
-  --t-md:13px;
-  --t-lg:17px;
+  --text:#ebf2f7;
+  --muted:#b4c7d4;
+  --dim:#90aab9;
+  --ph:#7a94a5;
+  --t-xs:12px;
+  --t-sm:13px;
+  --t-md:14px;
+  --t-lg:18px;
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;min-height:100%}
 body{
   background:var(--bg);
   color:var(--text);
-  font:var(--t-md)/1.5 ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  font-family:ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  font-size:var(--t-md);
+  line-height:1.5;
   background-image:
     linear-gradient(90deg,rgba(84,212,247,.024) 1px,transparent 1px),
     linear-gradient(0deg,rgba(84,212,247,.024) 1px,transparent 1px);
@@ -113,24 +115,42 @@ a:hover{color:#fff}
 .map-card{display:flex;flex-direction:column}
 .pill-group{display:inline-flex;border:1px solid var(--line-hi);background:var(--inset)}
 .pill{
-  background:transparent;border:none;color:var(--dim);padding:4px 10px;
-  font:var(--t-xs) inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+  background:transparent;border:none;color:var(--dim);padding:4px 11px;
+  font-family:inherit;font-size:var(--t-xs);letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
 }
 .pill:hover{color:var(--text)}
 .pill.active{background:rgba(255,138,42,.18);color:var(--orange)}
 .map-stage{background:#060a0f;border-bottom:1px solid var(--line);position:relative;overflow:hidden;flex:1;min-height:220px;min-width:0}
 canvas{width:100%;max-width:100%;display:block}
 .territory-view{
-  display:none;padding:22px 20px;min-height:240px;
-  background:radial-gradient(circle at 50% 45%,rgba(84,212,247,.08),transparent 70%),#060a0f;
+  display:none;padding:14px 16px;min-height:240px;
+  background:radial-gradient(circle at 50% 35%,rgba(255,138,42,.06),transparent 70%),#060a0f;
 }
-.territory-view.active{display:grid;gap:12px;align-content:center}
-.terr-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.terr-box{padding:12px;background:var(--surface);border:1px solid var(--line)}
-.terr-k{font-size:10px;letter-spacing:.14em;color:var(--dim);text-transform:uppercase}
-.terr-v{margin-top:4px;font-size:var(--t-md);font-weight:700;color:var(--text)}
+.territory-view.active{display:grid;gap:12px;align-content:start}
+.terr-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.terr-box{padding:10px 12px;background:var(--surface);border:1px solid var(--line)}
+.terr-k{font-size:11px;letter-spacing:.13em;color:var(--dim);text-transform:uppercase}
+.terr-v{margin-top:3px;font-size:var(--t-md);font-weight:700;color:var(--text)}
 .terr-v.or{color:var(--orange)}
 .terr-v.cy{color:var(--cyan)}
+.sector-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:8px}
+.sector-card{padding:9px 10px;background:var(--surface);border:1px solid var(--line);display:grid;gap:6px}
+.sector-card.claimed{border-color:rgba(255,138,42,.45)}
+.sector-card.contested{border-color:rgba(255,85,77,.75);background:rgba(255,85,77,.05)}
+.sector-hd{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px}
+.sector-code{color:var(--cyan);letter-spacing:.12em;font-weight:700}
+.sector-cnt{color:var(--dim)}
+.sector-name{font-size:var(--t-xs);color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sector-owner{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sector-owner.or{color:var(--orange)}
+.blk-pips{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.blk-pip{height:6px;background:var(--inset);border:1px solid var(--line-hi);position:relative;overflow:hidden}
+.blk-pip-fill{height:100%;background:var(--orange)}
+.blk-pip.contested .blk-pip-fill{background:var(--red)}
+.blk-pip.unclaimed{opacity:.45}
+.headline-feed{display:grid;gap:4px;border-top:1px solid var(--line);padding-top:8px;font-size:var(--t-xs);color:var(--muted)}
+.headline-item{display:flex;justify-content:space-between;gap:8px}
+.headline-item b{color:var(--amber);font-weight:600}
 .map-ft{
   display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
   padding:8px 14px;font-size:var(--t-xs);color:var(--dim);
@@ -154,30 +174,47 @@ canvas{width:100%;max-width:100%;display:block}
 .info-body{padding:14px 16px;display:grid;gap:14px}
 .link-row{display:flex;gap:8px;flex-wrap:wrap}
 .ext-btn{
-  display:inline-flex;align-items:center;gap:6px;padding:7px 12px;
+  display:inline-flex;align-items:center;gap:6px;padding:8px 13px;
   border:1px solid var(--line-hi);background:var(--inset);color:var(--text);
-  font-size:var(--t-xs);letter-spacing:.12em;text-transform:uppercase;
+  font-family:inherit;font-size:var(--t-xs);letter-spacing:.12em;text-transform:uppercase;
 }
 .ext-btn:hover{border-color:var(--cyan);color:#fff}
-.ext-btn.primary{border-color:rgba(255,138,42,.7);color:var(--orange);background:rgba(255,138,42,.1)}
-.ext-btn.primary:hover{background:rgba(255,138,42,.2);color:#ffbb77}
+.ext-btn.primary{border-color:var(--orange);color:#06090d;background:var(--orange);font-weight:700}
+.ext-btn.primary:hover{background:#ff9f4d;border-color:#ff9f4d;color:#06090d}
+
+.mode-compare{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mode-box{padding:10px 12px;background:var(--inset);border:1px solid var(--line);display:grid;gap:4px}
+.mode-box.ov{border-top:2px solid var(--orange)}
+.mode-box.in{border-top:2px solid var(--cyan)}
+.mode-hd{font-size:var(--t-xs);font-weight:700;letter-spacing:.14em;text-transform:uppercase}
+.mode-box.ov .mode-hd{color:var(--orange)}
+.mode-box.in .mode-hd{color:var(--cyan)}
+.mode-desc{font-size:var(--t-xs);color:var(--muted);line-height:1.45}
+.rpcn-note{
+  padding:8px 10px;background:rgba(84,212,247,.05);border-left:2px solid var(--cyan);
+  font-size:var(--t-xs);color:var(--muted);line-height:1.45;
+}
+.rpcn-note b{color:var(--text)}
+.rpcn-note code{color:var(--amber);background:var(--inset);padding:0 4px;border:1px solid var(--line)}
 
 .info-block{border-top:1px solid var(--line);padding-top:12px}
 .blk-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .blk-title{font-size:var(--t-xs);letter-spacing:.15em;color:var(--amber);text-transform:uppercase;font-weight:700}
-.req-list{margin:0;padding-left:16px;color:var(--muted);font-size:var(--t-sm);display:grid;gap:4px}
+.req-list{margin:0;padding-left:18px;color:var(--muted);font-size:var(--t-sm);display:grid;gap:5px}
 .req-list code,.faq-body code,.connect-pane code{color:var(--amber);background:var(--inset);padding:1px 5px;border:1px solid var(--line)}
 
 .mini-tabs{display:inline-flex;gap:4px}
 .mini-tab{
   background:var(--inset);border:1px solid var(--line);color:var(--dim);
-  padding:3px 9px;font:10px inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+  padding:4px 10px;font-family:inherit;font-size:11px;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
 }
 .mini-tab.active{border-color:var(--cyan);color:var(--cyan);background:rgba(84,212,247,.08)}
 .connect-pane{display:none;font-size:var(--t-sm);color:var(--muted);gap:8px}
 .connect-pane.active{display:grid}
+.step-list{margin:0;padding-left:18px;display:grid;gap:6px}
+.step-list b{color:var(--text)}
 
-.addr-list{display:grid;gap:6px}
+.addr-list{display:grid;gap:6px;margin-top:8px}
 .addr-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .addr-label{font-size:var(--t-xs);color:var(--muted);letter-spacing:.08em}
 .addr-pill{
@@ -187,10 +224,18 @@ canvas{width:100%;max-width:100%;display:block}
 }
 .copy-btn{
   background:transparent;border:none;border-left:1px solid var(--line-hi);
-  color:var(--cyan);padding:4px 8px;font:10px inherit;letter-spacing:.1em;
+  color:var(--cyan);padding:4px 8px;font-family:inherit;font-size:11px;letter-spacing:.1em;
   cursor:pointer;text-transform:uppercase;
 }
 .copy-btn:hover{color:#fff;background:rgba(84,212,247,.08)}
+details.adv-addrs summary{
+  list-style:none;cursor:pointer;font-size:var(--t-xs);letter-spacing:.12em;
+  color:var(--dim);text-transform:uppercase;display:inline-flex;align-items:center;gap:6px;
+}
+details.adv-addrs summary::-webkit-details-marker{display:none}
+details.adv-addrs summary:hover{color:var(--cyan)}
+details.adv-addrs summary::before{content:"▸";color:var(--cyan)}
+details.adv-addrs[open] summary::before{content:"▾"}
 
 details.faq{border-top:1px solid var(--line);padding-top:10px}
 details.faq summary{
@@ -208,7 +253,7 @@ details.faq[open] summary::after{content:"−"}
 .expand-btn{
   background:rgba(84,212,247,.08);border:1px solid var(--line-hi);color:var(--cyan);
   width:28px;height:26px;display:inline-flex;align-items:center;justify-content:center;
-  font:700 16px/1 inherit;cursor:pointer;transition:border-color .15s,background .15s;
+  font-family:inherit;font-weight:700;font-size:16px;line-height:1;cursor:pointer;transition:border-color .15s,background .15s;
 }
 .expand-btn:hover{border-color:var(--cyan);background:rgba(84,212,247,.18);color:#fff}
 .expand-btn[hidden]{display:none}
@@ -254,7 +299,7 @@ details.faq[open] summary::after{content:"−"}
 .tabs{display:flex;border-bottom:1px solid var(--line);padding:0 14px;gap:16px}
 .tab{
   background:transparent;border:none;border-bottom:2px solid transparent;
-  color:var(--dim);padding:10px 2px;font:var(--t-xs) inherit;letter-spacing:.14em;
+  color:var(--dim);padding:10px 2px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.14em;
   text-transform:uppercase;cursor:pointer;margin-bottom:-1px;
 }
 .tab:hover{color:var(--text)}
@@ -272,37 +317,37 @@ details.faq[open] summary::after{content:"−"}
 .input-row input{flex:1;min-width:0}
 .field input{
   width:100%;padding:8px 10px;background:var(--inset);border:1px solid var(--line-hi);
-  color:var(--text);font:var(--t-md) inherit;
+  color:var(--text);font-family:inherit;font-size:var(--t-md);
 }
 .field input:focus{border-color:var(--cyan);outline:2px solid rgba(84,212,247,.32);outline-offset:0}
 .field input::placeholder{color:var(--ph)}
 .pw-toggle{
   background:var(--inset);border:1px solid var(--line-hi);color:var(--dim);
-  padding:0 9px;font:var(--t-xs) inherit;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;flex-shrink:0;
+  padding:0 9px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;flex-shrink:0;
 }
 .pw-toggle:hover{color:var(--text);border-color:var(--cyan)}
 .step-hd{font-size:var(--t-xs);letter-spacing:.14em;color:var(--cyan);text-transform:uppercase;margin:0 0 8px}
 .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
 .btn{
   background:rgba(255,138,42,.15);border:1px solid var(--orange);color:var(--orange);
-  padding:8px 14px;font:var(--t-xs) inherit;letter-spacing:.14em;text-transform:uppercase;cursor:pointer;
+  padding:8px 14px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.14em;text-transform:uppercase;cursor:pointer;
 }
 .btn:hover{background:rgba(255,138,42,.26);color:#ffbd7a}
 .btn:disabled{opacity:.55;cursor:wait}
 .btn-ghost{
   background:transparent;border:1px solid var(--line-hi);color:var(--muted);
-  padding:7px 11px;font:var(--t-xs) inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+  padding:7px 11px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
 }
 .btn-ghost:hover{border-color:var(--cyan);color:#fff}
 .btn-ghost:disabled{opacity:.55;cursor:wait}
 .btn-link-subtle{
   background:transparent;border:none;color:var(--dim);padding:5px 2px;
-  font:var(--t-xs) inherit;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;
+  font-family:inherit;font-size:var(--t-xs);letter-spacing:.1em;text-transform:uppercase;cursor:pointer;
 }
 .btn-link-subtle:hover{color:var(--cyan)}
 .btn-danger{
   background:rgba(255,85,77,.12);border:1px solid rgba(255,85,77,.7);color:var(--red);
-  padding:7px 12px;font:var(--t-xs) inherit;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
+  padding:7px 12px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
 }
 .btn-danger:hover{background:rgba(255,85,77,.24)}
 .msg{
@@ -323,7 +368,7 @@ details.faq[open] summary::after{content:"−"}
 .ops-tabs{display:flex;gap:14px;padding:0 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .ops-tab{
   background:transparent;border:none;border-bottom:2px solid transparent;
-  color:var(--dim);padding:10px 2px;font:var(--t-xs) inherit;letter-spacing:.14em;
+  color:var(--dim);padding:10px 2px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.14em;
   text-transform:uppercase;cursor:pointer;margin-bottom:-1px;
 }
 .ops-tab:hover{color:var(--text)}
@@ -365,7 +410,7 @@ details.faq[open] summary::after{content:"−"}
 .modal-hd h2{margin:0;font-size:var(--t-sm);letter-spacing:.16em;color:var(--orange);text-transform:uppercase}
 .modal-close{
   background:transparent;border:1px solid var(--line-hi);color:var(--muted);
-  padding:4px 10px;font:var(--t-xs) inherit;letter-spacing:.12em;cursor:pointer;
+  padding:4px 10px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.12em;cursor:pointer;
 }
 .modal-close:hover{border-color:var(--red);color:var(--red)}
 .modal-body{padding:16px}
@@ -384,12 +429,12 @@ details.faq[open] summary::after{content:"−"}
 .friend-add{display:flex;gap:6px;margin-top:6px}
 .friend-add input{
   flex:1;min-width:0;padding:7px 10px;background:var(--inset);border:1px solid var(--line-hi);
-  color:var(--text);font:var(--t-sm) inherit;
+  color:var(--text);font-family:inherit;font-size:var(--t-sm);
 }
 .friend-add input:focus{border-color:var(--cyan);outline:2px solid rgba(84,212,247,.32);outline-offset:0}
 .btn-xs{
   background:transparent;border:1px solid var(--line-hi);color:var(--muted);
-  padding:3px 8px;font:var(--t-xs) inherit;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;
+  padding:3px 8px;font-family:inherit;font-size:var(--t-xs);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;
 }
 .btn-xs:hover{border-color:var(--cyan);color:#fff}
 .btn-xs.ok{border-color:rgba(66,227,136,.6);color:var(--green)}
@@ -434,7 +479,7 @@ footer{
 }
 @media(max-width:640px){
   .wrap{padding:12px 10px 22px}
-  .top-left,.pilot-grid,.terr-grid{grid-template-columns:1fr}
+  .top-left,.pilot-grid,.terr-grid,.mode-compare{grid-template-columns:1fr}
   .p-emblem{max-width:130px}
   .field input{font-size:16px}
 }
@@ -503,7 +548,7 @@ footer{
         <h2><em>//</em>TACTICAL MAP</h2>
         <div class="pill-group" role="tablist" aria-label="Map layer">
           <button id="map-tab-pilots" class="pill active" type="button" role="tab" aria-selected="true">PILOTS</button>
-          <button id="map-tab-world" class="pill" type="button" role="tab" aria-selected="false">WORLD</button>
+          <button id="map-tab-world" class="pill" type="button" role="tab" aria-selected="false">CONQUEST</button>
         </div>
       </div>
       <div class="map-stage" id="map-stage">
@@ -515,15 +560,16 @@ footer{
               <div class="terr-v or" id="tm-season">Live (Beta)</div>
             </div>
             <div class="terr-box">
-              <div class="terr-k">REGISTERED PILOTS / TEAMS</div>
-              <div class="terr-v cy" id="tm-counts">—</div>
+              <div class="terr-k">TERRITORIES CLAIMED</div>
+              <div class="terr-v cy" id="tm-counts">0 / 28</div>
             </div>
             <div class="terr-box">
               <div class="terr-k">WORLD BOSS ALERT</div>
               <div class="terr-v" id="tm-boss">—</div>
             </div>
           </div>
-          <div class="quiet">World Mode (Teams, Mercenaries, World Bosses, Seasons) is live in Beta — enable it under Online Modes in OveredV. Switch back to PILOTS for the real-time global radar.</div>
+          <div id="sector-grid" class="sector-grid"></div>
+          <div id="headline-feed" class="headline-feed"></div>
         </div>
       </div>
       <div class="map-ft">
@@ -553,13 +599,28 @@ footer{
           <a class="ext-btn" href="https://github.com/shameless-vibecoder/OveredLink" rel="noopener">SELF-HOST SERVER</a>
         </div>
 
+        <div class="mode-compare">
+          <div class="mode-box ov">
+            <div class="mode-hd">OVERED MODE</div>
+            <div class="mode-desc">Persistent callsign, crossplay friends (OveredV + RPCS3), Ranked lobbies, and World Mode (Teams, Conquest &amp; Bosses).</div>
+          </div>
+          <div class="mode-box in">
+            <div class="mode-hd">INDEPENDENT MODE</div>
+            <div class="mode-desc">Zero account or login required. Jump straight into Free Battle with forced-relay IP privacy.</div>
+          </div>
+        </div>
+
+        <div class="rpcn-note">
+          <b>Dedicated RPCN server:</b> OveredLink runs the open-source RPCN software on its own independent network (<code>v.overed.link</code>), separate from main public RPCS3 RPCN (<code>np.rpcs3.net</code>). Create a fresh OveredLink callsign on the right.
+        </div>
+
         <div class="info-block">
-          <div class="blk-hd"><span class="blk-title">OVEREDV REQUIREMENTS</span></div>
-          <ul class="req-list">
-            <li>Your own copy of <b>Armored Core V</b> (<code>BLUS30516</code> US). Official PSN Update <code>01.03</code> can be downloaded automatically by the OveredV launcher.</li>
-            <li><b>OveredV</b> (Linux / Steam Deck / Windows) or <b>RPCS3</b> <code>0.0.43+</code> for crossplay.</li>
-            <li>Use <b>OVERED</b> (our dedicated server using RPCN software — separate from the main public RPCN network) for accounts, friends, ranked &amp; World Mode — or <b>INDEPENDENT</b> for instant no-account IP-private Free Battle.</li>
-          </ul>
+          <div class="blk-hd"><span class="blk-title">QUICKSTART &amp; REQUIREMENTS</span></div>
+          <ol class="req-list">
+            <li>Bring your US copy of <b>Armored Core V</b> (<code>BLUS30516</code>) plus PS3 system firmware (<code>dev_flash</code>). PSN Update <code>01.03</code> downloads automatically in the OveredV Setup Wizard.</li>
+            <li>Run <b>OveredV</b> (Linux / Steam Deck / Windows) — or <b>RPCS3</b> <code>0.0.43+</code> for crossplay.</li>
+            <li>Pick <code>OVERED</code> or <code>INDEPENDENT</code> in the launcher and deploy.</li>
+          </ol>
         </div>
 
         <div class="info-block">
@@ -571,40 +632,51 @@ footer{
             </div>
           </div>
           <div id="conn-overedv" class="connect-pane active">
-            <div>Open <b>Online Modes</b> in the OveredV launcher and pick <code>OVERED</code> (dedicated OveredLink server running RPCN software — <b>not</b> the main RPCS3 RPCN network) or <code>INDEPENDENT</code> (no account, instant relay).</div>
-            <div class="addr-list">
-              <div class="addr-row">
-                <span class="addr-label">OVERED (Dedicated RPCN · Crossplay)</span>
-                <span class="addr-pill">v.overed.link:31313<button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button></span>
+            <div>Open <b>Online Modes</b> in OveredV and select <code>OVERED</code> or <code>INDEPENDENT</code>. Everything is pre-configured — no manual ports needed.</div>
+            <details class="adv-addrs">
+              <summary>Manual / Self-Host Addresses</summary>
+              <div class="addr-list">
+                <div class="addr-row">
+                  <span class="addr-label">OVERED (RPCN · Crossplay)</span>
+                  <span class="addr-pill">v.overed.link:31313<button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button></span>
+                </div>
+                <div class="addr-row">
+                  <span class="addr-label">WORLD MODE (Gate)</span>
+                  <span class="addr-pill">v.overed.link:50017<button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button></span>
+                </div>
+                <div class="addr-row">
+                  <span class="addr-label">INDEPENDENT (Relay)</span>
+                  <span class="addr-pill">v.overed.link:36100<button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button></span>
+                </div>
               </div>
-              <div class="addr-row">
-                <span class="addr-label">WORLD MODE (Opt-In Beta)</span>
-                <span class="addr-pill">v.overed.link:50017<button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button></span>
-              </div>
-              <div class="addr-row">
-                <span class="addr-label">INDEPENDENT (No-Account Relay)</span>
-                <span class="addr-pill">v.overed.link:36100<button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button></span>
-              </div>
-            </div>
+            </details>
           </div>
           <div id="conn-rpcs3" class="connect-pane">
-            <div>OveredLink runs the open-source <b>RPCN server software</b> on its own dedicated server — it is <b>not</b> connected to the main RPCS3 RPCN network (<code>np.rpcs3.net</code>), so register a separate OveredLink callsign on the right. In RPCS3: <b>Configuration → RPCN → Host</b> → enter <code>v.overed.link</code> (port <code>31313</code>), set <b>Network Status</b> to Connected, and sign in with your OveredLink account.</div>
+            <ol class="step-list">
+              <li>Create an OveredLink callsign on the right and confirm your one-time email code.</li>
+              <li><b>Free Battle &amp; Friends:</b> RPCS3 → <b>Configuration → RPCN</b> → set Host to <code>v.overed.link</code> (port <code>31313</code>), set Network Status to <b>Connected</b>, and sign in.</li>
+              <li><b>World Mode (Optional):</b> Download the server RSA key (<a href="/api/world/pubkey" download="PublicKey.pem">PublicKey.pem</a>) and point your ACVSV server patch to <code>v.overed.link:50017</code>.</li>
+            </ol>
             <div class="addr-list">
               <div class="addr-row">
-                <span class="addr-label">RPCS3 RPCN Host (Dedicated OveredLink)</span>
+                <span class="addr-label">RPCS3 RPCN Host</span>
                 <span class="addr-pill">v.overed.link<button class="copy-btn" type="button" data-copy="v.overed.link">COPY</button></span>
+              </div>
+              <div class="addr-row">
+                <span class="addr-label">World Gate (Optional)</span>
+                <span class="addr-pill">v.overed.link:50017<button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button></span>
               </div>
             </div>
           </div>
         </div>
 
-        <details class="faq" open>
-          <summary>RPCN SOFTWARE VS. MAIN RPCN (FAQ)</summary>
+        <details class="faq">
+          <summary>FAQ: WHY A DEDICATED RPCN SERVER?</summary>
           <ul class="faq-body">
-            <li><b>Separate network, same RPCN protocol:</b> OveredLink runs the open-source <b>RPCN</b> server software on our own independent server (<code>v.overed.link</code>), <b>not</b> the main public RPCS3 RPCN network. Your existing main-RPCN account does not carry over — create an OveredLink callsign on the right.</li>
-            <li><b>One-time verification:</b> Verify your email once — no re-entering email tokens every time you sign in.</li>
-            <li><b>Dedicated World Mode:</b> ACV Teams, Mercenaries, World Bosses, and Seasons require an ACV game server tied to your pilot account (the main RPCN network does not run one).</li>
-            <li><b>Unified crossplay &amp; zero-account option:</b> OveredV and RPCS3 pilots share one lobby hub, live radar map, and shareable friend links — or switch to <b>INDEPENDENT</b> anytime for instant, IP-masked Free Battle without an account.</li>
+            <li><b>World Mode integration:</b> ACV Teams, Conquest territories, Mercenaries, World Bosses, and Seasons require a dedicated ACV game server verifying tickets signed by our RPCN node.</li>
+            <li><b>One-time email verification:</b> Verify once when registering — returning sign-ins only need your callsign and password.</li>
+            <li><b>Non-intrusive crossplay invites:</b> OveredV and RPCS3 share one friend list and lobby pool. Invites in OveredV appear as passive notifications and never pause gameplay.</li>
+            <li><b>Self-hostable in one binary:</b> Run your own squad server with <code>overedlink serve</code> and manage it over SSH via <code>overedlink admin</code>.</li>
           </ul>
         </details>
       </div>
@@ -657,19 +729,13 @@ footer{
               <button class="btn" type="submit" data-label="SIGN IN" data-busy="SIGNING IN...">SIGN IN</button>
               <button id="btn-toggle-tok" class="btn-link-subtle" type="button">FIRST-TIME CODE?</button>
             </div>
-            <p class="note">Sign in with your <b>OveredLink</b> account (separate from the main RPCS3 RPCN network) to unlock your Pilot Card, web Friends manager, and shareable friend links.</p>
-            <div class="auth-perks">
-              <div class="auth-perks-hd">PILOT ACCOUNT UNLOCKS</div>
-              <div><b>Crossplay Friends:</b> Manage friends &amp; send 1-click invite links across OveredV and RPCS3.</div>
-              <div><b>World Mode Ready:</b> Persistent Teams, Mercenaries, World Bosses, and Seasonal Conquest.</div>
-              <div><b>Zero-Account Option:</b> Just want instant Free Battle? Pick <b>INDEPENDENT</b> in OveredV — no login needed.</div>
-            </div>
+            <p class="note">Sign in to manage crossplay friends, shareable friend links, and your World Mode Pilot Card.</p>
           </form>
 
           <form id="pane-register" class="pane" autocomplete="on">
             <div class="field">
               <label for="rg-user">Callsign (Username)</label>
-              <input id="rg-user" name="username" autocomplete="username" minlength="3" maxlength="16" required placeholder="3–16 chars: letters, digits, _ -">
+              <input id="rg-user" name="username" autocomplete="username" minlength="3" maxlength="16" pattern="[A-Za-z][A-Za-z0-9_-]{2,15}" title="3-16 chars, must start with a letter (letters, digits, _ or -)" required placeholder="Starts with a letter (3–16 chars)">
             </div>
             <div class="field">
               <label for="rg-email">Email</label>
@@ -686,7 +752,7 @@ footer{
             <div class="actions">
               <button class="btn" type="submit" data-label="CREATE ACCOUNT" data-busy="CREATING...">CREATE ACCOUNT</button>
             </div>
-            <p class="note">Creates an account on OveredLink's dedicated RPCN server (<code>v.overed.link</code>) — independent from the main public RPCS3 RPCN network.</p>
+            <p class="note">Works across overed.link, OveredV, and RPCS3.</p>
           </form>
 
           <div id="pane-recover" class="pane">
@@ -750,8 +816,8 @@ footer{
 
         <div class="p-detail">
           <div class="p-kv">
-            <div class="p-kv-row"><span>NETWORK</span><span>OVEREDLINK (OWN RPCN)</span></div>
-            <div class="p-kv-row"><span>WORLD TEAM</span><span id="pf-team">Independent</span></div>
+            <div class="p-kv-row"><span>NETWORK</span><span>OVEREDLINK</span></div>
+            <div class="p-kv-row"><span>WORLD TEAM</span><span id="pf-team">No team</span></div>
             <div class="p-kv-row"><span>REQUESTS</span><span id="pf-req-brief">None</span></div>
           </div>
           <div class="p-card-actions">
@@ -770,8 +836,8 @@ footer{
       <span class="meta" id="ops-meta">LIVE TELEMETRY</span>
     </div>
     <div class="ops-tabs" role="tablist" aria-label="Operations views">
-      <button class="ops-tab active" data-ops="rooms" type="button" role="tab" aria-selected="true">LIVE LOBBIES</button>
-      <button class="ops-tab" data-ops="world" type="button" role="tab" aria-selected="false">WORLD &amp; BOSSES</button>
+      <button class="ops-tab active" data-ops="rooms" type="button" role="tab" aria-selected="true">INDEPENDENT LOBBIES</button>
+      <button class="ops-tab" data-ops="world" type="button" role="tab" aria-selected="false">WORLD &amp; CONQUEST</button>
       <button class="ops-tab" data-ops="boards" type="button" role="tab" aria-selected="false">LEADERBOARDS</button>
     </div>
 

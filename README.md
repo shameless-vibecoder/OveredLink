@@ -11,9 +11,10 @@ Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](htt
 | Component | Default Ports | Purpose |
 |---|---|---|
 | **Independent Relay (`psnr`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay. |
-| **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, coalesced atomic persistence, automated Seasons & World Boss rotation. |
-| **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | Unified Pilot Card / Login, Friends & Shareable Friend Links, Live Tactical Pilot Map, Operations Deck (Rooms, World Bosses, Season countdown, Leaderboards). |
+| **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, **Phase 3 Conquest / Territory War** (7 Areas / 28 persistent territory blocks, defense layouts, battle arbitration, headlines), coalesced atomic persistence, automated Seasons & World Boss rotation. |
+| **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | Unified Pilot Card / Login, Friends & Shareable Friend Links, Live Tactical Pilot Map + **Conquest Territory Map**, Operations Deck (Independent Lobbies, World Bosses, Season countdown, Leaderboards). |
 | **Dedicated RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Runs the open-source RPCN server software on your own independent network (separate from the main public RPCS3 RPCN server) for persistent accounts, friends, Ranked Free Battle, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
+| **Admin TUI & CLI (`overedlink admin`)** | Local Unix socket (`0600`) or `127.0.0.1:36102` (Bearer) | Zero-dependency SSH-safe interactive terminal dashboard + scriptable CLI fallback (`--json`, `--dry-run`, `--yes`) for managing Independent rooms/pilots/bans, World seasons/bosses/teams/Conquest territories, backups, logs, and optional RPCN accounts. |
 
 ---
 
@@ -42,6 +43,7 @@ When `-world-ticket-pubkey` is configured, Gate `cmd 3` cryptographically verifi
 - `overedlink serve [flags]` — All-in-one Relay + Web Portal + optional embedded World Server (default).
 - `overedlink relay [flags]` — Independent Relay + Web Portal only.
 - `overedlink world [flags]` — Standalone ACVSV World Server.
+- `overedlink admin [flags] [cmd]` — Interactive SSH-safe Admin TUI (when attached to a TTY) or full scriptable CLI fallback.
 - `overedlink mail-bridge` — Hardened localhost-only ESMTP-to-Resend HTTPS bridge (configured via env vars).
 
 Backward-compatible entrypoints also build cleanly from `cmd/overedv-server`, `cmd/overedv-world`, and `cmd/overedv-mail-bridge`.
@@ -67,7 +69,44 @@ Open firewall ports as needed:
 
 ---
 
-## 3. Save Safety & Persistence
+## 3. Whole-Server Administration (`overedlink admin`)
+
+Every running `overedlink serve` / `overedlink world` instance exposes a local-only Admin API (Unix socket `<data-dir>/admin.sock` `0600` on Linux/macOS, or loopback TCP `127.0.0.1:36102` with a `0600` Bearer token file on Windows — non-loopback binds are refused).
+
+```sh
+# Launch the interactive 6-tab TUI over SSH (auto-discovers admin.sock):
+./overedlink admin
+
+# Scriptable CLI fallback (works identically in cron, CI, and non-TTY pipes):
+./overedlink admin status --json
+./overedlink admin rooms list
+./overedlink admin pilots ban BadPilot --yes
+./overedlink admin world status
+./overedlink admin world season advance --dry-run
+./overedlink admin world season advance --yes
+./overedlink admin world boss set all          # auto | all | 1..6
+./overedlink admin world territories list
+./overedlink admin backup create
+./overedlink admin logs --service world --limit 40
+
+# Optional RPCN account management (pass -rpcn-db /var/lib/rpcn/db/rpcn.db to serve):
+./overedlink admin rpcn users list --search pilot
+```
+
+Exit codes: `0` OK, `1` error, `2` usage, `3` not found, `4` confirmation required (`--yes`).
+
+---
+
+## 4. RPCS3 Crossplay (Free Battle & World Mode)
+
+RPCS3 players can play directly alongside native OveredV players on any OveredLink host:
+
+1. **Dedicated RPCN (Free Battle, Friends, Invites):** In RPCS3 → `Configuration` → `RPCN`, set **Host** to `v.overed.link` (or your self-hosted domain), port `31313`, and create/sign in with an OveredLink callsign (separate from main `np.rpcs3.net`).
+2. **World Mode (Optional):** Download the server's RSA public key from `https://<host>/api/world/pubkey` (or `data/world-keys/PublicKey.pem`), place it in your RPCS3 ACV `dev_hdd0/game/BLUS30516/USRDIR/` path / ACVSV server patch config, and point the ACV World Gate host to `<host>:50017`.
+
+---
+
+## 5. Save Safety & Persistence
 
 - World state persists atomically (`fsync` + rename, coalesced off the UDP game loop with monotonic generation ordering and synchronous shutdown flush) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`) with a unique `world_epoch` per instance.
 - Corrupt `state.json` fails closed at startup rather than silently serving empty profiles.
@@ -76,7 +115,7 @@ Open firewall ports as needed:
 
 ---
 
-## 4. Testing
+## 6. Testing
 
 ```sh
 go vet ./...

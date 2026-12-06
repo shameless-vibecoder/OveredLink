@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: MIT
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
+	"github.com/shameless-vibecoder/OveredLink/internal/world"
+)
+
+// Config configures the local-only OveredLink Admin API server.
+type Config struct {
+	SocketPath string // Unix domain socket path (0600); empty disables unix listener
+	TCPAddr    string // Optional loopback TCP address (e.g. 127.0.0.1:36102); refuses non-loopback
+	TokenFile  string // Bearer token file path (0600) for TCP auth
+	DataDir    string
+	HTTPAddr   string
+	RPCNDBPath string
+	Relay      *psnr.Server
+	World      *world.Server
+}
+
+// BackupEntry describes a saved backup file on disk.
+type BackupEntry struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ModifiedSec int64  `json:"modified_unix"`
+}
+
+// HealthResponse is the single landing-screen overview for TUI and CLI `status`.
+type HealthResponse struct {
+	TimeUnix       int64                   `json:"time_unix"`
+	DataDir        string                  `json:"data_dir"`
+	HTTPAddr       string                  `json:"http_addr,omitempty"`
+	AdminSocket    string                  `json:"admin_socket,omitempty"`
+	AdminTCP       string                  `json:"admin_tcp,omitempty"`
+	GoVersion      string                  `json:"go_version"`
+	Goroutines     int                     `json:"goroutines"`
+	Disk           DiskInfo                `json:"disk"`
+	LastBackupUnix int64                   `json:"last_backup_unix,omitempty"`
+	BackupCount    int                     `json:"backup_count"`
+	Relay          *psnr.AdminRelaySummary `json:"relay,omitempty"`
+	World          *world.WorldStatus      `json:"world,omitempty"`
+	RPCN           RPCNStats               `json:"rpcn"`
+	RecentEvents   []psnr.AdminLogEntry    `json:"recent_events,omitempty"`
+}
+
+// Server serves authenticated local-only administration endpoints.
+type Server struct {
+	cfg      Config
+	token    string
+	rpcn     *rpcnDB
+	mu       sync.Mutex
+	logs     []psnr.AdminLogEntry
+	unixLn   net.Listener
+	tcpLn    net.Listener
+	unixSrv  *http.Server
+	tcpSrv   *http.Server
+	started  bool
+	closed   bool
+}
+
+func NewServer(cfg Config) (*Server, error) {
+	if cfg.TCPAddr != "" {
+		host, _, err := net.SplitHostPort(cfg.TCPAddr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid admin TCP addr %q: %w", cfg.TCPAddr, err)
+		}
+		ip := net.ParseIP(host)
+		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			return nil, fmt.Errorf("refusing non-loopback admin bind %q (use SSH tunnel or Unix socket)", cfg.TCPAddr)
+		}
+	}
+	s := &Server{cfg: cfg}
+	if cfg.RPCNDBPath != "" {
+		s.rpcn = &rpcnDB{path: cfg.RPCNDBPath}
+	}
+	if cfg.TCPAddr != "" {
+		tok, err := loadOrCreateToken(cfg.TokenFile)
+		if err != nil {
+			return nil, err
+		}
+		s.token = tok
+	}
+	s.logEvent("admin", "info", "Admin API initialized")
+	return s, nil
+}
+
+func loadOrCreateToken(path string) (string, error) {
+	if path != "" {
+		if raw, err := os.ReadFile(path); err == nil {
+			t := strings.TrimSpace(string(raw))
+			if len(t) >= 32 {
+				return t, nil
+			}
+		}
+	}
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(b[:])
+	if path != "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return "", err
+		}
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, []byte(tok+"\n"), 0600); err != nil {
+			return "", err
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(tmp)
+			return "", err
+		}
+	}
+	return tok, nil
+}
+
+func (s *Server) Token() string { return s.token }
+
+func (s *Server) SocketPath() string { return s.cfg.SocketPath }
+
+func (s *Server) TCPAddr() string {
+	if s.tcpLn != nil {
+		return s.tcpLn.Addr().String()
+	}
+	return s.cfg.TCPAddr
+}
+
+func (s *Server) logEvent(service, level, msg string) {
+	if s.cfg.Relay != nil {
+		s.cfg.Relay.RecordEvent(service, level, msg)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logs = append(s.logs, psnr.AdminLogEntry{
+		TimeUnix: time.Now().UTC().Unix(),
+		Service:  service,
+		Level:    level,
+		Message:  msg,
+	})
+	if len(s.logs) > 256 {
+		s.logs = append([]psnr.AdminLogEntry(nil), s.logs[len(s.logs)-256:]...)
+	}
+}
+
+func (s *Server) Start() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started {
+		return nil
+	}
+	h := s.handler(false)
+	if s.cfg.SocketPath != "" {
+		if err := os.MkdirAll(filepath.Dir(s.cfg.SocketPath), 0700); err != nil {
+			return err
+		}
+		if info, err := os.Lstat(s.cfg.SocketPath); err == nil {
+			if info.Mode()&os.ModeSocket == 0 {
+				return fmt.Errorf("admin socket path %s exists and is not a socket", s.cfg.SocketPath)
+			}
+			_ = os.Remove(s.cfg.SocketPath)
+		}
+		ln, err := net.Listen("unix", s.cfg.SocketPath)
+		if err != nil {
+			return fmt.Errorf("admin unix listen: %w", err)
+		}
+		if err := os.Chmod(s.cfg.SocketPath, 0600); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(s.cfg.SocketPath)
+			return err
+		}
+		s.unixLn = ln
+		s.unixSrv = &http.Server{
+			Handler:           h,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+		}
+		go func() { _ = s.unixSrv.Serve(ln) }()
+	}
+	if s.cfg.TCPAddr != "" {
+		ln, err := net.Listen("tcp", s.cfg.TCPAddr)
+		if err != nil {
+			if s.unixLn != nil {
+				_ = s.unixLn.Close()
+				_ = os.Remove(s.cfg.SocketPath)
+			}
+			return fmt.Errorf("admin tcp listen: %w", err)
+		}
+		s.tcpLn = ln
+		s.tcpSrv = &http.Server{
+			Handler:           s.handler(true),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+		}
+		go func() { _ = s.tcpSrv.Serve(ln) }()
+	}
+	s.started = true
+	return nil
+}
+
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	us, ts := s.unixSrv, s.tcpSrv
+	sockPath := s.cfg.SocketPath
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if us != nil {
+		_ = us.Shutdown(ctx)
+	}
+	if ts != nil {
+		_ = ts.Shutdown(ctx)
+	}
+	if sockPath != "" {
+		_ = os.Remove(sockPath)
+	}
+	return nil
+}
+
+func (s *Server) listBackups() []BackupEntry {
+	var dirs []string
+	if s.cfg.DataDir != "" {
+		dirs = append(dirs, filepath.Join(s.cfg.DataDir, "world", "backups"))
+		dirs = append(dirs, filepath.Join(s.cfg.DataDir, "backups"))
+	}
+	seen := make(map[string]bool)
+	var out []BackupEntry
+	for _, dir := range dirs {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range ents {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			full := filepath.Join(dir, e.Name())
+			if seen[full] {
+				continue
+			}
+			seen[full] = true
+			if info, err := e.Info(); err == nil {
+				out = append(out, BackupEntry{
+					Name:        e.Name(),
+					Path:        full,
+					SizeBytes:   info.Size(),
+					ModifiedSec: info.ModTime().UTC().Unix(),
+				})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ModifiedSec > out[j].ModifiedSec })
+	return out
+}
+
+func writeAdminJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func decodeAdminBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if r.Method != http.MethodPost {
+		writeAdminJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil {
+		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "failed reading request body"})
+		return false
+	}
+	if len(bytesTrimSpace(raw)) == 0 {
+		return true
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON body"})
+		return false
+	}
+	return true
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+func (s *Server) handler(requireBearer bool) http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/admin/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeAdminJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET required"})
+			return
+		}
+		backups := s.listBackups()
+		var lastBak int64
+		if len(backups) > 0 {
+			lastBak = backups[0].ModifiedSec
+		}
+		resp := HealthResponse{
+			TimeUnix:       time.Now().UTC().Unix(),
+			DataDir:        s.cfg.DataDir,
+			HTTPAddr:       s.cfg.HTTPAddr,
+			AdminSocket:    s.cfg.SocketPath,
+			AdminTCP:       s.TCPAddr(),
+			GoVersion:      runtime.Version(),
+			Goroutines:     runtime.NumGoroutine(),
+			Disk:           queryDiskInfo(s.cfg.DataDir),
+			LastBackupUnix: lastBak,
+			BackupCount:    len(backups),
+			RPCN:           s.rpcn.Stats(r.Context()),
+		}
+		if s.cfg.Relay != nil {
+			rs := s.cfg.Relay.AdminRelayStatus()
+			resp.Relay = &rs
+			resp.RecentEvents = s.cfg.Relay.AdminEventLog(10, "", "")
+		} else {
+			s.mu.Lock()
+			n := len(s.logs)
+			start := max(0, n-10)
+			resp.RecentEvents = append([]psnr.AdminLogEntry(nil), s.logs[start:]...)
+			s.mu.Unlock()
+		}
+		if s.cfg.World != nil {
+			ws := s.cfg.World.StatusSnapshot()
+			resp.World = &ws
+		}
+		writeAdminJSON(w, http.StatusOK, resp)
+	})
+
+	// ---- Relay Rooms / Pilots / Bans ----
+	mux.HandleFunc("/admin/v1/rooms", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusOK, map[string]any{"rooms": []any{}})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"rooms": s.cfg.Relay.AdminListRooms()})
+	})
+	mux.HandleFunc("/admin/v1/rooms/close", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID uint64 `json:"id"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "relay not active"})
+			return
+		}
+		if err := s.cfg.Relay.AdminCloseRoom(req.ID); err != nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "closed_room": req.ID})
+	})
+
+	mux.HandleFunc("/admin/v1/pilots", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusOK, map[string]any{"pilots": []any{}})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"pilots": s.cfg.Relay.AdminListPilots()})
+	})
+	mux.HandleFunc("/admin/v1/pilots/kick", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "relay not active"})
+			return
+		}
+		kicked := s.cfg.Relay.AdminKickPilot(req.Name)
+		if kicked == 0 {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": fmt.Sprintf("pilot %q not online on relay", req.Name)})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "kicked": kicked})
+	})
+
+	mux.HandleFunc("/admin/v1/bans", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusOK, map[string]any{"bans": []any{}})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"bans": s.cfg.Relay.AdminListBans()})
+	})
+	mux.HandleFunc("/admin/v1/bans/add", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "relay not active"})
+			return
+		}
+		kicked, err := s.cfg.Relay.AdminBanCallsign(req.Name)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "callsign": req.Name, "kicked": kicked})
+	})
+	mux.HandleFunc("/admin/v1/bans/remove", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "relay not active"})
+			return
+		}
+		if err := s.cfg.Relay.AdminUnbanCallsign(req.Name); err != nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "callsign": req.Name})
+	})
+
+	// ---- World Mode Administration ----
+	mux.HandleFunc("/admin/v1/world", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusOK, map[string]any{"enabled": false})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"enabled": true, "detail": s.cfg.World.AdminDetail()})
+	})
+	mux.HandleFunc("/admin/v1/world/season/advance", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ResetTerritories bool `json:"reset_territories"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		bak, _ := s.cfg.World.AdminBackup("")
+		seas, err := s.cfg.World.AdminAdvanceSeason(req.ResetTerritories)
+		if err != nil {
+			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error(), "backup": bak})
+			return
+		}
+		s.logEvent("world", "warn", fmt.Sprintf("Advanced season -> %s (reset_territories=%v)", seas.Name, req.ResetTerritories))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "season": seas, "backup": bak})
+	})
+	mux.HandleFunc("/admin/v1/world/season/days", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Days int `json:"days"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		seas, err := s.cfg.World.AdminSetSeasonDays(req.Days)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("world", "info", fmt.Sprintf("Set season duration to %d days", req.Days))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "season": seas})
+	})
+	mux.HandleFunc("/admin/v1/world/boss/override", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Mode   string `json:"mode"`
+			BossID uint32 `json:"boss_id"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		ov, err := s.cfg.World.AdminSetBossOverride(req.Mode, req.BossID)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("world", "info", fmt.Sprintf("Boss override set to mode=%s boss_id=%d", ov.Mode, ov.BossID))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "boss_override": ov})
+	})
+	mux.HandleFunc("/admin/v1/world/boss/flags", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AllBossWeekend *bool `json:"all_boss_weekend"`
+			PublishBosses  *bool `json:"publish_bosses"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		_ = s.cfg.World.AdminSetBossFlags(req.AllBossWeekend, req.PublishBosses)
+		s.logEvent("world", "info", "Updated World Boss schedule flags")
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("/admin/v1/world/teams/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID uint32 `json:"id"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		bak, _ := s.cfg.World.AdminBackup("")
+		if err := s.cfg.World.AdminDeleteTeam(req.ID); err != nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error(), "backup": bak})
+			return
+		}
+		s.logEvent("world", "warn", fmt.Sprintf("Deleted World team #%d", req.ID))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_team": req.ID, "backup": bak})
+	})
+	mux.HandleFunc("/admin/v1/world/territories/set", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			BlockID uint32 `json:"block_id"`
+			TeamID  uint32 `json:"team_id"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		b, err := s.cfg.World.AdminSetTerritoryOwner(req.BlockID, req.TeamID)
+		if err != nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("world", "info", fmt.Sprintf("Assigned territory block #%d -> team #%d", req.BlockID, req.TeamID))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "block": b})
+	})
+	mux.HandleFunc("/admin/v1/world/territories/reset", func(w http.ResponseWriter, r *http.Request) {
+		var dummy map[string]any
+		if !decodeAdminBody(w, r, &dummy) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		bak, _ := s.cfg.World.AdminBackup("")
+		if err := s.cfg.World.AdminResetTerritories(); err != nil {
+			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error(), "backup": bak})
+			return
+		}
+		s.logEvent("world", "warn", "Reset all Conquest territories to NPC control")
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "backup": bak})
+	})
+
+	// ---- Backups ----
+	mux.HandleFunc("/admin/v1/backups", func(w http.ResponseWriter, r *http.Request) {
+		writeAdminJSON(w, http.StatusOK, map[string]any{"backups": s.listBackups()})
+	})
+	mux.HandleFunc("/admin/v1/backup", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Dest string `json:"dest"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "world server not enabled (nothing to snapshot)"})
+			return
+		}
+		path, err := s.cfg.World.AdminBackup(req.Dest)
+		if err != nil {
+			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("admin", "info", fmt.Sprintf("Created atomic World backup: %s", filepath.Base(path)))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
+	})
+
+	// ---- RPCN DB Accounts ----
+	mux.HandleFunc("/admin/v1/rpcn/stats", func(w http.ResponseWriter, r *http.Request) {
+		writeAdminJSON(w, http.StatusOK, s.rpcn.Stats(r.Context()))
+	})
+	mux.HandleFunc("/admin/v1/rpcn/users", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		users, err := s.rpcn.ListUsers(r.Context(), q, lim)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "users": users})
+	})
+	mux.HandleFunc("/admin/v1/rpcn/ban", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		bak, err := s.rpcn.SetBanned(r.Context(), req.Username, true)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "backup": bak})
+			return
+		}
+		s.logEvent("rpcn", "warn", fmt.Sprintf("Banned RPCN user %q", req.Username))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "username": req.Username, "banned": true, "backup": bak})
+	})
+	mux.HandleFunc("/admin/v1/rpcn/unban", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		bak, err := s.rpcn.SetBanned(r.Context(), req.Username, false)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "backup": bak})
+			return
+		}
+		s.logEvent("rpcn", "info", fmt.Sprintf("Unbanned RPCN user %q", req.Username))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "username": req.Username, "banned": false, "backup": bak})
+	})
+	mux.HandleFunc("/admin/v1/rpcn/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		bak, err := s.rpcn.DeleteUser(r.Context(), req.Username)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "backup": bak})
+			return
+		}
+		s.logEvent("rpcn", "warn", fmt.Sprintf("Deleted RPCN user %q", req.Username))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "username": req.Username, "deleted": true, "backup": bak})
+	})
+
+	// ---- Logs ----
+	mux.HandleFunc("/admin/v1/logs", func(w http.ResponseWriter, r *http.Request) {
+		lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		svc := r.URL.Query().Get("service")
+		lvl := r.URL.Query().Get("level")
+		var entries []psnr.AdminLogEntry
+		if s.cfg.Relay != nil {
+			entries = s.cfg.Relay.AdminEventLog(lim, svc, lvl)
+		} else {
+			s.mu.Lock()
+			entries = append([]psnr.AdminLogEntry(nil), s.logs...)
+			s.mu.Unlock()
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requireBearer {
+			auth := r.Header.Get("Authorization")
+			want := "Bearer " + s.token
+			if len(auth) != len(want) || subtle.ConstantTimeCompare([]byte(auth), []byte(want)) != 1 {
+				writeAdminJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized (missing/invalid admin bearer token)"})
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}

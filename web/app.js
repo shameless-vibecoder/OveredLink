@@ -9,6 +9,7 @@ const LAT_MAX = 82, LAT_MIN = -58;
 let cssW = 860, cssH = 360, dpr = 1;
 let data = { regions: [] };
 let worldData = { enabled: false };
+let territoriesData = null;
 let currentAcct = null;
 let portalEnabled = true;
 let lastSyncAt = null;
@@ -16,7 +17,7 @@ let mapLayer = 'pilots';
 let pendingFriendInvite = null;
 
 function isValidPilot(name) {
-  return typeof name === 'string' && /^[A-Za-z0-9_-]{3,16}$/.test(name);
+  return typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_-]{2,15}$/.test(name);
 }
 
 function shareUrlFor(username) {
@@ -136,7 +137,24 @@ $('pilot-modal').addEventListener('click', e => {
   if (e.target === $('pilot-modal')) closePilotModal();
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && $('pilot-modal').classList.contains('open')) closePilotModal();
+  const modal = $('pilot-modal');
+  if (!modal.classList.contains('open')) return;
+  if (e.key === 'Escape') {
+    closePilotModal();
+    return;
+  }
+  if (e.key === 'Tab') {
+    const focusables = Array.from(modal.querySelectorAll(
+      'button:not([disabled]):not([hidden]), input:not([disabled]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+    )).filter(el => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault(); first.focus();
+    }
+  }
 });
 document.querySelectorAll('.modal-tab').forEach(t => {
   t.addEventListener('click', () => selectModalTab(t.dataset.mtab));
@@ -477,7 +495,7 @@ async function fetchOwnWorldCard(username) {
       $('pf-team').textContent = info.team_name + (info.team_tag ? ` [${info.team_tag}]` : '');
       $('pf-emblem-tag').textContent = info.team_tag ? `TEAM ${info.team_tag}` : 'WORLD TEAM';
     } else {
-      $('pf-team').textContent = 'Independent';
+      $('pf-team').textContent = 'No team';
       $('pf-emblem-tag').textContent = 'PILOT CREST';
     }
   } catch {}
@@ -842,6 +860,88 @@ function fmtCountdown(endUnix) {
   return `${m}m left`;
 }
 
+function renderConquestMap(t) {
+  territoriesData = t || null;
+  const grid = $('sector-grid');
+  const feed = $('headline-feed');
+  if (!grid || !feed) return;
+  grid.replaceChildren();
+  feed.replaceChildren();
+
+  if (!t || t.enabled === false || !Array.isArray(t.areas) || !t.areas.length) {
+    $('tm-counts').textContent = worldData && worldData.enabled
+      ? `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`
+      : 'Standby';
+    const q = document.createElement('div');
+    q.className = 'quiet';
+    q.textContent = worldData && worldData.enabled
+      ? 'Conquest Territory data initializing — deploy in OveredV World Mode to claim sectors.'
+      : 'World Mode is in standby on this node. Switch back to PILOTS for the live global radar.';
+    grid.append(q);
+    return;
+  }
+
+  const totalB = t.total_blocks || 28;
+  const claimedB = t.claimed_blocks || 0;
+  const contestedB = t.contested || 0;
+  $('tm-counts').textContent = contestedB > 0
+    ? `${claimedB} / ${totalB} (${contestedB} contested)`
+    : `${claimedB} / ${totalB} blocks`;
+
+  for (const area of t.areas) {
+    const card = document.createElement('div');
+    card.className = 'sector-card' + (area.contested ? ' contested' : (area.claimed_blocks > 0 ? ' claimed' : ''));
+    const hd = document.createElement('div'); hd.className = 'sector-hd';
+    const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `SEC-0${area.id}`;
+    const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${area.claimed_blocks || 0}/${area.total_blocks || 4}`;
+    hd.append(code, cnt);
+
+    const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = area.name || `Sector ${area.id}`;
+    const own = document.createElement('div');
+    own.className = 'sector-owner' + (area.leader_team ? ' or' : '');
+    own.textContent = area.leader_team
+      ? (area.leader_team + (area.leader_tag ? ` [${area.leader_tag}]` : ''))
+      : 'Unclaimed sector';
+
+    const pips = document.createElement('div'); pips.className = 'blk-pips';
+    const blocks = Array.isArray(area.blocks) ? area.blocks : [];
+    for (const blk of blocks) {
+      const pip = document.createElement('div');
+      const isClaimed = !!(blk.owner_team_id && blk.owner_team_id > 0);
+      pip.className = 'blk-pip' + (blk.contested ? ' contested' : (isClaimed ? '' : ' unclaimed'));
+      const durPct = Math.max(0, Math.min(100, Math.round(((blk.durability || 0) / 1000) * 100)));
+      pip.title = `${blk.name || ('Block #' + blk.id)}: ${blk.owner_team_name || 'Unclaimed'} (${durPct}% durability${blk.contested ? ', CONTESTED' : ''})`;
+      if (isClaimed) {
+        const fill = document.createElement('div');
+        fill.className = 'blk-pip-fill';
+        fill.style.width = `${Math.max(12, durPct)}%`;
+        pip.append(fill);
+      }
+      pips.append(pip);
+    }
+    card.append(hd, nm, own, pips);
+    grid.append(card);
+  }
+
+  const headlines = Array.isArray(t.headlines) ? t.headlines.slice(0, 3) : [];
+  if (headlines.length) {
+    for (const h of headlines) {
+      const item = document.createElement('div'); item.className = 'headline-item';
+      const txt = document.createElement('span');
+      const tag = document.createElement('b'); tag.textContent = (h.title || 'CONQUEST') + ': ';
+      txt.append(tag, document.createTextNode(h.summary || ''));
+      const age = document.createElement('span'); age.className = 'quiet';
+      age.textContent = h.created_unix ? new Date(h.created_unix * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
+      item.append(txt, age);
+      feed.append(item);
+    }
+  } else {
+    const empty = document.createElement('div'); empty.className = 'quiet';
+    empty.textContent = 'No territory battles logged yet this season. Enable World Mode in OveredV to claim sectors.';
+    feed.append(empty);
+  }
+}
+
 function renderWorldOps(w) {
   worldData = w || { enabled: false };
   const sBox = $('w-season-info');
@@ -851,7 +951,7 @@ function renderWorldOps(w) {
     $('world-summary').textContent = 'Standby';
     $('world-summary').className = 's-v dim';
     $('tm-season').textContent = 'Standby';
-    $('tm-counts').textContent = '0 / 0';
+    $('tm-counts').textContent = 'Standby';
     $('tm-boss').textContent = 'Standby';
     sBox.textContent = 'ACVSV World Mode is in standby on this node.';
     bBox.textContent = 'Boss rotation activates when World Mode is enabled.';
@@ -864,7 +964,9 @@ function renderWorldOps(w) {
   $('world-summary').textContent = `${worldData.online_pilots || 0} live · S${seas.number || 1}`;
   $('world-summary').className = 's-v or';
   $('tm-season').textContent = seasLabel;
-  $('tm-counts').textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
+  if (!territoriesData || !territoriesData.enabled) {
+    $('tm-counts').textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
+  }
 
   sBox.replaceChildren();
   const s1 = document.createElement('div');
@@ -948,68 +1050,23 @@ function renderLeaderboards(lb) {
   }
 }
 
-/* --- Live Telemetry Refresh --- */
+/* --- Live Telemetry Refresh (independent Promise.allSettled per feed) --- */
+async function fetchJSON(url) {
+  const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 async function refresh() {
-  try {
-    const urls = ['/api/map?v=3', '/api/stats', '/api/world/status', '/api/leaderboards'];
-    const res = await Promise.all(urls.map(u => fetch(u, { cache: 'no-store', signal: AbortSignal.timeout(8000) })));
-    if (!res[0].ok || !res[1].ok) throw Error();
-    const [m, s] = await Promise.all([res[0].json(), res[1].json()]);
-    const w = res[2].ok ? await res[2].json() : { enabled: false };
-    const lb = res[3].ok ? await res[3].json() : { enabled: false };
+  const [rMap, rStats, rWorld, rBoards, rTerr] = await Promise.allSettled([
+    fetchJSON('/api/map?v=3'),
+    fetchJSON('/api/stats'),
+    fetchJSON('/api/world/status'),
+    fetchJSON('/api/leaderboards'),
+    fetchJSON('/api/world/territories')
+  ]);
 
-    data = m;
-    lastSyncAt = new Date();
-    const rpcnOnline = s.rpcn && s.rpcn.online;
-    const rpcnN = rpcnOnline ? s.rpcn.online_pilots : (m.overed_pilots || 0);
-    const indepN = s.online_pilots || 0;
-    const total = rpcnN + indepN;
-
-    $('dot').className = 'dot on';
-    $('status').textContent = `${total} ONLINE`;
-    $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
-    $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    $('rpcn-summary').textContent = s.rpcn ? (rpcnOnline ? `${rpcnN} online` : 'Offline') : 'Standalone';
-    $('psnr-summary').textContent = `${indepN} online`;
-    $('room-counts').textContent = `${s.open_rooms} open / ${s.active_matches} live`;
-    $('ops-meta').textContent = `${s.open_rooms} LOBB${s.open_rooms === 1 ? 'Y' : 'IES'} · ${s.active_matches} SORTIE${s.active_matches === 1 ? '' : 'S'}`;
-    $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase() + ' // ARMORED CORE NETWORK';
-    $('mode').textContent = s.relay_only ? ' · IP-MASKED RELAY' : '';
-
-    $('rooms').replaceChildren();
-    for (const r of (s.rooms || [])) {
-      const row = document.createElement('div'); row.className = 'room';
-      const left = document.createElement('div');
-      const b = document.createElement('b'); b.textContent = `#${r.id} [${r.players}/${r.max_players}]`;
-      const sm = document.createElement('small'); sm.textContent = r.owner;
-      left.append(b, sm);
-      const tag = document.createElement('span');
-      const live = (r.flags & 0x40000001) !== 0;
-      tag.className = 'r-tag' + (live ? ' live' : '');
-      tag.textContent = live ? 'SORTIE' : 'LOBBY';
-      row.append(left, tag);
-      $('rooms').append(row);
-    }
-    if (!s.rooms || !s.rooms.length) {
-      const e = document.createElement('div'); e.className = 'quiet';
-      e.textContent = 'No open Independent lobbies right now. Launch OveredV to host one!';
-      $('rooms').append(e);
-    }
-    if (m.regions && m.regions.length) {
-      $('regions').textContent = m.regions.map(r => {
-        const parts = [];
-        const ind = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-        if (r.overed_pilots) parts.push(`${r.overed_pilots} OVERED`);
-        if (ind) parts.push(`${ind} INDEPENDENT`);
-        return `${r.region}: ${parts.length ? parts.join(' + ') : r.pilots}`;
-      }).join(' · ');
-    } else {
-      $('regions').textContent = 'No pilots on radar right now.';
-    }
-
-    renderWorldOps(w);
-    renderLeaderboards(lb);
-  } catch {
+  if (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') {
     if (lastSyncAt) {
       $('dot').className = 'dot warn';
       const ts = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -1027,7 +1084,67 @@ async function refresh() {
       e.textContent = 'Unable to load lobbies right now.';
       $('rooms').append(e);
     }
+    return;
   }
+
+  const m = rMap.value;
+  const s = rStats.value;
+  const w = rWorld.status === 'fulfilled' ? rWorld.value : { enabled: false };
+  const lb = rBoards.status === 'fulfilled' ? rBoards.value : { enabled: false };
+  const terr = rTerr.status === 'fulfilled' ? rTerr.value : null;
+
+  data = m;
+  lastSyncAt = new Date();
+  const rpcnOnline = s.rpcn && s.rpcn.online;
+  const rpcnN = rpcnOnline ? s.rpcn.online_pilots : (m.overed_pilots || 0);
+  const indepN = s.online_pilots || 0;
+  const total = rpcnN + indepN;
+
+  $('dot').className = 'dot on';
+  $('status').textContent = `${total} ONLINE`;
+  $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
+  $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  $('rpcn-summary').textContent = s.rpcn ? (rpcnOnline ? `${rpcnN} online` : 'Offline') : 'Standalone';
+  $('psnr-summary').textContent = `${indepN} online`;
+  $('room-counts').textContent = `${s.open_rooms} open / ${s.active_matches} live`;
+  $('ops-meta').textContent = `${s.open_rooms} INDEP. LOBB${s.open_rooms === 1 ? 'Y' : 'IES'} · ${s.active_matches} SORTIE${s.active_matches === 1 ? '' : 'S'}`;
+  $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase() + ' // ARMORED CORE NETWORK';
+  $('mode').textContent = s.relay_only ? ' · IP-MASKED RELAY' : '';
+
+  $('rooms').replaceChildren();
+  for (const r of (s.rooms || [])) {
+    const row = document.createElement('div'); row.className = 'room';
+    const left = document.createElement('div');
+    const b = document.createElement('b'); b.textContent = `#${r.id} [${r.players}/${r.max_players}]`;
+    const sm = document.createElement('small'); sm.textContent = r.owner;
+    left.append(b, sm);
+    const tag = document.createElement('span');
+    const live = (r.flags & 0x40000001) !== 0;
+    tag.className = 'r-tag' + (live ? ' live' : '');
+    tag.textContent = live ? 'SORTIE' : 'LOBBY';
+    row.append(left, tag);
+    $('rooms').append(row);
+  }
+  if (!s.rooms || !s.rooms.length) {
+    const e = document.createElement('div'); e.className = 'quiet';
+    e.textContent = 'No open Independent lobbies right now (OVERED rooms are listed in-game).';
+    $('rooms').append(e);
+  }
+  if (m.regions && m.regions.length) {
+    $('regions').textContent = m.regions.map(r => {
+      const parts = [];
+      const ind = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
+      if (r.overed_pilots) parts.push(`${r.overed_pilots} OVERED`);
+      if (ind) parts.push(`${ind} INDEPENDENT`);
+      return `${r.region}: ${parts.length ? parts.join(' + ') : r.pilots}`;
+    }).join(' · ');
+  } else {
+    $('regions').textContent = 'No pilots on radar right now.';
+  }
+
+  renderWorldOps(w);
+  renderConquestMap(terr);
+  renderLeaderboards(lb);
 }
 
 checkInviteParam();
