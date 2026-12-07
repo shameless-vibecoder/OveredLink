@@ -24,10 +24,13 @@ const (
 	defaultBlockDurability = 1000
 	attackerWinDamage      = 500
 	defenderWinRepair      = 100
-	defaultConquestWorldID = 1
+	defaultConquestWorldID = 13 // BLUS30516 hardcoded WorldID (0x0D)
+	conquestDistrictsCount = 3  // ACV maps 3 districts per area (func_00907398: 1..3)
 )
 
-// ConquestAreaSpec describes one of Armored Core V's 7 continental Conquest areas.
+// ConquestAreaSpec describes one of Armored Core V's 8 continental Conquest areas.
+// Wire AreaIDs 1..8 map to client MenuParam AreaIDs 100..107 (func_00FE439C: id + 99)
+// and FMG strings 51910..51917 (func_00FE45FC: clientAreaID + 51810).
 type ConquestAreaSpec struct {
 	ID   uint32 `json:"id"`
 	Code string `json:"code"`
@@ -37,15 +40,16 @@ type ConquestAreaSpec struct {
 	Y float64 `json:"y"`
 }
 
-// DefaultConquestAreas defines the 7 ACV territory sectors.
+// DefaultConquestAreas defines the 8 official retail ACV territory areas (wire IDs 1..8).
 var DefaultConquestAreas = []ConquestAreaSpec{
-	{ID: 1, Code: "SEC-01", Name: "Abandoned City", X: 0.24, Y: 0.34},
-	{ID: 2, Code: "SEC-02", Name: "Mining Complex", X: 0.44, Y: 0.25},
-	{ID: 3, Code: "SEC-03", Name: "Urban Waterway", X: 0.62, Y: 0.36},
-	{ID: 4, Code: "SEC-04", Name: "Coastal Sector", X: 0.80, Y: 0.42},
-	{ID: 5, Code: "SEC-05", Name: "Alpine Ridge", X: 0.34, Y: 0.62},
-	{ID: 6, Code: "SEC-06", Name: "Desert Canyon", X: 0.56, Y: 0.69},
-	{ID: 7, Code: "SEC-07", Name: "Industrial Core", X: 0.74, Y: 0.72},
+	{ID: 1, Code: "SEC-01", Name: "Mining Sector", X: 0.22, Y: 0.28},
+	{ID: 2, Code: "SEC-02", Name: "Huge Canyon", X: 0.42, Y: 0.24},
+	{ID: 3, Code: "SEC-03", Name: "Abandoned City", X: 0.62, Y: 0.29},
+	{ID: 4, Code: "SEC-04", Name: "Alpine Base", X: 0.80, Y: 0.34},
+	{ID: 5, Code: "SEC-05", Name: "Executive Sector", X: 0.25, Y: 0.63},
+	{ID: 6, Code: "SEC-06", Name: "Abandoned Facility", X: 0.46, Y: 0.68},
+	{ID: 7, Code: "SEC-07", Name: "Marine Facility", X: 0.66, Y: 0.66},
+	{ID: 8, Code: "SEC-08", Name: "Urban Area", X: 0.82, Y: 0.69},
 }
 
 // TerritoryBlock represents a single persistent Conquest territory block.
@@ -99,7 +103,7 @@ type TerritoryBlockView struct {
 	UpdatedUnix      int64  `json:"updated_unix,omitempty"`
 }
 
-// ConquestAreaView summarizes territory control for one of the 7 ACV areas.
+// ConquestAreaView summarizes territory control for one of the 8 ACV areas.
 type ConquestAreaView struct {
 	ID            uint32               `json:"id"`
 	Code          string               `json:"code"`
@@ -145,18 +149,19 @@ type arbitrationSession struct {
 	expiresAt      time.Time
 }
 
+var districtSuffixes = []string{"Alpha", "Bravo", "Gamma"}
+
 func defaultTerritories(nowUnix int64) map[uint32]*TerritoryBlock {
-	out := make(map[uint32]*TerritoryBlock, len(DefaultConquestAreas)*4)
-	suffix := []string{"Alpha", "Bravo", "Gamma", "Delta"}
+	out := make(map[uint32]*TerritoryBlock, len(DefaultConquestAreas)*conquestDistrictsCount)
 	for _, a := range DefaultConquestAreas {
-		for d := uint32(1); d <= 4; d++ {
+		for d := uint32(1); d <= conquestDistrictsCount; d++ {
 			bid := a.ID*10 + d
 			out[bid] = &TerritoryBlock{
 				ID:            bid,
 				AreaID:        a.ID,
 				DistrictID:    d,
 				SectionID:     1,
-				Name:          fmt.Sprintf("%s %s", a.Name, suffix[d-1]),
+				Name:          fmt.Sprintf("%s %s", a.Name, districtSuffixes[d-1]),
 				OwnerTeamID:   0,
 				Durability:    defaultBlockDurability,
 				DefensePoints: 200,
@@ -175,12 +180,113 @@ func cloneTerritoryBlock(b *TerritoryBlock) *TerritoryBlock {
 	return &cp
 }
 
+// ensureTerritoriesInitializedLocked seeds the 8 areas x 3 districts (24 blocks)
+// on first start and seamlessly migrates legacy 7-area / 4-district state.json
+// maps without dropping player/team ownership or custom defense blobs.
 func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) bool {
-	if len(s.territories) > 0 {
-		return false
+	nowUnix := now.UTC().Unix()
+	if len(s.territories) == 0 {
+		s.territories = defaultTerritories(nowUnix)
+		return true
 	}
-	s.territories = defaultTerritories(now.UTC().Unix())
-	return true
+
+	changed := false
+	canonical := make(map[uint32]struct{}, len(DefaultConquestAreas)*conquestDistrictsCount)
+	for _, a := range DefaultConquestAreas {
+		for d := uint32(1); d <= conquestDistrictsCount; d++ {
+			bid := a.ID*10 + d
+			canonical[bid] = struct{}{}
+			wantName := fmt.Sprintf("%s %s", a.Name, districtSuffixes[d-1])
+			b := s.territories[bid]
+			if b == nil {
+				s.territories[bid] = &TerritoryBlock{
+					ID:            bid,
+					AreaID:        a.ID,
+					DistrictID:    d,
+					SectionID:     1,
+					Name:          wantName,
+					OwnerTeamID:   0,
+					Durability:    defaultBlockDurability,
+					DefensePoints: 200,
+					UpdatedUnix:   nowUnix,
+				}
+				changed = true
+			} else {
+				if b.ID != bid || b.AreaID != a.ID || b.DistrictID != d || b.Name != wantName {
+					b.ID = bid
+					b.AreaID = a.ID
+					b.DistrictID = d
+					if b.SectionID == 0 {
+						b.SectionID = 1
+					}
+					b.Name = wantName
+					changed = true
+				}
+			}
+		}
+	}
+
+	// Collect any legacy blocks outside the canonical 8x3 layout (e.g. legacy DistrictID == 4).
+	var legacyIDs []uint32
+	for bid := range s.territories {
+		if _, ok := canonical[bid]; !ok {
+			legacyIDs = append(legacyIDs, bid)
+		}
+	}
+	if len(legacyIDs) > 0 {
+		sort.Slice(legacyIDs, func(i, j int) bool { return legacyIDs[i] < legacyIDs[j] })
+		for _, bid := range legacyIDs {
+			old := s.territories[bid]
+			if old != nil && old.OwnerTeamID != 0 {
+				// Preserve claimed ownership onto an unclaimed canonical slot (prefer same AreaID).
+				var dst *TerritoryBlock
+				for d := uint32(1); d <= conquestDistrictsCount; d++ {
+					if cand := s.territories[old.AreaID*10+d]; cand != nil && cand.OwnerTeamID == 0 {
+						dst = cand
+						break
+					}
+				}
+				if dst == nil {
+					for _, a := range DefaultConquestAreas {
+						for d := uint32(1); d <= conquestDistrictsCount; d++ {
+							if cand := s.territories[a.ID*10+d]; cand != nil && cand.OwnerTeamID == 0 {
+								dst = cand
+								break
+							}
+						}
+						if dst != nil {
+							break
+						}
+					}
+				}
+				if dst != nil {
+					dst.OwnerTeamID = old.OwnerTeamID
+					dst.Durability = old.Durability
+					dst.DefensePoints = old.DefensePoints
+					dst.BattlesWon = old.BattlesWon
+					dst.BattlesLost = old.BattlesLost
+					dst.HasCustomDefense = old.HasCustomDefense
+					dst.CapturedUnix = old.CapturedUnix
+					dst.UpdatedUnix = old.UpdatedUnix
+					dst.LockedByTeamID = old.LockedByTeamID
+					dst.LockExpiresUnix = old.LockExpiresUnix
+					if blob, ok := s.landMemBlobs[bid]; ok && len(blob) > 0 {
+						s.landMemBlobs[dst.ID] = blob
+						if s.store != nil {
+							_ = s.store.saveBlob("land", dst.ID, blob)
+						}
+					}
+				}
+			}
+			delete(s.territories, bid)
+			delete(s.landMemBlobs, bid)
+			if s.store != nil {
+				s.store.deleteBlob("land", bid)
+			}
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *Server) findBlockLocked(areaID, districtID, blockID uint32) *TerritoryBlock {
@@ -291,29 +397,73 @@ func (s *Server) buildWorldDataForAreaMenuLocked(worldID uint32, now time.Time) 
 	areas := make([]AreaDataForAreaMenu, 0, len(DefaultConquestAreas))
 	for _, spec := range DefaultConquestAreas {
 		counts := make(map[uint32]int)
+		teamPts := make(map[uint32]uint64)
 		total := 0
-		districts := make([]DistrictDataForAreaMenu, 0, 4)
+		areaBlocks := make([]*TerritoryBlock, 0, conquestDistrictsCount)
 		for _, b := range s.sortedBlocksLocked() {
 			if b.AreaID != spec.ID {
 				continue
 			}
+			areaBlocks = append(areaBlocks, b)
 			total++
 			counts[b.OwnerTeamID]++
-			var ranks []DistrictRankingInfo
 			if b.OwnerTeamID != 0 {
+				teamPts[b.OwnerTeamID] += uint64(b.DefensePoints + b.BattlesWon*100)
+			}
+		}
+
+		// Compute top-3 area team rankings (func_00FE4A3C reads District 3's top-3 slots as Area Leaders).
+		type rankAcc struct {
+			teamID uint32
+			blocks int
+			points uint64
+		}
+		areaAcc := make([]rankAcc, 0, len(teamPts))
+		for tid, pts := range teamPts {
+			areaAcc = append(areaAcc, rankAcc{teamID: tid, blocks: counts[tid], points: pts})
+		}
+		sort.Slice(areaAcc, func(i, j int) bool {
+			if areaAcc[i].blocks != areaAcc[j].blocks {
+				return areaAcc[i].blocks > areaAcc[j].blocks
+			}
+			if areaAcc[i].points != areaAcc[j].points {
+				return areaAcc[i].points > areaAcc[j].points
+			}
+			return areaAcc[i].teamID < areaAcc[j].teamID
+		})
+		areaTopRanks := make([]DistrictRankingInfo, 0, 3)
+		for i, ra := range areaAcc {
+			if i >= 3 {
+				break
+			}
+			tname, _ := s.teamNameAndTagLocked(ra.teamID)
+			areaTopRanks = append(areaTopRanks, DistrictRankingInfo{
+				F1: ra.teamID,
+				F2: []byte(tname),
+				F3: ra.points,
+				F4: uint32(i + 1),
+			})
+		}
+
+		districts := make([]DistrictDataForAreaMenu, 0, len(areaBlocks))
+		for _, b := range areaBlocks {
+			var ranks []DistrictRankingInfo
+			if b.DistrictID == conquestDistrictsCount {
+				ranks = areaTopRanks
+			} else if b.OwnerTeamID != 0 {
 				tname, _ := s.teamNameAndTagLocked(b.OwnerTeamID)
 				ranks = append(ranks, DistrictRankingInfo{
-					F1: 1,
+					F1: b.OwnerTeamID,
 					F2: []byte(tname),
 					F3: uint64(b.DefensePoints + b.BattlesWon*100),
-					F4: b.OwnerTeamID,
+					F4: 1,
 				})
 			}
 			districts = append(districts, DistrictDataForAreaMenu{
 				F1: DistrictInfo{
-					F1: b.DistrictID,
+					F1: worldID,
 					F2: spec.ID,
-					F3: b.ID,
+					F3: b.DistrictID,
 					F4: b.OwnerTeamID,
 					F5: b.Durability,
 					F6: b.DefensePoints,
@@ -344,15 +494,15 @@ func (s *Server) buildWorldDataForAreaMenuLocked(worldID uint32, now time.Time) 
 		})
 		areas = append(areas, AreaDataForAreaMenu{
 			F1: AreaInfo{
-				F1: spec.ID,
-				F2: worldID,
+				F1: worldID,
+				F2: spec.ID,
 				F3: topTeam,
 				F4: []byte(spec.Name),
 				F5: occs,
 				F6: uint32(total),
 				F7: uint32(topCount),
 				F8: 0,
-				F9: []uint32{spec.ID},
+				F9: uint32(total),
 			},
 			F2: districts,
 		})
@@ -492,7 +642,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				if b.OwnerTeamID != teamID {
 					continue
 				}
-				if q.F4 != 0 && b.AreaID != q.F4 {
+				if q.F4 >= 1 && q.F4 <= uint32(len(DefaultConquestAreas)) && b.AreaID != q.F4 {
 					continue
 				}
 				capT := now
@@ -514,14 +664,14 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 					F4:  b.ID,
 					F5:  b.Durability,
 					F6:  b.DefensePoints,
-					F7:  dateTimeFrom(capT),
+					F7:  normalizeUpdateDateInfo(UpdateDateInfo{F4: dateTimeFrom(updT)}),
 					F8:  b.BattlesWon,
 					F9:  b.BattlesLost,
 					F10: 1,
 					F11: boolToU32(b.HasCustomDefense),
 					F12: 1,
 					F13: lockState,
-					F14: normalizeUpdateDateInfo(UpdateDateInfo{F4: dateTimeFrom(updT)}),
+					F14: dateTimeFrom(capT),
 				})
 			}
 		}

@@ -15,11 +15,14 @@ type OccupationInfo struct {
 	Unknown []Field
 }
 
-// DistrictInfo::IsInitialized (mask 0x7F) requires F1..F7.
+// DistrictInfo::IsInitialized (0x01806AB0, mask 0x7F) requires F1..F7.
+// Verified against RPC 1088 adapter (0x018AB388) & func_00907398 (3 districts: 1..3):
+//
+//	F1 = WorldID (13), F2 = AreaID (1..8), F3 = DistrictID (1..3).
 type DistrictInfo struct {
-	F1      uint32 `pb:"1"`
-	F2      uint32 `pb:"2"`
-	F3      uint32 `pb:"3"`
+	F1      uint32 `pb:"1"` // worldID
+	F2      uint32 `pb:"2"` // areaID (1..8)
+	F3      uint32 `pb:"3"` // districtID (1..3)
 	F4      uint32 `pb:"4"`
 	F5      uint32 `pb:"5"`
 	F6      uint32 `pb:"6"`
@@ -27,12 +30,15 @@ type DistrictInfo struct {
 	Unknown []Field
 }
 
-// DistrictRankingInfo::IsInitialized (mask 0xF) requires F1..F4.
+// DistrictRankingInfo::IsInitialized (0x018041A8, mask 0xF) requires F1..F4.
+// Verified against func_00FB2428 & func_0090F91C:
+//
+//	F1 = TeamID, F2 = UTF-8 team name, F3 = points/score, F4 = rank (1..3).
 type DistrictRankingInfo struct {
-	F1      uint32 `pb:"1"`
-	F2      []byte `pb:"2"`
-	F3      uint64 `pb:"3"`
-	F4      uint32 `pb:"4"`
+	F1      uint32 `pb:"1"` // teamID
+	F2      []byte `pb:"2"` // teamName (UTF-8)
+	F3      uint64 `pb:"3"` // points/score
+	F4      uint32 `pb:"4"` // rank
 	Unknown []Field
 }
 
@@ -65,6 +71,9 @@ type RequestGetTeamOwnBlockInfoList struct {
 	Unknown []Field
 }
 
+// OwnTeamBlockInfo::MergePartialFromCodedStream (0x01810F10) & adapter (0x018A0FA8):
+//
+//	F7 (+0x20, tag 0x3A) = UpdateDateInfo, F14 (+0x3C, tag 0x72) = DateTime.
 type OwnTeamBlockInfo struct {
 	F1      uint32         `pb:"1"`  // areaID
 	F2      uint32         `pb:"2"`  // districtID
@@ -72,14 +81,14 @@ type OwnTeamBlockInfo struct {
 	F4      uint32         `pb:"4"`  // blockID
 	F5      uint32         `pb:"5"`  // durability
 	F6      uint32         `pb:"6"`  // defensePoints
-	F7      DateTime       `pb:"7"`  // capturedAt
+	F7      UpdateDateInfo `pb:"7"`  // lastUpdated
 	F8      uint32         `pb:"8"`  // wins
 	F9      uint32         `pb:"9"`  // losses
 	F10     uint32         `pb:"10"` // status
 	F11     uint32         `pb:"11"` // customFlags
 	F12     uint32         `pb:"12"` // territoryGrade
 	F13     uint32         `pb:"13"` // lockState
-	F14     UpdateDateInfo `pb:"14"` // lastUpdated
+	F14     DateTime       `pb:"14"` // capturedAt
 	Unknown []Field
 }
 

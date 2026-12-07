@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
@@ -67,20 +68,35 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("expected distinct team IDs, got %d and %d", uA.F3, uB.F3)
 	}
 
-	// 1. Area IDs & WorldDataForAreaMenu (7 ACV areas, 28 blocks)
+	// 1. Area IDs & WorldDataForAreaMenu (8 retail ACV areas, 3 districts each = 24 blocks, WorldID=13)
 	var areas AreaIDList
-	if err := UnmarshalProto(call(sA, 1010, RequestGetAreaIDList{F3: 1}), &areas); err != nil {
+	if err := UnmarshalProto(call(sA, 1010, RequestGetAreaIDList{F3: 13}), &areas); err != nil {
 		t.Fatal(err)
 	}
-	if len(areas.F1) != 7 {
-		t.Fatalf("expected 7 areas, got %d", len(areas.F1))
+	if len(areas.F1) != 8 {
+		t.Fatalf("expected 8 areas, got %d", len(areas.F1))
 	}
 	var wmenu WorldDataForAreaMenu
-	if err := UnmarshalProto(call(sA, 1088, RequestGetWorldDataForAreaMenu{F1: uA.F1, F2: 1}), &wmenu); err != nil {
+	if err := UnmarshalProto(call(sA, 1088, RequestGetWorldDataForAreaMenu{F1: uA.F1, F2: 13}), &wmenu); err != nil {
 		t.Fatal(err)
 	}
-	if len(wmenu.F2) != 7 || len(wmenu.F3) != 3 {
-		t.Fatalf("expected 7 areas and 3 grades, got %d / %d", len(wmenu.F2), len(wmenu.F3))
+	if wmenu.F1 != 13 || len(wmenu.F2) != 8 || len(wmenu.F3) != 3 {
+		t.Fatalf("expected world 13, 8 areas and 3 grades, got world=%d areas=%d grades=%d", wmenu.F1, len(wmenu.F2), len(wmenu.F3))
+	}
+	for i, ad := range wmenu.F2 {
+		wantAreaID := uint32(i + 1)
+		if ad.F1.F1 != 13 || ad.F1.F2 != wantAreaID || ad.F1.F9 != 3 {
+			t.Fatalf("area[%d] wire fields wrong: F1(world)=%d F2(area)=%d F9(scalar)=%d", i, ad.F1.F1, ad.F1.F2, ad.F1.F9)
+		}
+		if len(ad.F2) != 3 {
+			t.Fatalf("area %d expected 3 districts, got %d", wantAreaID, len(ad.F2))
+		}
+		for j, dd := range ad.F2 {
+			wantDistID := uint32(j + 1)
+			if dd.F1.F1 != 13 || dd.F1.F2 != wantAreaID || dd.F1.F3 != wantDistID {
+				t.Fatalf("area %d district[%d] wire fields wrong: %+v", wantAreaID, j, dd.F1)
+			}
+		}
 	}
 
 	// 2. Find attackable NPC block in Area 1 and lock via NPC Decisive Battle Lot
@@ -124,13 +140,24 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("expected victory reward, got %+v", reward)
 	}
 
-	// Verify Team A now owns the territory and Headline News recorded the capture
+	// Verify Team A now owns the territory (1087 F7=UpdateDateInfo, F14=DateTime) and 1088 DistrictRankingInfo F1=teamID
 	var own OwnTeamBlockInfoList
-	if err := UnmarshalProto(call(sA, 1087, RequestGetTeamOwnBlockInfoList{F1: uA.F1, F2: uA.F3, F3: 1}), &own); err != nil {
+	if err := UnmarshalProto(call(sA, 1087, RequestGetTeamOwnBlockInfoList{F1: uA.F1, F2: uA.F3, F3: 13}), &own); err != nil {
 		t.Fatal(err)
 	}
 	if len(own.F1) != 1 || own.F1[0].F4 != lot.F5 {
 		t.Fatalf("expected Team A to own block %d, got %+v", lot.F5, own.F1)
+	}
+	if own.F1[0].F7.F4.F1 < 2020 || own.F1[0].F14.F1 < 2020 {
+		t.Fatalf("OwnTeamBlockInfo F7(UpdateDateInfo)/F14(DateTime) not populated: F7=%+v F14=%+v", own.F1[0].F7, own.F1[0].F14)
+	}
+	var wmenuAfter WorldDataForAreaMenu
+	if err := UnmarshalProto(call(sA, 1088, RequestGetWorldDataForAreaMenu{F1: uA.F1, F2: 13}), &wmenuAfter); err != nil {
+		t.Fatal(err)
+	}
+	dist3Ranks := wmenuAfter.F2[0].F2[2].F2
+	if len(dist3Ranks) != 1 || dist3Ranks[0].F1 != uA.F3 || string(dist3Ranks[0].F2) != "Anatolia" || dist3Ranks[0].F4 != 1 {
+		t.Fatalf("expected Area 1 District 3 leader ranking F1=teamID(%d) F2=Anatolia F4=1, got %+v", uA.F3, dist3Ranks)
 	}
 	var newsIDs HeadlineNewsList
 	if err := UnmarshalProto(call(sA, 1128, RequestGetHeadlineNewsList{F1: 1}), &newsIDs); err != nil {
@@ -208,7 +235,7 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 	if len(snap.ActiveBosses) != 1 || snap.ActiveBosses[0].ID != 4 {
 		t.Fatalf("expected single overridden boss #4, got %+v", snap.ActiveBosses)
 	}
-	if snap.Conquest == nil || snap.Conquest.ClaimedBlocks != 1 || snap.Conquest.TotalBlocks != 28 {
+	if snap.Conquest == nil || snap.Conquest.ClaimedBlocks != 1 || snap.Conquest.TotalBlocks != 24 {
 		t.Fatalf("unexpected conquest status snapshot: %+v", snap.Conquest)
 	}
 
@@ -244,5 +271,100 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 	srv2.mu.Unlock()
 	if !bytes.Equal(gotBlob, defenseBlob) {
 		t.Fatalf("defense blob did not survive restart: got %q", gotBlob)
+	}
+}
+
+func TestLegacyConquestTerritoryMigration(t *testing.T) {
+	dir := t.TempDir()
+	key, err := LoadOrGenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := openWorldStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a legacy state.json with 7 areas x 4 districts (28 blocks), including a
+	// claimed legacy District 4 block (ID 14) with a custom defense layout blob and
+	// a claimed District 1 block (ID 21).
+	legacy := persistedState{
+		Version:    stateFileVersion,
+		WorldEpoch: "legacy-epoch",
+		NextPlayer: 1,
+		NextTeam:   1,
+		Players: map[string]persistedPlayer{
+			"raven": {Info: UserInfo{F1: 1, F2: []byte("Raven"), F3: 1}, Money: 50000},
+		},
+		Teams: map[uint32]TeamInfo{
+			1: {F1: 1, F3: []byte("Vanguard"), F4: []byte("VGD")},
+		},
+		Territories: make(map[uint32]TerritoryBlock, 28),
+	}
+	for a := uint32(1); a <= 7; a++ {
+		for d := uint32(1); d <= 4; d++ {
+			bid := a*10 + d
+			legacy.Territories[bid] = TerritoryBlock{
+				ID:            bid,
+				AreaID:        a,
+				DistrictID:    d,
+				SectionID:     1,
+				Name:          "Legacy Block",
+				Durability:    1000,
+				DefensePoints: 200,
+			}
+		}
+	}
+	b14 := legacy.Territories[14]
+	b14.OwnerTeamID = 1
+	b14.DefensePoints = 450
+	b14.HasCustomDefense = true
+	legacy.Territories[14] = b14
+	b21 := legacy.Territories[21]
+	b21.OwnerTeamID = 1
+	b21.BattlesWon = 3
+	legacy.Territories[21] = b21
+
+	blob14 := []byte("LEGACY-DEFENSE-BLOB-14")
+	if err := st.saveBlob("land", 14, blob14); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.saveState(legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	snap := srv.TerritoriesSnapshot()
+	if len(snap.Areas) != 8 || snap.TotalBlocks != 24 || snap.ClaimedBlocks != 2 {
+		t.Fatalf("migrated snapshot mismatch: areas=%d total=%d claimed=%d", len(snap.Areas), snap.TotalBlocks, snap.ClaimedBlocks)
+	}
+	if snap.Areas[0].Name != "Mining Sector" || snap.Areas[7].Name != "Urban Area" {
+		t.Fatalf("unexpected retail area names: first=%q last=%q", snap.Areas[0].Name, snap.Areas[7].Name)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if _, exists := srv.territories[14]; exists {
+		t.Fatal("legacy District 4 block 14 should have been removed")
+	}
+	if srv.territories[11] == nil || srv.territories[11].OwnerTeamID != 1 || !bytes.Equal(srv.landMemBlobs[11], blob14) {
+		t.Fatalf("claimed legacy block 14 did not migrate cleanly onto block 11: blk=%+v blob=%q", srv.territories[11], srv.landMemBlobs[11])
+	}
+	if srv.territories[21] == nil || srv.territories[21].OwnerTeamID != 1 || srv.territories[21].BattlesWon != 3 || srv.territories[21].Name != "Huge Canyon Alpha" {
+		t.Fatalf("claimed block 21 did not preserve ownership or rename: %+v", srv.territories[21])
+	}
+	if srv.ensureTerritoriesInitializedLocked(time.Now().UTC()) {
+		t.Fatal("second migration pass should be a no-op")
 	}
 }

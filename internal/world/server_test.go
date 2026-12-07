@@ -437,12 +437,12 @@ func TestWorldEndToEnd(t *testing.T) {
 	}
 	var worlds WorldIDList
 	decodeOK(t, 1043, g.call(0, 1043, RequestGetWorldIDList{}), &worlds)
-	if len(worlds.F1) != 1 || worlds.F1[0] != 1 {
+	if len(worlds.F1) != 1 || worlds.F1[0] != defaultConquestWorldID {
 		t.Fatalf("world IDs %v", worlds.F1)
 	}
 	var areas AreaIDList
 	decodeOK(t, 1010, g.call(0, 1010, RequestGetAreaIDList{}), &areas)
-	if len(areas.F1) != 7 || areas.F1[0] != 1 || areas.F1[6] != 7 {
+	if len(areas.F1) != 8 || areas.F1[0] != 1 || areas.F1[7] != 8 {
 		t.Fatalf("area IDs %v", areas.F1)
 	}
 	var missions AvailableBossMissionList
@@ -480,7 +480,7 @@ func TestWorldEndToEnd(t *testing.T) {
 	}
 	var areaMenu WorldDataForAreaMenu
 	decodeOK(t, 1088, g.call(0, 1088, RequestGetWorldDataForAreaMenu{F1: 1, F2: 13, F5: 16}), &areaMenu)
-	if areaMenu.F1 != 13 || len(areaMenu.F2) == 0 || areaMenu.F2[0].F1.F2 != 13 {
+	if areaMenu.F1 != 13 || len(areaMenu.F2) != 8 || areaMenu.F2[0].F1.F1 != 13 || areaMenu.F2[0].F1.F2 != 1 || areaMenu.F2[7].F1.F2 != 8 {
 		t.Fatalf("WorldDataForAreaMenu %+v", areaMenu)
 	}
 	var worldInfo WorldInfo

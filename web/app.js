@@ -967,7 +967,7 @@ function renderConquestMap(t) {
     return;
   }
 
-  const totalB = t.total_blocks || 28;
+  const totalB = t.total_blocks || 24;
   const claimedB = t.claimed_blocks || 0;
   const contestedB = t.contested || 0;
   $('tm-counts').textContent = contestedB > 0
@@ -979,7 +979,7 @@ function renderConquestMap(t) {
     card.className = 'sector-card' + (area.contested ? ' contested' : (area.claimed_blocks > 0 ? ' claimed' : ''));
     const hd = document.createElement('div'); hd.className = 'sector-hd';
     const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `SEC-0${area.id}`;
-    const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${area.claimed_blocks || 0}/${area.total_blocks || 4}`;
+    const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${area.claimed_blocks || 0}/${area.total_blocks || 3}`;
     hd.append(code, cnt);
 
     const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = area.name || `Sector ${area.id}`;

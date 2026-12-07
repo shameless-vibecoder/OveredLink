@@ -425,25 +425,50 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		s.sweepExpiredSessionsLocked(now)
-		counts := map[uint32]uint32{1: 0}
+		// AreaMatchingStatus.F2 is a protobuf enum accepting only 0..2 (func_017DB6B0);
+		// client adapter maps 1 -> 1 and !=1 -> 2, and func_01018760 filters mode 0 -> 1, mode 1 -> 2.
+		// Always emit all 8 retail ACV areas (1..8) with valid F2 enum values.
+		emitTypes := []uint32{1, 2}
+		if q.F2 == 1 {
+			emitTypes = []uint32{1}
+		} else if q.F2 >= 2 {
+			emitTypes = []uint32{2}
+		}
+		countsByType := map[uint32]map[uint32]uint32{
+			1: make(map[uint32]uint32, len(DefaultConquestAreas)),
+			2: make(map[uint32]uint32, len(DefaultConquestAreas)),
+		}
+		for _, spec := range DefaultConquestAreas {
+			countsByType[1][spec.ID] = 0
+			countsByType[2][spec.ID] = 0
+		}
 		for _, ms := range s.matchingSessions {
 			if q.F2 != 0 && ms.matchType != q.F2 {
 				continue
 			}
-			counts[ms.areaID]++
+			bucket := uint32(2)
+			if ms.matchType == 1 || (q.F2 == 0 && ms.matchType == 0) {
+				bucket = 1
+			}
+			if ms.areaID != 0 {
+				countsByType[bucket][ms.areaID]++
+			}
 		}
-		areas := make([]uint32, 0, len(counts))
-		for aid := range counts {
-			areas = append(areas, aid)
-		}
-		sort.Slice(areas, func(i, j int) bool { return areas[i] < areas[j] })
-		out := make([]AreaMatchingStatus, 0, len(areas))
-		for _, aid := range areas {
-			out = append(out, AreaMatchingStatus{
-				F1: aid,
-				F2: q.F2,
-				F3: counts[aid],
-			})
+		out := make([]AreaMatchingStatus, 0, len(DefaultConquestAreas)*len(emitTypes))
+		for _, mt := range emitTypes {
+			counts := countsByType[mt]
+			areas := make([]uint32, 0, len(counts))
+			for aid := range counts {
+				areas = append(areas, aid)
+			}
+			sort.Slice(areas, func(i, j int) bool { return areas[i] < areas[j] })
+			for _, aid := range areas {
+				out = append(out, AreaMatchingStatus{
+					F1: aid,
+					F2: int32(mt),
+					F3: counts[aid],
+				})
+			}
 		}
 		return marshalOK(AreaMatchingStatusList{F1: out}), false, true
 	}

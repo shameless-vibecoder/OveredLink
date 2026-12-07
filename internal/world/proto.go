@@ -830,6 +830,11 @@ func (m *RequestGetWorldDataForAreaMenu) UnmarshalBinary(b []byte) error {
 	return UnmarshalProto(b, m)
 }
 
+// AreaInfo::MergePartialFromCodedStream (0x0180AF60, mask 0x1FF except repeated F5)
+// and RPC 1088 adapter (0x018AB388):
+//
+//	F1 = WorldID (13 on BLUS30516), F2 = AreaID (1..8 -> client 100..107 via +99),
+//	F9 = scalar uint32 (NOT repeated).
 type AreaInfo struct {
 	F1      uint32           `pb:"1"`
 	F2      uint32           `pb:"2"`
@@ -839,7 +844,7 @@ type AreaInfo struct {
 	F6      uint32           `pb:"6"`
 	F7      uint32           `pb:"7"`
 	F8      uint32           `pb:"8"`
-	F9      []uint32         `pb:"9"`
+	F9      uint32           `pb:"9"`
 	Unknown []Field
 }
 

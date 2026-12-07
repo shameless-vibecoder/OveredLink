@@ -1286,7 +1286,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if !decode(&q) {
 			return rpcError(), false
 		}
-		return marshalOK(WorldIDList{F1: []uint32{1}}), false
+		return marshalOK(WorldIDList{F1: []uint32{defaultConquestWorldID}}), false
 	case 1044:
 		var q RequestGetWorldInfo
 		if !decode(&q) {
@@ -1296,7 +1296,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		// including nested DateTime submessages F2, F3, and F6.
 		worldID := q.F1
 		if worldID == 0 {
-			worldID = 1
+			worldID = defaultConquestWorldID
 		}
 		now := time.Now().UTC()
 		if s.ensureSeasonCurrentLocked(now) {

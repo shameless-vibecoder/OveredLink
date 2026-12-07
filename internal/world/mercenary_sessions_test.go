@@ -200,17 +200,31 @@ func TestPhase2BattleAndMatchingSessionsBridgedToRPCN(t *testing.T) {
 
 	st, body = callRPCTest(t, srv, "GuestPilot", 1160, RequestGetAreaMatchingStatus{F1: 1, F2: 3})
 	var ams AreaMatchingStatusList
-	if st != 0 || UnmarshalProto(body, &ams) != nil || len(ams.F1) < 2 {
-		t.Fatalf("AreaMatchingStatusList mismatch: st=%d list=%+v", st, ams.F1)
+	if st != 0 || UnmarshalProto(body, &ams) != nil || len(ams.F1) != 8 {
+		t.Fatalf("AreaMatchingStatusList mismatch: st=%d len=%d list=%+v", st, len(ams.F1), ams.F1)
 	}
 	foundArea2 := false
 	for _, a := range ams.F1 {
+		if a.F2 > 2 {
+			t.Fatalf("AreaMatchingStatus.F2 must be a valid protobuf enum <=2, got %+v", a)
+		}
 		if a.F1 == 2 && a.F3 == 1 {
 			foundArea2 = true
 		}
 	}
 	if !foundArea2 {
 		t.Fatalf("Area 2 active matching session not reported: %+v", ams.F1)
+	}
+	// Request with F2=0 returns all 8 areas for both valid mode enums (1 and 2).
+	st, body = callRPCTest(t, srv, "GuestPilot", 1160, RequestGetAreaMatchingStatus{F1: 1, F2: 0})
+	var amsAll AreaMatchingStatusList
+	if st != 0 || UnmarshalProto(body, &amsAll) != nil || len(amsAll.F1) != 16 {
+		t.Fatalf("AreaMatchingStatusList(F2=0) mismatch: st=%d len=%d", st, len(amsAll.F1))
+	}
+	for _, a := range amsAll.F1 {
+		if a.F1 < 1 || a.F1 > 8 || (a.F2 != 1 && a.F2 != 2) {
+			t.Fatalf("invalid AreaMatchingStatus entry: %+v", a)
+		}
 	}
 
 	if srv.StatusSnapshot().ActiveSessions != 2 {

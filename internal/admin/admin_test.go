@@ -224,8 +224,8 @@ func TestAdminCLIFlowsAndExitCodes(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &tresp); err != nil {
 		t.Fatalf("territories json: %v", err)
 	}
-	if tresp.Detail.Conquest.TotalBlocks != 28 {
-		t.Fatalf("expected 28 conquest blocks, got %d", tresp.Detail.Conquest.TotalBlocks)
+	if tresp.Detail.Conquest.TotalBlocks != 24 {
+		t.Fatalf("expected 24 conquest blocks, got %d", tresp.Detail.Conquest.TotalBlocks)
 	}
 	code, _, errOut = runCLI(t, adm, "world", "territories", "reset", "--yes")
 	if code != ExitOK {
