@@ -656,3 +656,168 @@ func TestWebPortalNewEndpoints(t *testing.T) {
 		t.Fatalf("unexpected leaderboard snapshot: %+v", lb)
 	}
 }
+
+func TestRPCNWebPortalInGameCoexistenceAndFallback(t *testing.T) {
+	// Fake TCP RPCN that always rejects Login with AlreadyLoggedIn (code 6), simulating active in-game play.
+	fakeTCP := startFakeRPCN(t)
+	fakeTCP.mu.Lock()
+	fakeTCP.forceBusy = true
+	fakeTCP.mu.Unlock()
+
+	var (
+		mu         sync.Mutex
+		portalMode = "ok"
+		friends    = []rpcnFriendView{{Username: "ChiefACV", Online: true, Title: "ARMORED CORE V"}}
+		reqSent    = []string{}
+		portalHits = 0
+	)
+	portalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		portalHits++
+		if portalMode == "stock_empty" {
+			// Stock unpatched rpcn StatServer replies 200 with empty body on POST.
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(r.Body)
+		parts := bytes.Split(bytes.TrimSuffix(raw.Bytes(), []byte{0}), []byte{0})
+		if len(parts) != 3 {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":1}`))
+			return
+		}
+		user, pass, third := string(parts[0]), string(parts[1]), string(parts[2])
+		if pass != "Secret123" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":8}`))
+			return
+		}
+		if portalMode == "need_token" && third == "" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":9}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/rpcn_stats/web/login":
+			// ok
+		case "/rpcn_stats/web/friends/add":
+			reqSent = append(reqSent, third)
+		case "/rpcn_stats/web/friends/remove":
+			var kept []rpcnFriendView
+			for _, f := range friends {
+				if f.Username != third {
+					kept = append(kept, f)
+				}
+			}
+			friends = kept
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"account": rpcnWebSession{
+				Username:    user,
+				OnlineName:  user,
+				UserID:      42,
+				Friends:     friends,
+				ReqSent:     reqSent,
+				ReqReceived: []string{},
+			},
+		})
+	}))
+	defer portalSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.RPCNAddr = fakeTCP.ln.Addr().String()
+	cfg.RPCNTLSName = "127.0.0.1"
+	cfg.RPCNInsecureTLS = true
+	// Auto-derive /web from RPCNPeersURL ending with /map_peers!
+	cfg.RPCNPeersURL = portalSrv.URL + "/rpcn_stats/map_peers"
+
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+
+	doPost := func(path string, payload any, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+		req.RemoteAddr = "127.0.0.1:42001"
+		req.Host = "overed.link"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "https://overed.link")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Non-loopback RPCNPortalURL must be rejected (never POST credentials off-box over HTTP).
+	if isLoopbackPortalURL("http://203.0.113.10:31314/rpcn_stats/web") {
+		t.Fatal("non-loopback portal URL must not be accepted")
+	}
+	if !isLoopbackPortalURL(portalSrv.URL + "/rpcn_stats/web") {
+		t.Fatal("loopback portal URL should be accepted")
+	}
+
+	// 2. Web login succeeds while in-game (TCP RPCN forceBusy=true is bypassed cleanly!).
+	rec := doPost("/api/rpcn/login", map[string]string{
+		"username": "RavenOne", "password": "Secret123",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("in-game web login failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("expected session cookie")
+	}
+
+	// 3. Add friend & remove friend succeed while in-game via loopback portal bridge.
+	rec = doPost("/api/rpcn/friends/add", map[string]string{"username": "WhiteGlint"}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("in-game web friend add failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var addResp struct {
+		OK      bool           `json:"ok"`
+		Account rpcnWebSession `json:"account"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &addResp); err != nil || !addResp.OK || len(addResp.Account.ReqSent) != 1 || addResp.Account.ReqSent[0] != "WhiteGlint" {
+		t.Fatalf("unexpected addResp: %s", rec.Body.String())
+	}
+
+	rec = doPost("/api/rpcn/friends/remove", map[string]string{"username": "ChiefACV"}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("in-game web friend remove failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. First-time verification code (code 9) propagates need_token=true cleanly.
+	mu.Lock()
+	portalMode = "need_token"
+	mu.Unlock()
+	rec = doPost("/api/rpcn/login", map[string]string{"username": "RavenOne", "password": "Secret123"}, nil)
+	if rec.Code != http.StatusUnauthorized || !bytes.Contains(rec.Body.Bytes(), []byte(`"need_token":true`)) {
+		t.Fatalf("expected need_token on code 9, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Stock unpatched rpcn (empty 200 on POST) transparently falls back to TCP RPCN (returning code 6).
+	mu.Lock()
+	portalMode = "stock_empty"
+	mu.Unlock()
+	rec = doPost("/api/rpcn/login", map[string]string{"username": "RavenOne", "password": "Secret123"}, nil)
+	if rec.Code != http.StatusUnauthorized || !bytes.Contains(rec.Body.Bytes(), []byte("signed in elsewhere")) {
+		t.Fatalf("expected TCP fallback to report signed in elsewhere, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	hits := portalHits
+	mu.Unlock()
+	if hits < 5 {
+		t.Fatalf("expected loopback portal to be called, hits=%d", hits)
+	}
+}

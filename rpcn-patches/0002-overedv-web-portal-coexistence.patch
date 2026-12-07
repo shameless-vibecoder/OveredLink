@@ -1,0 +1,439 @@
+diff --git a/src/server/stat_server.rs b/src/server/stat_server.rs
+index 98b5ec6..78684ed 100644
+--- a/src/server/stat_server.rs
++++ b/src/server/stat_server.rs
+@@ -3,23 +3,26 @@ use std::convert::Infallible;
+ use std::fmt::Write;
+ use std::io;
+ use std::net::ToSocketAddrs;
++use std::pin::Pin;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicU32, Ordering};
+ 
++use hyper::body::Body;
+ use hyper::server::conn::http1;
+ use hyper::service::service_fn;
+-use hyper::{Method, Request, Response};
++use hyper::{Method, Request, Response, StatusCode};
+ use hyper_util::rt::TokioIo;
+-use parking_lot::Mutex;
++use parking_lot::{Mutex, RwLock};
+ use tokio::net::TcpListener;
+ use tracing::{info, warn};
+ 
+-use crate::Client;
++use crate::{Client, Config};
+ use crate::server::GameTracker;
+ use crate::server::Server;
+-use crate::server::client::{COMMUNICATION_ID_SIZE, ComId, TerminateWatch, com_id_to_string, is_valid_com_id_str};
+-use crate::server::database::Database;
++use crate::server::client::notifications::NotificationType;
++use crate::server::client::{COMMUNICATION_ID_SIZE, ClientSharedInfo, ComId, ErrorType, TerminateWatch, com_id_to_string, is_valid_com_id_str};
+ use crate::server::database::db_score::DbBoardInfo;
++use crate::server::database::{Database, DbError, FriendStatus, UserQueryResult, UserRelationships};
+ use crate::server::score_cache::{GetScoreResultCache, ScoresCache};
+ 
+ struct CachedResponse {
+@@ -71,6 +74,8 @@ pub struct StatServer {
+ 	term_watch: TerminateWatch,
+ 	path: String,
+ 	cache_life: u32,
++	config: Arc<RwLock<Config>>,
++	client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
+ 	game_tracker: Arc<GameTracker>,
+ 	score_cache: Arc<ScoresCache>,
+ 	db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
+@@ -83,13 +88,111 @@ fn sanitize_for_json(s: &str) -> String {
+ 		match c {
+ 			'"' => res.push_str("\\\""),
+ 			'\\' => res.push_str("\\\\"),
+-			'\x08' | '\x0C' | '\n' | '\r' | '\t' => {}
++			c if (c as u32) < 0x20 => {}
+ 			_ => res.push(c),
+ 		}
+ 	}
+ 	res
+ }
+ 
++async fn read_body_capped(mut body: hyper::body::Incoming, limit: usize) -> Result<Vec<u8>, ()> {
++	let mut out = Vec::new();
++	while let Some(frame_res) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
++		let frame = frame_res.map_err(|_| ())?;
++		if let Ok(data) = frame.into_data() {
++			if out.len().saturating_add(data.len()) > limit {
++				return Err(());
++			}
++			out.extend_from_slice(&data);
++		}
++	}
++	Ok(out)
++}
++
++fn split_cstrings(raw: &[u8], count: usize) -> Option<Vec<String>> {
++	let mut out = Vec::with_capacity(count);
++	let mut start = 0usize;
++	for _ in 0..count {
++		let rel_end = raw.get(start..)?.iter().position(|&b| b == 0)?;
++		let slice = &raw[start..start + rel_end];
++		let s = std::str::from_utf8(slice).ok()?.to_owned();
++		out.push(s);
++		start += rel_end + 1;
++	}
++	if start != raw.len() {
++		return None;
++	}
++	Some(out)
++}
++
++fn web_json_resp(status: StatusCode, body: String) -> Response<String> {
++	Response::builder()
++		.status(status)
++		.header("Content-Type", "application/json")
++		.header("Cache-Control", "no-store")
++		.body(body)
++		.unwrap()
++}
++
++fn web_code_resp(code: ErrorType) -> Response<String> {
++	web_json_resp(StatusCode::OK, format!("{{\"code\":{}}}", code as u8))
++}
++
++fn build_web_profile_json(
++	username: &str,
++	user_data: &UserQueryResult,
++	rels: &UserRelationships,
++	client_infos: &HashMap<i64, ClientSharedInfo>,
++) -> String {
++	let mut res = String::from("{\"code\":0,\"account\":{");
++	let _ = write!(
++		res,
++		"\"username\":\"{}\",\"online_name\":\"{}\",\"user_id\":{},\"friends\":[",
++		sanitize_for_json(username),
++		sanitize_for_json(&user_data.online_name),
++		user_data.user_id
++	);
++	for (i, (fid, fname)) in rels.friends.iter().enumerate() {
++		if i > 0 {
++			res.push(',');
++		}
++		let (online, title, status) = if let Some(ci) = client_infos.get(fid) {
++			let fi = ci.friend_info.read();
++			if let Some(ref p) = fi.presence {
++				(true, p.title.clone(), p.status.clone())
++			} else {
++				(true, String::new(), String::new())
++			}
++		} else {
++			(false, String::new(), String::new())
++		};
++		let _ = write!(
++			res,
++			"{{\"username\":\"{}\",\"online\":{},\"title\":\"{}\",\"status\":\"{}\"}}",
++			sanitize_for_json(fname),
++			if online { "true" } else { "false" },
++			sanitize_for_json(&title),
++			sanitize_for_json(&status)
++		);
++	}
++	res.push_str("],\"requests_sent\":[");
++	for (i, (_, rname)) in rels.friend_requests.iter().enumerate() {
++		if i > 0 {
++			res.push(',');
++		}
++		let _ = write!(res, "\"{}\"", sanitize_for_json(rname));
++	}
++	res.push_str("],\"requests_received\":[");
++	for (i, (_, rname)) in rels.friend_requests_received.iter().enumerate() {
++		if i > 0 {
++			res.push(',');
++		}
++		let _ = write!(res, "\"{}\"", sanitize_for_json(rname));
++	}
++	let _ = write!(res, "],\"blocked_count\":{}}}}}", rels.blocked.len());
++	res
++}
++
+ impl Server {
+ 	pub async fn start_stat_server(&self, term_watch: TerminateWatch, game_tracker: Arc<GameTracker>) -> io::Result<()> {
+ 		let (bind_addr, cache_life, path);
+@@ -100,6 +203,8 @@ impl Server {
+ 			path = format!("/{}", config.get_stat_server_path());
+ 		}
+ 
++		let config = self.config.clone();
++		let client_infos = self.client_infos.clone();
+ 		let score_cache = self.score_cache.clone();
+ 		let db_pool = self.db_pool.clone();
+ 
+@@ -116,7 +221,7 @@ impl Server {
+ 
+ 			info!("Stat server now waiting for connections on {}", str_addr);
+ 
+-			let mut stat_server = StatServer::new(listener, term_watch, path, cache_life, game_tracker, score_cache, db_pool);
++			let mut stat_server = StatServer::new(listener, term_watch, path, cache_life, config, client_infos, game_tracker, score_cache, db_pool);
+ 
+ 			tokio::task::spawn(async move {
+ 				stat_server.server_proc().await;
+@@ -133,6 +238,8 @@ impl StatServer {
+ 		term_watch: TerminateWatch,
+ 		path: String,
+ 		cache_life: u32,
++		config: Arc<RwLock<Config>>,
++		client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
+ 		game_tracker: Arc<GameTracker>,
+ 		score_cache: Arc<ScoresCache>,
+ 		db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
+@@ -142,6 +249,8 @@ impl StatServer {
+ 			term_watch,
+ 			path,
+ 			cache_life,
++			config,
++			client_infos,
+ 			game_tracker,
+ 			score_cache,
+ 			db_pool,
+@@ -163,19 +272,22 @@ impl StatServer {
+ 					}
+ 
+ 					let (stream, peer_addr) = accept_res.unwrap();
++					let is_loopback = peer_addr.ip().is_loopback();
+ 					let io = TokioIo::new(stream);
+ 
+ 					info!("Stat: new client from {}", peer_addr);
+ 					{
+ 						let path = self.path.clone();
+ 						let cache_life = self.cache_life;
++						let config = self.config.clone();
++						let client_infos = self.client_infos.clone();
+ 						let game_tracker = self.game_tracker.clone();
+ 						let score_cache = self.score_cache.clone();
+ 						let db_pool = self.db_pool.clone();
+ 						let json_cache = self.json_cache.clone();
+ 
+ 						tokio::task::spawn(async move {
+-							if let Err(err) = http1::Builder::new().keep_alive(false).serve_connection(io, service_fn(|r| StatServer::handle_stat_server_req(r, &path, cache_life, game_tracker.clone(), score_cache.clone(), db_pool.clone(), json_cache.clone()))).await {
++							if let Err(err) = http1::Builder::new().keep_alive(false).serve_connection(io, service_fn(|r| StatServer::handle_stat_server_req(r, is_loopback, &path, cache_life, config.clone(), client_infos.clone(), game_tracker.clone(), score_cache.clone(), db_pool.clone(), json_cache.clone()))).await {
+ 								warn!("Stat: Error serving connection: {}", err);
+ 							}
+ 						});
+@@ -387,15 +499,220 @@ impl StatServer {
+ 		Ok(cached.cached_response.lock().clone())
+ 	}
+ 
++	async fn handle_web_login(
++		req: Request<hyper::body::Incoming>,
++		config: Arc<RwLock<Config>>,
++		client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
++		db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
++	) -> Result<Response<String>, Infallible> {
++		let Ok(raw) = read_body_capped(req.into_body(), 4096).await else {
++			return Ok(web_code_resp(ErrorType::Malformed));
++		};
++		let Some(parts) = split_cstrings(&raw, 3) else {
++			return Ok(web_code_resp(ErrorType::Malformed));
++		};
++		let (login, password, token) = (parts[0].clone(), parts[1].clone(), parts[2].clone());
++		let check_token = config.read().is_email_validated();
++
++		let db_res = tokio::task::spawn_blocking(move || -> Result<(String, UserQueryResult, UserRelationships), ErrorType> {
++			let conn = db_pool.get().map_err(|_| ErrorType::DbFail)?;
++			let db = Database::new(conn);
++			let user_data = db.check_user(&login, &password, &token, check_token).map_err(|e| match e {
++				DbError::Empty => ErrorType::LoginInvalidUsername,
++				DbError::WrongPass => ErrorType::LoginInvalidPassword,
++				DbError::WrongToken => ErrorType::LoginInvalidToken,
++				_ => ErrorType::LoginError,
++			})?;
++			if user_data.banned {
++				return Err(ErrorType::Unauthorized);
++			}
++			if db.get_user_id(&login).is_err() {
++				return Err(ErrorType::LoginInvalidUsername);
++			}
++			let canon_name = db.get_username(user_data.user_id).unwrap_or(login);
++			let rels = db.get_relationships(user_data.user_id).map_err(|_| ErrorType::DbFail)?;
++			let _ = db.update_login_time(user_data.user_id);
++			Ok((canon_name, user_data, rels))
++		})
++		.await;
++
++		let (canon_name, user_data, rels) = match db_res {
++			Ok(Ok(v)) => v,
++			Ok(Err(code)) => return Ok(web_code_resp(code)),
++			Err(_) => return Ok(web_code_resp(ErrorType::DbFail)),
++		};
++
++		let body = {
++			let ci = client_infos.read();
++			build_web_profile_json(&canon_name, &user_data, &rels, &ci)
++		};
++		Ok(web_json_resp(StatusCode::OK, body))
++	}
++
++	async fn handle_web_friend(
++		req: Request<hyper::body::Incoming>,
++		config: Arc<RwLock<Config>>,
++		client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
++		db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
++		is_add: bool,
++	) -> Result<Response<String>, Infallible> {
++		let Ok(raw) = read_body_capped(req.into_body(), 4096).await else {
++			return Ok(web_code_resp(ErrorType::Malformed));
++		};
++		let Some(parts) = split_cstrings(&raw, 3) else {
++			return Ok(web_code_resp(ErrorType::Malformed));
++		};
++		let (login, password, target) = (parts[0].clone(), parts[1].clone(), parts[2].clone());
++		let check_token = config.read().is_email_validated();
++
++		let db_res = tokio::task::spawn_blocking(
++			move || -> Result<(String, UserQueryResult, i64, String, bool, UserRelationships), ErrorType> {
++				let conn = db_pool.get().map_err(|_| ErrorType::DbFail)?;
++				let db = Database::new(conn);
++				let user_data = db.check_user(&login, &password, "", check_token).map_err(|e| match e {
++					DbError::Empty => ErrorType::LoginInvalidUsername,
++					DbError::WrongPass => ErrorType::LoginInvalidPassword,
++					DbError::WrongToken => ErrorType::LoginInvalidToken,
++					_ => ErrorType::LoginError,
++				})?;
++				if user_data.banned {
++					return Err(ErrorType::Unauthorized);
++				}
++				let canon_user = db.get_username(user_data.user_id).unwrap_or(login);
++				let friend_user_id = db.get_user_id(&target).map_err(|_| ErrorType::NotFound)?;
++				if friend_user_id == user_data.user_id {
++					return Err(ErrorType::InvalidInput);
++				}
++				let canon_friend = db.get_username(friend_user_id).unwrap_or(target);
++
++				let became_mutual;
++				if is_add {
++					match db.get_rel_status(user_data.user_id, friend_user_id) {
++						Ok((mut status_user, status_friend)) => {
++							if (status_user & (FriendStatus::Blocked as u8)) != 0 || (status_friend & (FriendStatus::Blocked as u8)) != 0 {
++								return Err(ErrorType::Blocked);
++							}
++							if (status_user & (FriendStatus::Friend as u8)) != 0 {
++								return Err(ErrorType::AlreadyFriend);
++							}
++							status_user |= FriendStatus::Friend as u8;
++							db.set_rel_status(user_data.user_id, friend_user_id, status_user, status_friend).map_err(|_| ErrorType::DbFail)?;
++							became_mutual = (status_friend & (FriendStatus::Friend as u8)) != 0;
++						}
++						Err(DbError::Empty) => {
++							db.set_rel_status(user_data.user_id, friend_user_id, FriendStatus::Friend as u8, 0).map_err(|_| ErrorType::DbFail)?;
++							became_mutual = false;
++						}
++						Err(_) => return Err(ErrorType::DbFail),
++					}
++				} else {
++					became_mutual = false;
++					match db.get_rel_status(user_data.user_id, friend_user_id) {
++						Ok((mut status_user, mut status_friend)) => {
++							if ((status_user & (FriendStatus::Friend as u8)) | (status_friend & (FriendStatus::Friend as u8))) == 0 {
++								return Err(ErrorType::NotFound);
++							}
++							status_user &= !(FriendStatus::Friend as u8);
++							status_friend &= !(FriendStatus::Friend as u8);
++							db.set_rel_status(user_data.user_id, friend_user_id, status_user, status_friend).map_err(|_| ErrorType::DbFail)?;
++						}
++						Err(DbError::Empty) => return Err(ErrorType::NotFound),
++						Err(_) => return Err(ErrorType::DbFail),
++					}
++				}
++
++				let rels = db.get_relationships(user_data.user_id).map_err(|_| ErrorType::DbFail)?;
++				Ok((canon_user, user_data, friend_user_id, canon_friend, became_mutual, rels))
++			},
++		)
++		.await;
++
++		let (canon_user, user_data, friend_user_id, canon_friend, became_mutual, rels) = match db_res {
++			Ok(Ok(v)) => v,
++			Ok(Err(code)) => return Ok(web_code_resp(code)),
++			Err(_) => return Ok(web_code_resp(ErrorType::DbFail)),
++		};
++
++		// Propagate live friend updates & notifications to active in-game sessions without disrupting them.
++		let mut to_send: Vec<(tokio::sync::mpsc::Sender<Vec<u8>>, Vec<u8>)> = Vec::new();
++		let body = {
++			let ci = client_infos.read();
++			let self_info = ci.get(&user_data.user_id);
++			let friend_info = ci.get(&friend_user_id);
++			let self_online = self_info.is_some();
++			let friend_online = friend_info.is_some();
++
++			if is_add {
++				if became_mutual {
++					if let Some(si) = self_info {
++						si.friend_info.write().friends.insert(friend_user_id, canon_friend.clone());
++						to_send.push((si.channel.clone(), Client::create_new_friend_notification(&canon_friend, friend_online)));
++					}
++					if let Some(fi) = friend_info {
++						fi.friend_info.write().friends.insert(user_data.user_id, canon_user.clone());
++						to_send.push((fi.channel.clone(), Client::create_new_friend_notification(&canon_user, self_online)));
++					}
++				} else if let Some(fi) = friend_info {
++					let mut n_msg = canon_user.as_bytes().to_vec();
++					n_msg.push(0);
++					to_send.push((fi.channel.clone(), Client::create_notification(NotificationType::FriendQuery, &n_msg)));
++				}
++			} else {
++				if let Some(si) = self_info {
++					si.friend_info.write().friends.remove(&friend_user_id);
++					let mut n_msg = canon_friend.as_bytes().to_vec();
++					n_msg.push(0);
++					to_send.push((si.channel.clone(), Client::create_notification(NotificationType::FriendLost, &n_msg)));
++				}
++				if let Some(fi) = friend_info {
++					fi.friend_info.write().friends.remove(&user_data.user_id);
++					let mut n_msg = canon_user.as_bytes().to_vec();
++					n_msg.push(0);
++					to_send.push((fi.channel.clone(), Client::create_notification(NotificationType::FriendLost, &n_msg)));
++				}
++			}
++
++			build_web_profile_json(&canon_user, &user_data, &rels, &ci)
++		};
++
++		for (ch, pkt) in to_send {
++			let _ = ch.send(pkt).await;
++		}
++		Ok(web_json_resp(StatusCode::OK, body))
++	}
++
+ 	async fn handle_stat_server_req(
+ 		req: Request<hyper::body::Incoming>,
++		is_loopback: bool,
+ 		path: &str,
+ 		cache_life: u32,
++		config: Arc<RwLock<Config>>,
++		client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
+ 		game_tracker: Arc<GameTracker>,
+ 		score_cache: Arc<ScoresCache>,
+ 		db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
+ 		json_cache: Arc<JsonCache>,
+ 	) -> Result<Response<String>, Infallible> {
++		if req.method() == Method::POST {
++			if !is_loopback {
++				return Ok(web_json_resp(StatusCode::FORBIDDEN, "{\"code\":23}".to_owned()));
++			}
++			let req_path = req.uri().path();
++			let web_login_path = format!("{}/web/login", path);
++			let web_add_path = format!("{}/web/friends/add", path);
++			let web_rem_path = format!("{}/web/friends/remove", path);
++			if req_path == web_login_path {
++				return StatServer::handle_web_login(req, config, client_infos, db_pool).await;
++			}
++			if req_path == web_add_path {
++				return StatServer::handle_web_friend(req, config, client_infos, db_pool, true).await;
++			}
++			if req_path == web_rem_path {
++				return StatServer::handle_web_friend(req, config, client_infos, db_pool, false).await;
++			}
++			return Ok(web_json_resp(StatusCode::NOT_FOUND, "".to_owned()));
++		}
++
+ 		if req.method() != Method::GET {
+ 			return Ok(Response::new("".to_owned()));
+ 		}

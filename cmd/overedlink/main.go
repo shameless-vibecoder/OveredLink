@@ -100,6 +100,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	fs.StringVar(&cfg.WebDir, "web-dir", "", "override embedded web UI directory")
 	fs.StringVar(&cfg.RPCNStatsURL, "rpcn-stats-url", "", "optional loopback RPCN stats URL")
 	fs.StringVar(&cfg.RPCNPeersURL, "rpcn-peers-url", "", "optional loopback RPCN peer list URL for map")
+	fs.StringVar(&cfg.RPCNPortalURL, "rpcn-portal-url", "", "optional loopback RPCN web-portal base URL for in-game coexistence (auto-derived from -rpcn-peers-url/-rpcn-stats-url)")
 	fs.StringVar(&cfg.RPCNAddr, "rpcn-addr", "", "optional RPCN host:port for web Pilot Card & friends")
 	fs.StringVar(&cfg.RPCNTLSName, "rpcn-tls-name", "", "optional TLS ServerName override when dialing -rpcn-addr")
 	fs.StringVar(&cfg.TrustedProxyCIDRs, "trusted-proxy-cidr", "127.0.0.1/32,::1/128", "trusted reverse-proxy CIDRs")

@@ -462,6 +462,8 @@ func rpcnErrorText(code byte) string {
 		return "Email provider is not accepted"
 	case 13:
 		return "An account with this email already exists"
+	case 23:
+		return "Account is suspended or unauthorized"
 	case 24:
 		return "Server database error"
 	case 25:
@@ -521,6 +523,123 @@ func rpcnEncodeCStrings(parts ...string) ([]byte, error) {
 		b.WriteByte(0)
 	}
 	return b.Bytes(), nil
+}
+
+func isLoopbackPortalURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// rpcnPortalBaseURL returns the loopback HTTP base URL for patched rpcn's
+// web-portal coexistence endpoints (POST .../web/{login,friends/add,friends/remove}),
+// allowing web sign-in and friend management while actively playing in-game.
+func (s *Server) rpcnPortalBaseURL() string {
+	if raw := strings.TrimRight(strings.TrimSpace(s.cfg.RPCNPortalURL), "/"); raw != "" {
+		if isLoopbackPortalURL(raw) {
+			return raw
+		}
+		return ""
+	}
+	if raw := strings.TrimSpace(s.cfg.RPCNPeersURL); strings.HasSuffix(raw, "/map_peers") {
+		derived := strings.TrimSuffix(raw, "/map_peers") + "/web"
+		if isLoopbackPortalURL(derived) {
+			return derived
+		}
+	}
+	if raw := strings.TrimSpace(s.cfg.RPCNStatsURL); strings.HasSuffix(raw, "/usage") {
+		derived := strings.TrimSuffix(raw, "/usage") + "/web"
+		if isLoopbackPortalURL(derived) {
+			return derived
+		}
+	}
+	return ""
+}
+
+var rpcnPortalHTTPClient = &http.Client{
+	Timeout: 10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// rpcnPortalCall invokes a loopback web-portal endpoint on patched rpcn.
+// If the RPCN server does not support the endpoint (404/405/empty body from stock rpcn),
+// handled is returned false so the caller cleanly falls back to public TCP RPCN.
+func (s *Server) rpcnPortalCall(ctx context.Context, suffix string, body []byte) (byte, rpcnWebSession, bool, error) {
+	base := s.rpcnPortalBaseURL()
+	if base == "" {
+		return 0, rpcnWebSession{}, false, nil
+	}
+	select {
+	case s.rpcnWeb.dialSem <- struct{}{}:
+		defer func() { <-s.rpcnWeb.dialSem }()
+	default:
+		return 0, rpcnWebSession{}, true, errors.New("server busy — retry in a moment")
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, base+suffix, bytes.NewReader(body))
+	if err != nil {
+		return 0, rpcnWebSession{}, false, nil
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	resp, err := rpcnPortalHTTPClient.Do(req)
+	if err != nil {
+		// Fall back to TCP RPCN if the loopback stats port is not reachable or disabled.
+		return 0, rpcnWebSession{}, false, nil
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusForbidden {
+		return 0, rpcnWebSession{}, false, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, rpcnMaxPacketBytes))
+	if err != nil {
+		return 0, rpcnWebSession{}, true, errors.New("failed reading RPCN portal reply")
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		// Stock upstream rpcn returns HTTP 200 with an empty body for unknown routes / POST.
+		return 0, rpcnWebSession{}, false, nil
+	}
+	var parsed struct {
+		Code    *byte           `json:"code"`
+		Account *rpcnWebSession `json:"account"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Code == nil {
+		return 0, rpcnWebSession{}, false, nil
+	}
+	if *parsed.Code != 0 {
+		return *parsed.Code, rpcnWebSession{}, true, nil
+	}
+	if parsed.Account == nil {
+		return 0, rpcnWebSession{}, true, errors.New("empty RPCN account profile")
+	}
+	acct := *parsed.Account
+	if acct.Friends == nil {
+		acct.Friends = []rpcnFriendView{}
+	}
+	if acct.ReqSent == nil {
+		acct.ReqSent = []string{}
+	}
+	if acct.ReqReceived == nil {
+		acct.ReqReceived = []string{}
+	}
+	if acct.OnlineName == "" {
+		acct.OnlineName = acct.Username
+	}
+	return 0, acct, true, nil
 }
 
 func (s *Server) rpcnCall(ctx context.Context, cmd uint16, body []byte) (byte, []byte, error) {
@@ -1078,10 +1197,31 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
 			return
 		}
-		code, rep, err := s.rpcnCall(r.Context(), rpcnCmdLogin, body)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
-			return
+		var (
+			code byte
+			sess rpcnWebSession
+		)
+		if pCode, pSess, handled, pErr := s.rpcnPortalCall(r.Context(), "/login", body); handled {
+			if pErr != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": pErr.Error()})
+				return
+			}
+			code = pCode
+			sess = pSess
+		} else {
+			var rep []byte
+			code, rep, err = s.rpcnCall(r.Context(), rpcnCmdLogin, body)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			if code == 0 {
+				sess, err = parseRPCNLoginProfile(req.Username, rep)
+				if err != nil {
+					writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "Failed reading account profile"})
+					return
+				}
+			}
 		}
 		if code != 0 {
 			if code == 9 {
@@ -1093,11 +1233,6 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 				return
 			}
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": rpcnErrorText(code)})
-			return
-		}
-		sess, err := parseRPCNLoginProfile(req.Username, rep)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "Failed reading account profile"})
 			return
 		}
 		oldTok := ""
@@ -1340,10 +1475,32 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many requests — wait a minute"})
 			return
 		}
-		code, updated, err := s.rpcnFriendOp(r.Context(), sess.Username, pass, cmd, target)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		var (
+			code    byte
+			updated rpcnWebSession
+		)
+		portalSuffix := "/friends/add"
+		if cmd == rpcnCmdRemoveFriend {
+			portalSuffix = "/friends/remove"
+		}
+		portalBody, encErr := rpcnEncodeCStrings(sess.Username, pass, target)
+		if encErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
 			return
+		}
+		if pCode, pSess, handled, pErr := s.rpcnPortalCall(r.Context(), portalSuffix, portalBody); handled {
+			if pErr != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": pErr.Error()})
+				return
+			}
+			code = pCode
+			updated = pSess
+		} else {
+			code, updated, err = s.rpcnFriendOp(r.Context(), sess.Username, pass, cmd, target)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 		}
 		if code != 0 {
 			if code == 6 {

@@ -19,6 +19,11 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
      usernames, no user IDs, no disk writes) so `overedv-server` can fold OVERED
      pilots into the same 2° (~220 km) coarse RAM-only map view as Unranked pilots.
 
+- `0002-overedv-web-portal-coexistence.patch`:
+  - Adds loopback-only web-portal coexistence endpoints (`POST /<StatServerPath>/web/login`, `POST /<StatServerPath>/web/friends/add`, `POST /<StatServerPath>/web/friends/remove`) on `StatServer`, enforcing `peer_addr.ip().is_loopback()`.
+  - Allows pilots to sign into `overed.link` and add/accept/remove friends **while actively logged into OveredV or RPCS3** without triggering `LoginAlreadyLoggedIn` (`"Account is currently signed in elsewhere"`), kicking the active game session, or flashing phantom Online/Offline status changes to friends.
+  - Propagates live `FriendNew` / `FriendQuery` / `FriendLost` notifications directly to active in-game sessions when friends are updated via the web portal.
+
 ## Building From Source
 
 ```bash
@@ -26,5 +31,6 @@ git clone https://github.com/RipleyTom/rpcn.git
 cd rpcn
 git checkout 7a3c3c4
 git apply /path/to/0001-overedv-onetime-verify-and-coarse-map.patch
+git apply /path/to/0002-overedv-web-portal-coexistence.patch
 cargo build --release
 ```

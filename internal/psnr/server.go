@@ -24,6 +24,7 @@ type Config struct {
 	WebDir              string
 	RPCNStatsURL        string
 	RPCNPeersURL        string
+	RPCNPortalURL       string
 	RPCNAddr            string
 	RPCNTLSName         string
 	RPCNInsecureTLS     bool
