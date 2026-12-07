@@ -653,17 +653,18 @@ footer{
           </div>
           <div id="conn-rpcs3" class="connect-pane">
             <ol class="step-list">
-              <li>Create an OveredLink callsign on the right and confirm your one-time email code.</li>
-              <li><b>Free Battle &amp; Friends:</b> RPCS3 → <b>Configuration → RPCN</b> → set Host to <code>v.overed.link</code> (port <code>31313</code>), set Network Status to <b>Connected</b>, and sign in.</li>
-              <li><b>World Mode (Optional):</b> Download the server RSA key (<a href="/api/world/pubkey" download="PublicKey.pem">PublicKey.pem</a>) and point your ACVSV server patch to <code>v.overed.link:50017</code>.</li>
+              <li>Create an OveredLink callsign on the right and confirm your one-time email code (separate from main public <code>np.rpcs3.net</code>).</li>
+              <li><b>OVERED Free Battle &amp; Friends:</b> RPCS3 → <b>Manage → Network Services → RPCN</b> (or <b>Configuration → RPCN</b> on older builds) → <b>Account → Add</b> host <code>v.overed.link:31313</code>. Then right-click <b>Armored Core V</b> → <b>Create / Change Custom Configuration → Network</b>: set <b>Network Status</b> to <code>Connected</code>, <b>PSN Status</b> to <code>RPCN</code>, and leave <b>IP/Hosts switches</b> empty → <b>Save custom configuration</b>.</li>
+              <li><b>OVERED World Mode (Optional):</b> Download <a href="/api/world/rpcs3-patch" download="overedlink_acv_world_patch.yml">overedlink_acv_world_patch.yml</a>, open <b>Manage → Game Patches</b>, drag and drop the file onto the Patch Manager window → <b>Import</b>, enable it for <code>BLUS30516 v01.03</code> → <b>Save</b>, and replace <code>PS3_GAME/USRDIR/system/publickey.pem</code> with <a href="/api/world/pubkey" download="publickey.pem">publickey.pem</a> (back up original first).</li>
+              <li><b>Independent Mode:</b> Not supported on RPCS3 (OveredV-only forced relay). Use <b>OVERED</b> above for full OveredV ↔ RPCS3 crossplay.</li>
             </ol>
             <div class="addr-list">
               <div class="addr-row">
                 <span class="addr-label">RPCS3 RPCN Host</span>
-                <span class="addr-pill">v.overed.link<button class="copy-btn" type="button" data-copy="v.overed.link">COPY</button></span>
+                <span class="addr-pill">v.overed.link:31313<button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button></span>
               </div>
               <div class="addr-row">
-                <span class="addr-label">World Gate (Optional)</span>
+                <span class="addr-label">World Mode Gate</span>
                 <span class="addr-pill">v.overed.link:50017<button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button></span>
               </div>
             </div>

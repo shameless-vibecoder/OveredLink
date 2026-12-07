@@ -32,6 +32,8 @@ type Config struct {
 	WorldTerritoriesFn  func() any
 	PilotLookupFn       func(name string) any
 	WorldPubKeyPEM      []byte
+	WorldPublicHost     string
+	WorldGatePort       uint16
 	TLSConfig           *tls.Config
 	IdleTimeout         time.Duration
 	MaxConnections      int

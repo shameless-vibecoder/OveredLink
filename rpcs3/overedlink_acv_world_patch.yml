@@ -1,0 +1,55 @@
+# OveredLink — Clean-Room RPCS3 World Mode Patch for Armored Core V (BLUS30516 v01.03)
+# License: MIT (zero copyrighted game bytes or Sony/FromSoftware assets)
+#
+# Usage in RPCS3 (0.0.43+):
+#   1. Open RPCS3 -> Manage -> Game Patches.
+#   2. Drag and drop this file (overedlink_acv_world_patch.yml) onto the Patch Manager window
+#      and click "Import" when prompted (do NOT overwrite your existing imported_patch.yml).
+#   3. Expand "Armored Core V [BLUS30516]" -> enable "OveredLink World Mode (v.overed.link:50017)" -> Save.
+#   4. Download publickey.pem from https://overed.link/api/world/pubkey
+#      and replace PS3_GAME/USRDIR/system/publickey.pem in your ACV disc folder
+#      (keep a backup copy of the original publickey.pem first!).
+#      No sys_ps3_network.properties edit is required — this patch skips it cleanly.
+#   5. Configure RPCS3 -> Manage -> Network Services -> RPCN (or Configuration -> RPCN on older builds):
+#        Click Account / Add Host -> Host: v.overed.link:31313
+#      (Dedicated OveredLink RPCN account — separate from main public np.rpcs3.net)
+#   6. Right-click Armored Core V -> Create Custom Configuration From Global Settings
+#      (or Change Custom Configuration if one already exists) -> Network:
+#        Network Status: Connected  |  PSN Status: RPCN  |  DNS: 8.8.8.8
+#        IP/Hosts switches: (leave empty)  |  Bind address: 0.0.0.0
+#      Click "Save custom configuration".
+#
+# Self-hosted servers: download your server's auto-generated patch directly from
+#   https://<your-host>/api/world/rpcs3-patch
+
+Version: 1.2
+
+PPU-040a3eb93914f221e07172b7b9b43581c6682d03:
+  "OveredLink World Mode (v.overed.link:50017)":
+    Games:
+      "Armored Core V":
+        BLUS30516: [ 01.03 ]
+    Author: OveredLink
+    Notes: "Re-enables Armored Core V v01.03 World Mode (S+0x98=1), skips disc sys_ps3_network.properties overlay, and redirects the ACVSV Gate to v.overed.link:50017. Requires replacing PS3_GAME/USRDIR/system/publickey.pem with publickey.pem from https://overed.link/api/world/pubkey (back up original first) and signing in to OveredLink RPCN (v.overed.link:31313)."
+    Patch Version: 1.1
+    Patch:
+      # Re-enable v01.03 World Mode gate flag (S+0x98 = 1) in func_0097F5D8 & func_0097F6BC
+      - [ be32, 0x0097f5f0, 0x90030098 ]
+      - [ be32, 0x0097f724, 0x913d0098 ]
+      # Skip retail disc sys_ps3_network.properties overlay in func_0024D960 (bl -> nop)
+      # so the patched EBOOT defaults below take effect without editing disc .properties files.
+      - [ be32, 0x0024ea0c, 0x60000000 ]
+      # Skip Network.EnvironmentID fallback (reuses port ptr r26 in func_0024D960) so EnvironmentID stays 0.
+      - [ be32, 0x0024ede8, 0x60000000 ]
+      # Redirect default ACVGameServer.IP (UTF-16BE, 56B slot) -> "v.overed.link\0"
+      - [ be32, 0x01926178, 0x0076002e ]
+      - [ be32, 0x0192617c, 0x006f0076 ]
+      - [ be32, 0x01926180, 0x00650072 ]
+      - [ be32, 0x01926184, 0x00650064 ]
+      - [ be32, 0x01926188, 0x002e006c ]
+      - [ be32, 0x0192618c, 0x0069006e ]
+      - [ be32, 0x01926190, 0x006b0000 ]
+      # Redirect default ACVGameServer.Port (UTF-16BE, 16B slot) -> "50017\0"
+      - [ be32, 0x019261d8, 0x00350030 ]
+      - [ be32, 0x019261dc, 0x00300031 ]
+      - [ be32, 0x019261e0, 0x00370000 ]

@@ -80,7 +80,7 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	if st, _ := callRPCTest(t, srv, "Bravo", 1041, ModifyLeaderChangableTeamInfo{F1: 1, F22: []byte("hacked")}); st == 0 {
 		t.Fatal("non-leader modified leader-only team info")
 	}
-	if st, _ := callRPCTest(t, srv, "Bravo", 1036, SwitchTeamLeader{F1: 1, F3: 2}); st == 0 {
+	if st, _ := callRPCTest(t, srv, "Bravo", 1036, SwitchTeamLeader{F1: 1, F2: 2, F3: 2}); st == 0 {
 		t.Fatal("non-leader switched team leader")
 	}
 
@@ -97,16 +97,70 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 			t.Fatalf("unexpected TeamInfo: err=%v F17=%q F12=%+v", err, ti.F17, ti.F12)
 		}
 	}
-	if st, _ := callRPCTest(t, srv, "Bravo", 1066, RequestUpdateTeamMemberComment{F1: 1, F3: []byte("Bring sniper cannons")}); st != 0 {
+	if st, _ := callRPCTest(t, srv, "Bravo", 1066, RequestUpdateTeamMemberComment{F1: 2, F2: 1, F3: []byte("Bring sniper cannons")}); st != 0 {
 		t.Fatalf("RequestUpdateTeamMemberComment failed status=%d", st)
 	}
+	// Bravo updates own team member info via 1042 (F1=caller, F2=team, F3=member.F2, F4=member.F3).
+	// Also verify a non-leader cannot self-promote to leader (F2=1) via 1042.
+	if st, _ := callRPCTest(t, srv, "Bravo", 1042, RequestUpdateMemberTeamInfo{F1: 2, F2: 1, F3: 1, F4: 7}); st != 0 {
+		t.Fatalf("RequestUpdateMemberTeamInfo failed status=%d", st)
+	}
+	st, body = callRPCTest(t, srv, "Alpha", 1005, GetTeamInfo{F1: 1})
+	if st != 0 {
+		t.Fatalf("GetTeamInfo after 1042 failed status=%d", st)
+	}
+	var tiAfter1042 TeamInfo
+	if err := UnmarshalProto(body, &tiAfter1042); err != nil {
+		t.Fatalf("unmarshal TeamInfo after 1042: %v", err)
+	}
+	if _, bm := findTeamMember(tiAfter1042, 2); bm.F2 == 1 || bm.F3 != 7 {
+		t.Fatalf("expected Bravo F2!=1 (no self-promotion) and F3=7, got %+v", bm)
+	}
+	// Non-leader setting non-leader F2=2 and F3=9 persists both fields cleanly.
+	if st, _ := callRPCTest(t, srv, "Bravo", 1042, RequestUpdateMemberTeamInfo{F1: 2, F2: 1, F3: 2, F4: 9}); st != 0 {
+		t.Fatalf("RequestUpdateMemberTeamInfo (F3=2, F4=9) failed status=%d", st)
+	}
+	st, body = callRPCTest(t, srv, "Alpha", 1005, GetTeamInfo{F1: 1})
+	if st != 0 || UnmarshalProto(body, &tiAfter1042) != nil {
+		t.Fatalf("GetTeamInfo after second 1042 failed status=%d", st)
+	}
+	if _, bm := findTeamMember(tiAfter1042, 2); bm.F2 != 2 || bm.F3 != 9 {
+		t.Fatalf("expected Bravo F2=2 and F3=9, got %+v", bm)
+	}
 
-	// Charlie requests join (1014), Alpha approves via VoteJoinTeamRequest (1016)
-	if st, _ := callRPCTest(t, srv, "Charlie", 1014, RequestJoinTeam{F2: 1}); st != 0 {
+	// Charlie requests join (1014): first verify F4=2 (reject) keeps Charlie out of team 1,
+	// then Charlie reapplies and Alpha approves via F4=1 (1016/1037).
+	if st, _ := callRPCTest(t, srv, "Charlie", 1014, RequestJoinTeam{F1: 3, F2: 1}); st != 0 {
 		t.Fatalf("RequestJoinTeam failed status=%d", st)
 	}
-	if st, _ := callRPCTest(t, srv, "Alpha", 1016, VoteJoinTeamRequest{F1: 1, F3: 3, F4: 1}); st != 0 {
-		t.Fatalf("VoteJoinTeamRequest approve failed status=%d", st)
+	if st, _ := callRPCTest(t, srv, "Alpha", 1037, VoteJoinTeamRequest{F1: 1, F2: 1, F3: 3, F4: 2}); st != 0 {
+		t.Fatalf("VoteJoinTeamRequest reject (F4=2) failed status=%d", st)
+	}
+	st, body = callRPCTest(t, srv, "Charlie", 1001, GetUserInfo{F1: []byte("Charlie")})
+	var charlieUI UserInfo
+	if st != 0 || UnmarshalProto(body, &charlieUI) != nil || charlieUI.F3 != 0 {
+		t.Fatalf("expected rejected Charlie to stay on team 0, got status=%d team=%d", st, charlieUI.F3)
+	}
+	if st, _ := callRPCTest(t, srv, "Charlie", 1014, RequestJoinTeam{F1: 3, F2: 1}); st != 0 {
+		t.Fatalf("RequestJoinTeam retry failed status=%d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1016, VoteJoinTeamRequest{F1: 1, F2: 1, F3: 3, F4: 1}); st != 0 {
+		t.Fatalf("VoteJoinTeamRequest approve (F4=1) failed status=%d", st)
+	}
+	// Verify VoteKickMember (1038) with F4=2 (reject) does NOT kick Charlie.
+	if st, _ := callRPCTest(t, srv, "Alpha", 1038, RequestVoteKickTeamRequest{F1: 1, F2: 1, F3: 3, F4: 2}); st != 0 {
+		t.Fatalf("VoteKickMember reject (F4=2) failed status=%d", st)
+	}
+	st, body = callRPCTest(t, srv, "Charlie", 1001, GetUserInfo{F1: []byte("Charlie")})
+	if st != 0 || UnmarshalProto(body, &charlieUI) != nil || charlieUI.F3 != 1 {
+		t.Fatalf("expected Charlie to remain on team 1 after reject kick vote (F4=2), got status=%d team=%d", st, charlieUI.F3)
+	}
+	// Leader (Alpha=1) transfers leadership to Bravo=2 via SwitchTeamLeader (1036: F1=team, F2=target, F3=caller), then Bravo hands it back
+	if st, _ := callRPCTest(t, srv, "Alpha", 1036, SwitchTeamLeader{F1: 1, F2: 2, F3: 1}); st != 0 {
+		t.Fatalf("SwitchTeamLeader Alpha->Bravo failed status=%d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Bravo", 1036, SwitchTeamLeader{F1: 1, F2: 1, F3: 2}); st != 0 {
+		t.Fatalf("SwitchTeamLeader Bravo->Alpha failed status=%d", st)
 	}
 
 	// Verify batch lookups: GetUserInfoList (1023), GetUserInfoListByPlayerID (1024), GetTeamInfoList (1025), Search filter (1019)
@@ -244,8 +298,8 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	if st != 0 || UnmarshalProto(body, &ti) != nil || !isTeamLeader(ti, 2) {
 		t.Fatalf("Bravo not promoted to leader: %+v", ti.F7)
 	}
-	// Bravo kicks Charlie via 1022
-	if st, _ := callRPCTest(t, srv2, "Bravo", 1022, RequestVoteKickTeamRequest{F1: 1, F3: 3, F4: 1}); st != 0 {
+	// Bravo kicks Charlie via 1022 (F1=caller=2, F2=team=1, F3=target=3, F4=1)
+	if st, _ := callRPCTest(t, srv2, "Bravo", 1022, RequestVoteKickTeamRequest{F1: 2, F2: 1, F3: 3, F4: 1}); st != 0 {
 		t.Fatalf("leader kick failed status=%d", st)
 	}
 	// Bravo leaves -> empty team removed
@@ -493,9 +547,15 @@ func TestSearchTeamIDListPredicatesAndWireFormat(t *testing.T) {
 		t.Fatalf("RPC 1005 GetTeamInfo{F1:2, F2:999} returned status=%d team=%+v, want ID=2 RavenNest", st, gotTeam)
 	}
 
-	// 9. RPC 1070 (RequestGetTeamKeyItemList) returns OK empty TeamKeyItemList
+	// 9. RPC 1070 (RequestGetTeamKeyItemList) returns OK empty TeamKeyItemList;
+	// RPC 1077 & 1127 return explicit error instead of invalid empty OK bodies.
 	st, _ = callRPCTest(t, srv, "LeadA", 1070, GetTeamInfo{F1: 1, F2: 1})
 	if st != 0 {
 		t.Fatalf("RPC 1070 status=%d, want 0", st)
+	}
+	for _, rpcID := range []uint32{1077, 1127} {
+		if st, _ := callRPCTest(t, srv, "LeadA", rpcID, GetTeamInfo{F1: 1, F2: 1}); st == 0 {
+			t.Fatalf("RPC %d unexpectedly returned OK empty body", rpcID)
+		}
 	}
 }

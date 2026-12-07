@@ -181,13 +181,22 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("expected defender lot for contested block %d, got %+v", lot.F5, defLot)
 	}
 
-	// 6. Area Ranking puts Team A at rank 1
+	// 6. Area Ranking (RPC 1119: F1=caller, F2=13, F3=areaID, F5=limit, F6=offset) puts Team A at rank 1
 	var rankList AreaRankingSimpleInfoList
-	if err := UnmarshalProto(call(sA, 1119, RequestGetAreaRanking{F1: 1, F5: 10}), &rankList); err != nil {
+	if err := UnmarshalProto(call(sA, 1119, RequestGetAreaRanking{F1: uA.F1, F2: 13, F3: 1, F5: 10, F6: 0}), &rankList); err != nil {
 		t.Fatal(err)
 	}
 	if len(rankList.F1) == 0 || rankList.F1[0].F3 != uA.F3 || rankList.F1[0].F5 != 1 {
 		t.Fatalf("unexpected area ranking: %+v", rankList.F1)
+	}
+	// RPC 1120 (AreaRankingInfo) must emit scalar required F9 (tag 0x48) even when 0 (team with no territories).
+	rawRankB := call(sB, 1120, RequestGetTeamAreaRanking{F1: uB.F1, F2: uB.F3, F3: 1})
+	var rankB AreaRankingInfo
+	if err := UnmarshalProto(rawRankB, &rankB); err != nil {
+		t.Fatalf("Unmarshal AreaRankingInfo: %v", err)
+	}
+	if !bytes.Contains(rawRankB, []byte{0x48, 0x00}) {
+		t.Fatalf("AreaRankingInfo missing required scalar F9 (0x48 0x00) in %x", rawRankB)
 	}
 
 	// 7. Admin controls: Boss Override, Season Advance, Backup & Restart Persistence

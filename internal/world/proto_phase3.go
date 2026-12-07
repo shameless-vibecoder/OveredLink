@@ -439,13 +439,14 @@ type AchievementSubQuestReward struct {
 
 // ---- Area Rankings, Headline News & Special Cannons ----
 
-// RPC 1119
+// RPC 1119 (client builder func_0174974C: F1=caller, F2=world/board 13,
+// F3=area/ranking selector, F5=count, F6=offset).
 type RequestGetAreaRanking struct {
-	F1      uint32 `pb:"1"` // areaID
-	F2      uint32 `pb:"2"` // districtID
-	F3      uint32 `pb:"3"` // offset
+	F1      uint32 `pb:"1"` // caller playerID
+	F2      uint32 `pb:"2"` // world/board constant (13)
+	F3      uint32 `pb:"3"` // areaID / ranking selector
 	F5      uint32 `pb:"5"` // limit
-	F6      uint32 `pb:"6"` // mode
+	F6      uint32 `pb:"6"` // offset
 	Unknown []Field
 }
 
@@ -473,16 +474,16 @@ type RequestGetTeamAreaRanking struct {
 	Unknown []Field
 }
 
-// AreaRankingInfo::IsInitialized (mask 0xFF) requires F1..F5, F7..F8.
+// AreaRankingInfo::IsInitialized (0x017587C4, mask 0xFF) requires F1..F5, F7..F9 (all scalars).
 type AreaRankingInfo struct {
-	F1      uint32   `pb:"1"` // rank
-	F2      []byte   `pb:"2"` // teamName
-	F3      uint32   `pb:"3"` // teamID
-	F4      uint32   `pb:"4"` // areaID
-	F5      uint32   `pb:"5"` // territoryCount
-	F7      uint64   `pb:"7"` // points
-	F8      uint32   `pb:"8"` // wins
-	F9      []uint32 `pb:"9"` // owned block IDs
+	F1      uint32 `pb:"1"` // rank
+	F2      []byte `pb:"2"` // teamName
+	F3      uint32 `pb:"3"` // teamID
+	F4      uint32 `pb:"4"` // areaID
+	F5      uint32 `pb:"5"` // territoryCount
+	F7      uint64 `pb:"7"` // points
+	F8      uint32 `pb:"8"` // wins
+	F9      uint32 `pb:"9"` // scalar stat (tag 0x48, required bit 0x80)
 	Unknown []Field
 }
 

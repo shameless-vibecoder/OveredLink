@@ -698,13 +698,16 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		return OKResponse(nil), false, true
 
-	case 1036: // SwitchTeamLeader
+	case 1036: // SwitchTeamLeader (func_017565CC: F1=team, F2=targetPlayer, F3=callerPlayer)
 		var q SwitchTeamLeader
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
 		p := s.lookupPlayer(ss.identity)
 		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		if q.F3 != 0 && uint32(q.F3) != p.info.F1 {
 			return rpcError(), false, true
 		}
 		tid := q.F1
@@ -715,10 +718,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
 			return rpcError(), false, true
 		}
-		targetPID := uint32(q.F3)
-		if targetPID == 0 {
-			targetPID = uint32(q.F2)
-		}
+		targetPID := uint32(q.F2)
 		if targetPID == 0 || targetPID == p.info.F1 {
 			return rpcError(), false, true
 		}
@@ -727,6 +727,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		prevMembers := append([]TeamMemberInfo(nil), tm.F7...)
+		prevF34 := tm.F34
 		members := append([]TeamMemberInfo(nil), tm.F7...)
 		for i := range members {
 			if members[i].F1 == targetPID {
@@ -740,12 +741,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		s.teams[tid] = normalizeTeamInfo(tm)
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			tm.F7 = prevMembers
+			tm.F34 = prevF34
 			s.teams[tid] = normalizeTeamInfo(tm)
 			return rpcError(), false, true
 		}
 		return OKResponse(nil), false, true
 
-	case 1042: // RequestUpdateMemberTeamInfo
+	case 1042: // RequestUpdateMemberTeamInfo (func_01754830/func_0173E710: F1=caller, F2=team, F3=member.F2, F4=member.F3)
 		var q RequestUpdateMemberTeamInfo
 		if !decode(&q) {
 			return rpcError(), false, true
@@ -754,7 +756,10 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if p == nil || p.info.F3 == 0 {
 			return rpcError(), false, true
 		}
-		tid := q.F1
+		if q.F1 != 0 && q.F1 != p.info.F1 {
+			return rpcError(), false, true
+		}
+		tid := q.F2
 		if tid == 0 {
 			tid = p.info.F3
 		}
@@ -768,7 +773,12 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		prevMembers := append([]TeamMemberInfo(nil), tm.F7...)
 		members := append([]TeamMemberInfo(nil), tm.F7...)
-		members[idx].F3 = q.F3
+		// Client sends TeamMemberInfo{F2=q.F3, F3=q.F4}; preserve leadership invariant
+		// (leadership transfers only via SwitchTeamLeader RPC 1036).
+		if members[idx].F2 != 1 && q.F3 != 1 {
+			members[idx].F2 = q.F3
+		}
+		members[idx].F3 = q.F4
 		tm.F7 = members
 		s.teams[tid] = normalizeTeamInfo(tm)
 		if err := s.persistStateWhileUnlocking(); err != nil {
@@ -778,16 +788,22 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		return OKResponse(nil), false, true
 
-	case 1016, 1037: // VoteJoinTeamRequest
+	case 1016, 1037: // VoteJoinTeamRequest (func_01702B68/func_017563D8: F1=caller, F2=team, F3=applicant, F4=1 approve / 2 reject)
 		var q VoteJoinTeamRequest
 		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		if q.F4 != 1 && q.F4 != 2 {
 			return rpcError(), false, true
 		}
 		p := s.lookupPlayer(ss.identity)
 		if p == nil || p.info.F3 == 0 {
 			return rpcError(), false, true
 		}
-		tid := q.F1
+		if q.F1 != 0 && q.F1 != p.info.F1 {
+			return rpcError(), false, true
+		}
+		tid := q.F2
 		if tid == 0 {
 			tid = p.info.F3
 		}
@@ -801,9 +817,16 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		prevTeam := tm
 		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
-		prevExtra := cloneTeamExtra(ex)
+		prevExtras := make(map[uint32]*teamExtra, len(s.teamExtras))
+		for id, tex := range s.teamExtras {
+			prevExtras[id] = cloneTeamExtra(tex)
+		}
 		applicant := s.playersByID[q.F3]
-		if q.F4 > 0 && applicant != nil && applicant.info.F3 == 0 {
+		var prevApplicantTeam uint32
+		if applicant != nil {
+			prevApplicantTeam = applicant.info.F3
+		}
+		if q.F4 == 1 && applicant != nil && applicant.info.F3 == 0 {
 			if !s.addPlayerToTeamLocked(tid, applicant) {
 				return rpcError(), false, true
 			}
@@ -812,9 +835,9 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			s.teams[tid] = prevTeam
-			s.teamExtras[tid] = prevExtra
-			if applicant != nil && q.F4 > 0 {
-				applicant.info.F3 = 0
+			s.teamExtras = prevExtras
+			if applicant != nil {
+				applicant.info.F3 = prevApplicantTeam
 			}
 			return rpcError(), false, true
 		}
@@ -834,16 +857,22 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		return marshalOK(JoiningTeamStatus{}), false, true
 
-	case 1022, 1038: // RequestVoteKickTeamRequest
+	case 1022, 1038: // RequestVoteKickTeamRequest/VoteKickMember (func_01757478/func_017561FC: F1=caller, F2=team, F3=target, F4=1 approve / 2 reject)
 		var q RequestVoteKickTeamRequest
 		if !decode(&q) {
+			return rpcError(), false, true
+		}
+		if q.F4 != 1 && q.F4 != 2 {
 			return rpcError(), false, true
 		}
 		p := s.lookupPlayer(ss.identity)
 		if p == nil || p.info.F3 == 0 {
 			return rpcError(), false, true
 		}
-		tid := q.F1
+		if q.F1 != 0 && q.F1 != p.info.F1 {
+			return rpcError(), false, true
+		}
+		tid := q.F2
 		if tid == 0 {
 			tid = p.info.F3
 		}
@@ -854,6 +883,10 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		target := s.playersByID[q.F3]
 		if target == nil || target.info.F1 == p.info.F1 || target.info.F3 != tid {
 			return rpcError(), false, true
+		}
+		if q.F4 == 2 {
+			// Leader rejected the kick vote; member remains on the team.
+			return OKResponse(nil), false, true
 		}
 		_, rollback := s.removePlayerFromTeamLocked(target)
 		if err := s.persistStateWhileUnlocking(); err != nil {
@@ -942,7 +975,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		return marshalOK(TeamMemberCommentListForWelcomeMessage{F1: out}), false, true
 
-	case 1066: // RequestUpdateTeamMemberComment
+	case 1066: // RequestUpdateTeamMemberComment (func_01751C78: F1=caller, F2=team, F3=comment)
 		var q RequestUpdateTeamMemberComment
 		if !decode(&q) {
 			return rpcError(), false, true
@@ -951,14 +984,17 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if p == nil || p.info.F3 == 0 {
 			return rpcError(), false, true
 		}
-		tid := q.F1
+		if q.F1 != 0 && q.F1 != p.info.F1 {
+			return rpcError(), false, true
+		}
+		tid := q.F2
 		if tid == 0 {
 			tid = p.info.F3
 		}
 		if p.info.F3 != tid {
 			return rpcError(), false, true
 		}
-		if q.F2 != 0 && q.F2 != p.info.F1 {
+		if _, ok := s.teams[tid]; !ok {
 			return rpcError(), false, true
 		}
 		ex := s.ensureTeamExtraLocked(tid)

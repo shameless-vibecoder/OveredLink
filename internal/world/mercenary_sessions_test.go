@@ -66,7 +66,8 @@ func TestPhase2MercenaryLifecycleSearchMessagesAndRankings(t *testing.T) {
 		t.Fatalf("RequestGetMercenaryData mismatch: st=%d len=%d", st, len(md.F1))
 	}
 
-	// ClientLead sends hire/thank-you message (1115); rapid duplicate within cooldown is rejected
+	// ClientLead sends hire/thank-you message (1115: F1=caller, F2=callerTeam, F3[]={F1=recipient, F2=kind});
+	// rapid duplicate within cooldown is rejected.
 	if st, _ := callRPCTest(t, srv, "ClientLead", 1115, RequestSendMessageToMercenary{
 		F1: 2, F2: 1, F3: []SendMercenaryMessageInfo{{F1: 1, F2: 7}},
 	}); st != 0 {
@@ -104,7 +105,8 @@ func TestPhase2MercenaryLifecycleSearchMessagesAndRankings(t *testing.T) {
 	if st != 0 || UnmarshalProto(body, &selfR) != nil || selfR.F1 != 1 || selfR.F6 != 0 {
 		t.Fatalf("self mercenary ranking mismatch: st=%d entry=%+v", st, selfR)
 	}
-	st, body = callRPCTest(t, srv2, "MercAce", 1108, RequestGetMercenaryRank{F2: 1})
+	// RPC 1108 sends F1=callerPlayer, F2=world constant 13 (must not read player 13).
+	st, body = callRPCTest(t, srv2, "MercAce", 1108, RequestGetMercenaryRank{F1: 1, F2: 13})
 	var mr MercenaryRankInfo
 	if st != 0 || UnmarshalProto(body, &mr) != nil || mr.F1 != 1 {
 		t.Fatalf("mercenary rank mismatch: st=%d rank=%d", st, mr.F1)

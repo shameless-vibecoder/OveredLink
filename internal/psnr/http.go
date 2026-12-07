@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -486,6 +487,73 @@ func (s *Server) snapshot() (stats, mapStatus) {
 	return s.snapshotStats(), s.snapshotMap()
 }
 
+// BuildRPCS3WorldPatch generates a clean-room RPCS3 v1.2 Game Patch YAML for
+// Armored Core V (BLUS30516 v01.03, PPU-040a3eb93914f221e07172b7b9b43581c6682d03)
+// targeting the given Gate hostname (<= 25 ASCII chars, fitting the 56-byte UTF-16BE
+// ACVGameServer.IP slot at 0x01926178) and port (1..65535, 16-byte slot at 0x019261D8).
+func BuildRPCS3WorldPatch(host string, port uint16) (string, bool) {
+	host = strings.TrimSpace(host)
+	if len(host) == 0 || len(host) > 25 || port == 0 {
+		return "", false
+	}
+	if host[0] == '-' || host[len(host)-1] == '-' || host[0] == '.' || host[len(host)-1] == '.' || strings.Contains(host, "..") {
+		return "", false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '.' || c == '-'
+		if !ok {
+			return "", false
+		}
+	}
+	portStr := strconv.Itoa(int(port))
+	if len(portStr) > 5 {
+		return "", false
+	}
+
+	writeUTF16BE := func(b *strings.Builder, baseAddr uint32, s string) {
+		// Encode ASCII string + NUL terminator as UTF-16BE padded to 4-byte be32 chunks.
+		raw := make([]byte, 0, (len(s)+1)*2+2)
+		for i := 0; i < len(s); i++ {
+			raw = append(raw, 0, s[i])
+		}
+		raw = append(raw, 0, 0)
+		for len(raw)%4 != 0 {
+			raw = append(raw, 0)
+		}
+		for i := 0; i < len(raw); i += 4 {
+			w := uint32(raw[i])<<24 | uint32(raw[i+1])<<16 | uint32(raw[i+2])<<8 | uint32(raw[i+3])
+			fmt.Fprintf(b, "      - [ be32, 0x%08x, 0x%08x ]\n", baseAddr+uint32(i), w)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("Version: 1.2\n\n")
+	b.WriteString("PPU-040a3eb93914f221e07172b7b9b43581c6682d03:\n")
+	fmt.Fprintf(&b, "  \"OveredLink World Mode (%s:%d)\":\n", host, port)
+	b.WriteString("    Games:\n")
+	b.WriteString("      \"Armored Core V\":\n")
+	b.WriteString("        BLUS30516: [ 01.03 ]\n")
+	b.WriteString("    Author: OveredLink\n")
+	fmt.Fprintf(&b, "    Notes: \"Re-enables Armored Core V v01.03 World Mode (S+0x98=1), skips disc sys_ps3_network.properties overlay, and redirects ACVSV Gate to %s:%d. Also replace PS3_GAME/USRDIR/system/publickey.pem with publickey.pem from /api/world/pubkey (back up original first).\"\n", host, port)
+	b.WriteString("    Patch Version: 1.1\n")
+	b.WriteString("    Patch:\n")
+	b.WriteString("      # Re-enable v01.03 World Mode gate flag (S+0x98 = 1)\n")
+	b.WriteString("      - [ be32, 0x0097f5f0, 0x90030098 ]\n")
+	b.WriteString("      - [ be32, 0x0097f724, 0x913d0098 ]\n")
+	b.WriteString("      # Skip retail disc sys_ps3_network.properties overlay in func_0024D960 (bl -> nop)\n")
+	b.WriteString("      # so the patched EBOOT defaults below take effect without editing disc .properties files.\n")
+	b.WriteString("      - [ be32, 0x0024ea0c, 0x60000000 ]\n")
+	b.WriteString("      # Skip Network.EnvironmentID fallback (reuses port ptr r26 in func_0024D960) so EnvironmentID stays 0.\n")
+	b.WriteString("      - [ be32, 0x0024ede8, 0x60000000 ]\n")
+	fmt.Fprintf(&b, "      # Redirect default ACVGameServer.IP (UTF-16BE, 56B slot) -> %q\n", host)
+	writeUTF16BE(&b, 0x01926178, host)
+	fmt.Fprintf(&b, "      # Redirect default ACVGameServer.Port (UTF-16BE, 16B slot) -> %q\n", portStr)
+	writeUTF16BE(&b, 0x019261d8, portStr)
+	return b.String(), true
+}
+
 func validPilotName(s string) bool {
 	if len(s) < 3 || len(s) > 16 {
 		return false
@@ -587,9 +655,28 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-pem-file")
-		w.Header().Set("Content-Disposition", `inline; filename="PublicKey.pem"`)
+		w.Header().Set("Content-Disposition", `inline; filename="publickey.pem"`)
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(s.cfg.WorldPubKeyPEM)
+	})
+	mux.HandleFunc("/api/world/rpcs3-patch", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if len(s.cfg.WorldPubKeyPEM) == 0 || s.cfg.WorldPublicHost == "" || s.cfg.WorldGatePort == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		patchYAML, ok := BuildRPCS3WorldPatch(s.cfg.WorldPublicHost, s.cfg.WorldGatePort)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="overedlink_acv_world_patch.yml"`)
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write([]byte(patchYAML))
 	})
 	mux.HandleFunc("/api/pilot", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

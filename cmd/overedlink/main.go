@@ -17,11 +17,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -110,6 +113,8 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldGate := fs.String("world-gate", "127.0.0.1:50017", "ACVSV World TCP Gate listen address")
 	worldGame := fs.String("world-game", "127.0.0.1:50018", "ACVSV World UDP Game listen address")
 	worldAdvertise := fs.String("world-advertise", "127.0.0.1", "IPv4 address advertised in World Gate handoff")
+	worldPublicHost := fs.String("world-public-host", "", "public hostname embedded in /api/world/rpcs3-patch (<= 25 chars; defaults to -rpcn-tls-name or non-loopback -world-advertise)")
+	worldPublicPort := fs.Uint("world-public-port", 0, "optional public TCP port embedded in /api/world/rpcs3-patch (defaults to -world-gate port)")
 	worldKeyDir := fs.String("world-key-dir", "", "RSA key directory (defaults to <data-dir>/world-keys)")
 	worldSeasonDays := fs.Int("world-season-days", 30, "World Mode season duration in days")
 	worldBossHours := fs.Int("world-boss-hours", 48, "World Boss rotation interval in hours")
@@ -207,6 +212,29 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		cfg.WorldTerritoriesFn = func() any { return ws.TerritoriesSnapshot() }
 		cfg.PilotLookupFn = func(name string) any { return ws.LookupPilotCard(name) }
 		cfg.WorldPubKeyPEM = world.PublicKeyPEM(&priv.PublicKey)
+		pubHost := strings.TrimSpace(*worldPublicHost)
+		if pubHost == "" {
+			if cfg.RPCNTLSName != "" && cfg.RPCNTLSName != "localhost" && cfg.RPCNTLSName != "127.0.0.1" {
+				pubHost = cfg.RPCNTLSName
+			} else if wcfg.AdvertiseIPv4 != "" && wcfg.AdvertiseIPv4 != "127.0.0.1" && wcfg.AdvertiseIPv4 != "0.0.0.0" {
+				pubHost = wcfg.AdvertiseIPv4
+			}
+		}
+		var pubPort uint16
+		if *worldPublicPort > 0 && *worldPublicPort <= 65535 {
+			pubPort = uint16(*worldPublicPort)
+		} else if _, pStr, err := net.SplitHostPort(ws.GateAddr().String()); err == nil {
+			if pNum, err := strconv.Atoi(pStr); err == nil && pNum > 0 && pNum <= 65535 {
+				pubPort = uint16(pNum)
+			}
+		}
+		cfg.WorldPublicHost = pubHost
+		cfg.WorldGatePort = pubPort
+		if pubHost != "" && pubPort != 0 {
+			if _, ok := psnr.BuildRPCS3WorldPatch(pubHost, pubPort); !ok {
+				fmt.Fprintf(os.Stderr, "WARNING: -world-public-host %q (port %d) is invalid or >25 chars; /api/world/rpcs3-patch will return 404\n", pubHost, pubPort)
+			}
+		}
 	}
 
 	s, err := psnr.New(cfg)

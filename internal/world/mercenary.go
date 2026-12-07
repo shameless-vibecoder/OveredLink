@@ -229,17 +229,16 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		return marshalOK(SearchMercenaryResultList{F8: out}), false, true
 
-	case 1115: // RequestSendMessageToMercenary
+	case 1115: // RequestSendMessageToMercenary (func_01749DCC: F1=caller, F2=callerTeam, F3[]={F1=recipientID, F2=msgKind})
 		var q RequestSendMessageToMercenary
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
 		sender := s.getOrCreatePlayer(ss.identity)
-		if sender == nil {
+		if sender == nil || (q.F1 != 0 && q.F1 != sender.info.F1) {
 			return rpcError(), false, true
 		}
-		target := s.playersByID[q.F2]
-		if target == nil || target.info.F1 == sender.info.F1 {
+		if len(q.F3) == 0 || len(q.F3) > maxTeamMembers {
 			return rpcError(), false, true
 		}
 		// Enforce per-(sender, target) cooldown to prevent inbox flood/eviction.
@@ -250,39 +249,72 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 				}
 			}
 		}
-		mk := mercMsgKey{senderID: sender.info.F1, targetID: target.info.F1}
-		if last, ok := s.mercMsgCooldown[mk]; ok && now.Sub(last) < mercMsgMinInterval {
-			return rpcError(), false, true
-		}
 		teamName := ""
 		if sender.info.F3 != 0 {
 			if tm, ok := s.teams[sender.info.F3]; ok {
 				teamName = string(tm.F3)
 			}
 		}
-		prevProf := cloneMercenaryProfile(s.mercProfiles[target.info.F1])
-		mp := s.ensureMercProfileLocked(target.info.F1)
-		kind := uint32(1)
-		if len(q.F3) > 0 {
-			kind = q.F3[0].F2
+		type undoEntry struct {
+			targetID uint32
+			prevProf *mercenaryProfile
+			prevCD   time.Time
+			hadCD    bool
 		}
-		mp.Messages = append(mp.Messages, mercenaryMessage{
-			SenderID:   sender.info.F1,
-			Kind:       kind,
-			SentUnix:   now.Unix(),
-			SenderName: string(sender.info.F4),
-			TeamName:   teamName,
-			Body:       string(sender.info.F2),
-		})
-		if len(mp.Messages) > maxMercenaryMessages {
-			mp.Messages = mp.Messages[len(mp.Messages)-maxMercenaryMessages:]
+		seenTargets := make(map[uint32]bool, len(q.F3))
+		undoes := make([]undoEntry, 0, len(q.F3))
+		for _, item := range q.F3 {
+			target := s.playersByID[item.F1]
+			if target == nil || target.info.F1 == sender.info.F1 || seenTargets[target.info.F1] {
+				return rpcError(), false, true
+			}
+			seenTargets[target.info.F1] = true
+			mk := mercMsgKey{senderID: sender.info.F1, targetID: target.info.F1}
+			if last, ok := s.mercMsgCooldown[mk]; ok && now.Sub(last) < mercMsgMinInterval {
+				return rpcError(), false, true
+			}
 		}
-		s.mercMsgCooldown[mk] = now
+		for _, item := range q.F3 {
+			targetID := item.F1
+			mk := mercMsgKey{senderID: sender.info.F1, targetID: targetID}
+			prevCD, hadCD := s.mercMsgCooldown[mk]
+			undoes = append(undoes, undoEntry{
+				targetID: targetID,
+				prevProf: cloneMercenaryProfile(s.mercProfiles[targetID]),
+				prevCD:   prevCD,
+				hadCD:    hadCD,
+			})
+			mp := s.ensureMercProfileLocked(targetID)
+			kind := item.F2
+			if kind == 0 {
+				kind = 1
+			}
+			mp.Messages = append(mp.Messages, mercenaryMessage{
+				SenderID:   sender.info.F1,
+				Kind:       kind,
+				SentUnix:   now.Unix(),
+				SenderName: string(sender.info.F4),
+				TeamName:   teamName,
+				Body:       string(sender.info.F2),
+			})
+			if len(mp.Messages) > maxMercenaryMessages {
+				mp.Messages = mp.Messages[len(mp.Messages)-maxMercenaryMessages:]
+			}
+			s.mercMsgCooldown[mk] = now
+		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
-			if prevProf != nil {
-				s.mercProfiles[target.info.F1] = prevProf
-			} else {
-				delete(s.mercProfiles, target.info.F1)
+			for _, u := range undoes {
+				if u.prevProf != nil {
+					s.mercProfiles[u.targetID] = u.prevProf
+				} else {
+					delete(s.mercProfiles, u.targetID)
+				}
+				mk := mercMsgKey{senderID: sender.info.F1, targetID: u.targetID}
+				if u.hadCD {
+					s.mercMsgCooldown[mk] = u.prevCD
+				} else {
+					delete(s.mercMsgCooldown, mk)
+				}
 			}
 			return rpcError(), false, true
 		}
@@ -315,19 +347,17 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		return marshalOK(GetMercenaryMessageInfoList{F1: out}), false, true
 
-	case 1108: // RequestGetMercenaryRank
+	case 1108: // RequestGetMercenaryRank (func_0174B020: F1=callerPlayer, F2=world constant 13)
 		var q RequestGetMercenaryRank
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		pid := q.F2
-		if pid == 0 {
-			if p := s.lookupPlayer(ss.identity); p != nil {
-				pid = p.info.F1
-			}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			return rpcError(), false, true
 		}
 		rank := int32(1)
-		if mp := s.mercProfiles[pid]; mp != nil && mp.Rank > 0 {
+		if mp := s.mercProfiles[p.info.F1]; mp != nil && mp.Rank > 0 {
 			rank = mp.Rank
 		}
 		return marshalOK(MercenaryRankInfo{F1: rank}), false, true

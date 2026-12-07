@@ -1398,6 +1398,11 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		return marshalOK(AvailableBossMissionList{F1: s.activeBossProtoList(time.Now().UTC())}), false
+	case 1077, 1127:
+		// PlayerShopForPartsLineupData (IsInitialized 0x01786588) and ACVItemData
+		// (IsInitialized 0x017BA9D8) require mandatory fields and reject empty OK
+		// bodies; return an explicit RPC error until those shop RPCs are implemented.
+		return rpcError(), false
 	case 1162:
 		return OKResponse(nil), true
 	default:

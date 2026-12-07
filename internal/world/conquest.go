@@ -400,13 +400,13 @@ func (s *Server) teamTerritoryStatsLocked(areaID uint32) []AreaRankingInfo {
 	for _, a := range byTeam {
 		tname, _ := s.teamNameAndTagLocked(a.teamID)
 		list = append(list, AreaRankingInfo{
-			F2: []byte(tname),
+			F2: nonNilBytes([]byte(tname)),
 			F3: a.teamID,
 			F4: areaID,
 			F5: uint32(len(a.blocks)),
 			F7: a.points,
 			F8: a.wins,
-			F9: a.blocks,
+			F9: uint32(len(a.blocks)),
 		})
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -868,8 +868,9 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		full := s.teamTerritoryStatsLocked(q.F1)
-		start := int(q.F3)
+		// func_0174974C: F1=caller, F2=13, F3=selector/areaID, F5=count, F6=offset.
+		full := s.teamTerritoryStatsLocked(q.F3)
+		start := int(q.F6)
 		if start < 0 || start > len(full) {
 			start = len(full)
 		}
@@ -885,7 +886,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		for _, r := range full[start:end] {
 			list = append(list, AreaRankingSimpleInfo{
 				F1: r.F1,
-				F2: r.F2,
+				F2: nonNilBytes(r.F2),
 				F3: r.F3,
 				F5: r.F5,
 				F6: uint32(r.F7),
@@ -912,7 +913,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		tname, _ := s.teamNameAndTagLocked(teamID)
 		return marshalOK(AreaRankingInfo{
 			F1: 0,
-			F2: []byte(tname),
+			F2: nonNilBytes([]byte(tname)),
 			F3: teamID,
 			F4: q.F3,
 		}), false, true
