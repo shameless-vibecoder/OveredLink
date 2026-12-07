@@ -18,18 +18,34 @@ func TestBuildRPCS3WorldPatch(t *testing.T) {
 		"PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3:",
 		`"OveredLink World Mode (v.overed.link:50017)":`,
 		"BLUS30516: [ 01.03 ]",
+		"Patch Version: 1.3",
 		"- [ be32, 0x0097f5f0, 0x90030098 ]",
 		"- [ be32, 0x0097f724, 0x913d0098 ]",
 		"- [ be32, 0x0024ea0c, 0x60000000 ]",
-		"- [ be32, 0x0024ede8, 0x60000000 ]",
+		"- [ be32, 0x0024ed54, 0x808282f4 ]",
+		"- [ be32, 0x0024ee5c, 0x60000000 ]",
 		"- [ be32, 0x01926178, 0x0076002e ]",
 		"- [ be32, 0x01926190, 0x006b0000 ]",
-		"- [ be32, 0x019261d8, 0x00350030 ]",
-		"- [ be32, 0x019261e0, 0x00370000 ]",
+		"- [ be32, 0x01926218, 0x00350030 ]",
+		"- [ be32, 0x01926220, 0x00370000 ]",
 	}
 	for _, s := range wantSnippets {
 		if !strings.Contains(got, s) {
 			t.Fatalf("missing expected patch line %q in:\n%s", s, got)
+		}
+	}
+	// Regression: must never patch Network.EnvironmentID (0x0024ede8) or overwrite
+	// retail "50011" at 0x019261d8, or RPCS3 sends room attr 0x4F=0 instead of 50011
+	// and cannot see OveredV / retail PS3 rooms.
+	for _, line := range strings.Split(got, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "- [") {
+			continue
+		}
+		for _, forbidden := range []string{"0x0024ede8", "0x019261d8"} {
+			if strings.Contains(trimmed, forbidden) {
+				t.Fatalf("RPCS3 patch must not modify %s (breaks crossplay attr 0x4F=50011):\n%s", forbidden, trimmed)
+			}
 		}
 	}
 

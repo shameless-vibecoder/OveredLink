@@ -503,7 +503,9 @@ func (s *Server) snapshot() (stats, mapStatus) {
 // BuildRPCS3WorldPatch generates a clean-room RPCS3 v1.2 Game Patch YAML for
 // Armored Core V (BLUS30516 v01.03, PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3)
 // targeting the given Gate hostname (<= 25 ASCII chars, fitting the 56-byte UTF-16BE
-// ACVGameServer.IP slot at 0x01926178) and port (1..65535, 16-byte slot at 0x019261D8).
+// ACVGameServer.IP slot at 0x01926178) and port (1..65535, placed in the 48-byte
+// unused ACVGameServer.UseDummy slot at 0x01926218 so 0x019261D8 stays "50011"
+// and Network.EnvironmentID remains 50011 for crossplay with OveredV & retail PS3).
 func BuildRPCS3WorldPatch(host string, port uint16) (string, bool) {
 	host = strings.TrimSpace(host)
 	if len(host) == 0 || len(host) > 25 || port == 0 {
@@ -550,7 +552,7 @@ func BuildRPCS3WorldPatch(host string, port uint16) (string, bool) {
 	b.WriteString("        BLUS30516: [ 01.03 ]\n")
 	b.WriteString("    Author: OveredLink\n")
 	fmt.Fprintf(&b, "    Notes: \"Re-enables Armored Core V v01.03 World Mode (S+0x98=1), skips disc sys_ps3_network.properties overlay, and redirects ACVSV Gate to %s:%d. Also replace PS3_GAME/USRDIR/system/publickey.pem with publickey.pem from /api/world/pubkey (back up original first).\"\n", host, port)
-	b.WriteString("    Patch Version: 1.2\n")
+	b.WriteString("    Patch Version: 1.3\n")
 	b.WriteString("    Patch:\n")
 	b.WriteString("      # Re-enable v01.03 World Mode gate flag (S+0x98 = 1)\n")
 	b.WriteString("      - [ be32, 0x0097f5f0, 0x90030098 ]\n")
@@ -558,12 +560,17 @@ func BuildRPCS3WorldPatch(host string, port uint16) (string, bool) {
 	b.WriteString("      # Skip retail disc sys_ps3_network.properties overlay in func_0024D960 (bl -> nop)\n")
 	b.WriteString("      # so the patched EBOOT defaults below take effect without editing disc .properties files.\n")
 	b.WriteString("      - [ be32, 0x0024ea0c, 0x60000000 ]\n")
-	b.WriteString("      # Skip Network.EnvironmentID fallback (reuses port ptr r26 in func_0024D960) so EnvironmentID stays 0.\n")
-	b.WriteString("      - [ be32, 0x0024ede8, 0x60000000 ]\n")
+	b.WriteString("      # Point ACVGameServer.Port value load (0x0024ed54: mr r4, r26 -> lwz r4, -0x7D0C(r2))\n")
+	b.WriteString("      # to the unused ACVGameServer.UseDummy string slot (0x01926218) so 0x019261d8 stays\n")
+	b.WriteString("      # \"50011\" and Network.EnvironmentID (0x0024ede8) remains retail v01.03 value 50011\n")
+	b.WriteString("      # (required for Matching2 room attr 0x4F crossplay with OveredV & unpatched RPCS3/PS3).\n")
+	b.WriteString("      - [ be32, 0x0024ed54, 0x808282f4 ]\n")
+	b.WriteString("      # Skip dead ACVGameServer.UseDummy property insert in func_0024D960 (bl -> nop).\n")
+	b.WriteString("      - [ be32, 0x0024ee5c, 0x60000000 ]\n")
 	fmt.Fprintf(&b, "      # Redirect default ACVGameServer.IP (UTF-16BE, 56B slot) -> %q\n", host)
 	writeUTF16BE(&b, 0x01926178, host)
-	fmt.Fprintf(&b, "      # Redirect default ACVGameServer.Port (UTF-16BE, 16B slot) -> %q\n", portStr)
-	writeUTF16BE(&b, 0x019261d8, portStr)
+	fmt.Fprintf(&b, "      # Redirect default ACVGameServer.Port (UTF-16BE, 48B slot at 0x01926218) -> %q\n", portStr)
+	writeUTF16BE(&b, 0x01926218, portStr)
 	return b.String(), true
 }
 
