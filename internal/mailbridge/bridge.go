@@ -512,8 +512,10 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("invalid SMTP_LISTEN: %w", err)
 	}
-	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("refusing non-loopback SMTP_LISTEN=%q (localhost only)", cfg.ListenAddr)
+	if !strings.EqualFold(host, "localhost") {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("refusing non-loopback SMTP_LISTEN=%q (localhost only)", cfg.ListenAddr)
+		}
 	}
 
 	b := newBridge(cfg)

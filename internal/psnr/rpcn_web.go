@@ -956,22 +956,7 @@ func parseRPCNLoginProfile(username string, data []byte) (rpcnWebSession, error)
 	}, nil
 }
 
-func validRPCNUsername(s string) bool {
-	if len(s) < 3 || len(s) > 16 {
-		return false
-	}
-	c0 := s[0]
-	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) {
-		return false
-	}
-	for i := 1; i < len(s); i++ {
-		c := s[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
+func validRPCNUsername(s string) bool { return validPilotName(s) }
 
 func validRPCNEmail(s string) bool {
 	if len(s) < 5 || len(s) > 128 {

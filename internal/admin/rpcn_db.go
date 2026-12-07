@@ -31,7 +31,6 @@ type RPCNUserView struct {
 	Username string `json:"username"`
 	Verified bool   `json:"verified"`
 	Banned   bool   `json:"banned"`
-	Created  string `json:"created,omitempty"`
 }
 
 func validCallsignStrict(s string) bool {
@@ -158,6 +157,29 @@ func (db *rpcnDB) backupBeforeMutate() (string, error) {
 	return dstPath, dst.Close()
 }
 
+func (db *rpcnDB) hasAccountTimestampTable(ctx context.Context) bool {
+	raw, err := db.runSQL(ctx, true, "PRAGMA table_info(account_timestamp);")
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+	var rows []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return false
+	}
+	hasUser, hasLogin := false, false
+	for _, r := range rows {
+		switch strings.ToLower(r.Name) {
+		case "user_id":
+			hasUser = true
+		case "last_login":
+			hasLogin = true
+		}
+	}
+	return hasUser && hasLogin
+}
+
 func (db *rpcnDB) Stats(ctx context.Context) RPCNStats {
 	if db == nil || db.path == "" {
 		return RPCNStats{Configured: false}
@@ -169,17 +191,26 @@ func (db *rpcnDB) Stats(ctx context.Context) RPCNStats {
 		return st
 	}
 	st.Available = true
-	verExpr := "0"
-	if cols["token"] {
-		verExpr = "SUM(CASE WHEN token IS NULL OR token = '' THEN 1 ELSE 0 END)"
+	hasTS := cols["id"] && db.hasAccountTimestampTable(ctx)
+	fromClause := "FROM users u"
+	verCond := "1 = 0"
+	if hasTS && cols["token"] {
+		fromClause = "FROM users u LEFT JOIN account_timestamp t ON t.user_id = u.id"
+		verCond = "(t.last_login IS NOT NULL OR u.token IS NULL OR u.token = '')"
+	} else if hasTS {
+		fromClause = "FROM users u LEFT JOIN account_timestamp t ON t.user_id = u.id"
+		verCond = "t.last_login IS NOT NULL"
+	} else if cols["token"] {
+		verCond = "(u.token IS NULL OR u.token = '')"
 	}
+	verExpr := fmt.Sprintf("SUM(CASE WHEN %s THEN 1 ELSE 0 END)", verCond)
 	banExpr := "0"
 	if cols["ban_status"] {
-		banExpr = "SUM(CASE WHEN ban_status != 0 THEN 1 ELSE 0 END)"
+		banExpr = "SUM(CASE WHEN u.ban_status != 0 THEN 1 ELSE 0 END)"
 	} else if cols["banned"] {
-		banExpr = "SUM(CASE WHEN banned != 0 THEN 1 ELSE 0 END)"
+		banExpr = "SUM(CASE WHEN u.banned != 0 THEN 1 ELSE 0 END)"
 	}
-	q := fmt.Sprintf("SELECT COUNT(*) AS total, COALESCE(%s,0) AS verified, COALESCE(%s,0) AS banned FROM users;", verExpr, banExpr)
+	q := fmt.Sprintf("SELECT COUNT(*) AS total, COALESCE(%s,0) AS verified, COALESCE(%s,0) AS banned %s;", verExpr, banExpr, fromClause)
 	raw, err := db.runSQL(ctx, true, q)
 	if err != nil {
 		st.Error = err.Error()
@@ -211,22 +242,30 @@ func (db *rpcnDB) ListUsers(ctx context.Context, query string, limit int) ([]RPC
 		return nil, err
 	}
 	ucol := userColName(cols)
+	hasTS := cols["id"] && db.hasAccountTimestampTable(ctx)
+	fromClause := "FROM users u"
 	verExpr := "1"
-	if cols["token"] {
-		verExpr = "CASE WHEN token IS NULL OR token = '' THEN 1 ELSE 0 END"
+	if hasTS && cols["token"] {
+		fromClause = "FROM users u LEFT JOIN account_timestamp t ON t.user_id = u.id"
+		verExpr = "CASE WHEN (t.last_login IS NOT NULL OR u.token IS NULL OR u.token = '') THEN 1 ELSE 0 END"
+	} else if hasTS {
+		fromClause = "FROM users u LEFT JOIN account_timestamp t ON t.user_id = u.id"
+		verExpr = "CASE WHEN t.last_login IS NOT NULL THEN 1 ELSE 0 END"
+	} else if cols["token"] {
+		verExpr = "CASE WHEN u.token IS NULL OR u.token = '' THEN 1 ELSE 0 END"
 	}
 	banExpr := "0"
 	if cols["ban_status"] {
-		banExpr = "CASE WHEN ban_status != 0 THEN 1 ELSE 0 END"
+		banExpr = "CASE WHEN u.ban_status != 0 THEN 1 ELSE 0 END"
 	} else if cols["banned"] {
-		banExpr = "CASE WHEN banned != 0 THEN 1 ELSE 0 END"
+		banExpr = "CASE WHEN u.banned != 0 THEN 1 ELSE 0 END"
 	}
 	where := ""
 	if query != "" {
-		where = fmt.Sprintf("WHERE LOWER(%s) LIKE '%%%s%%'", ucol, strings.ToLower(query))
+		where = fmt.Sprintf("WHERE LOWER(u.%s) LIKE '%%%s%%'", ucol, strings.ToLower(query))
 	}
-	q := fmt.Sprintf("SELECT %s AS username, %s AS verified, %s AS banned FROM users %s ORDER BY LOWER(%s) ASC LIMIT %d;",
-		ucol, verExpr, banExpr, where, ucol, limit)
+	q := fmt.Sprintf("SELECT u.%s AS username, %s AS verified, %s AS banned %s %s ORDER BY LOWER(u.%s) ASC LIMIT %d;",
+		ucol, verExpr, banExpr, fromClause, where, ucol, limit)
 	raw, err := db.runSQL(ctx, true, q)
 	if err != nil {
 		return nil, err

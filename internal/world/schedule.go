@@ -41,7 +41,7 @@ type BossWindow struct {
 	Active    bool   `json:"active"`
 }
 
-// TeamSummary is a public, non-sensitive summary for the web Operations Deck.
+// TeamSummary is a public, non-sensitive summary for the web portal.
 type TeamSummary struct {
 	ID      uint32 `json:"id"`
 	Name    string `json:"name"`

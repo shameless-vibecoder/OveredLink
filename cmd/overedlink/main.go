@@ -221,8 +221,11 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 				pubHost = wcfg.AdvertiseIPv4
 			}
 		}
+		if *worldPublicPort < 0 || *worldPublicPort > 65535 {
+			return fmt.Errorf("invalid -world-public-port %d (must be 0..65535)", *worldPublicPort)
+		}
 		var pubPort uint16
-		if *worldPublicPort > 0 && *worldPublicPort <= 65535 {
+		if *worldPublicPort > 0 {
 			pubPort = uint16(*worldPublicPort)
 		} else if _, pStr, err := net.SplitHostPort(ws.GateAddr().String()); err == nil {
 			if pNum, err := strconv.Atoi(pStr); err == nil && pNum > 0 && pNum <= 65535 {
@@ -352,6 +355,9 @@ func runWorldOnly(args []string) error {
 	cfg.PrivateKey = key
 	cfg.Logger = log.New(os.Stderr, "world: ", log.LstdFlags)
 	if *ticketPubKey != "" {
+		if strings.TrimSpace(*serviceID) == "" {
+			return fmt.Errorf("-service-id must be non-empty when -ticket-pubkey is set")
+		}
 		tpub, err := world.LoadTicketPublicKeyFile(*ticketPubKey)
 		if err != nil {
 			return fmt.Errorf("ticket pubkey: %w", err)
@@ -364,6 +370,8 @@ func runWorldOnly(args []string) error {
 			return fmt.Errorf("ticket verifier: %w", err)
 		}
 		cfg.TicketVerifierWithSession = verifier
+	} else if cfg.AllowUnverifiedTickets {
+		fmt.Fprintln(os.Stderr, "WARNING: -allow-unverified-tickets enabled; do NOT expose World Mode publicly without -ticket-pubkey")
 	}
 	s, err := world.New(cfg)
 	if err != nil {

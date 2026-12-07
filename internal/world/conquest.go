@@ -389,18 +389,42 @@ func randomArbitrationKey() uint64 {
 	return v
 }
 
+func (s *Server) clearLandBlobLocked(bid uint32) {
+	delete(s.landMemBlobs, bid)
+	if s.store != nil {
+		s.store.deleteBlob("land", bid)
+	}
+}
+
+func (s *Server) clearAllLandBlobsLocked() {
+	seen := make(map[uint32]struct{}, len(s.landMemBlobs)+len(s.territories))
+	for bid := range s.landMemBlobs {
+		seen[bid] = struct{}{}
+	}
+	for bid := range s.territories {
+		seen[bid] = struct{}{}
+	}
+	s.landMemBlobs = make(map[uint32][]byte)
+	if s.store != nil {
+		for bid := range seen {
+			s.store.deleteBlob("land", bid)
+		}
+	}
+}
+
 func (s *Server) buildWorldDataForAreaMenuLocked(worldID uint32, now time.Time) WorldDataForAreaMenu {
 	if worldID == 0 {
 		worldID = defaultConquestWorldID
 	}
 	s.ensureTerritoriesInitializedLocked(now)
+	sortedBlocks := s.sortedBlocksLocked()
 	areas := make([]AreaDataForAreaMenu, 0, len(DefaultConquestAreas))
 	for _, spec := range DefaultConquestAreas {
 		counts := make(map[uint32]int)
 		teamPts := make(map[uint32]uint64)
 		total := 0
 		areaBlocks := make([]*TerritoryBlock, 0, conquestDistrictsCount)
-		for _, b := range s.sortedBlocksLocked() {
+		for _, b := range sortedBlocks {
 			if b.AreaID != spec.ID {
 				continue
 			}
@@ -1190,7 +1214,7 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 				b.BattlesLost = 0
 				b.CapturedUnix = now.Unix()
 				b.HasCustomDefense = false
-				delete(s.landMemBlobs, b.ID)
+				s.clearLandBlobLocked(b.ID)
 				if attName != "" {
 					s.addHeadlineLocked(HeadlineEvent{
 						Category:    1,
@@ -1259,6 +1283,7 @@ func (s *Server) conquestSnapshotLocked(now time.Time) ConquestSnapshot {
 		Enabled: true,
 		Areas:   make([]ConquestAreaView, 0, len(DefaultConquestAreas)),
 	}
+	sortedBlocks := s.sortedBlocksLocked()
 	for _, spec := range DefaultConquestAreas {
 		av := ConquestAreaView{
 			ID:   spec.ID,
@@ -1268,7 +1293,7 @@ func (s *Server) conquestSnapshotLocked(now time.Time) ConquestSnapshot {
 			Y:    spec.Y,
 		}
 		counts := make(map[uint32]int)
-		for _, b := range s.sortedBlocksLocked() {
+		for _, b := range sortedBlocks {
 			if b.AreaID != spec.ID {
 				continue
 			}
@@ -1501,8 +1526,8 @@ func (s *Server) AdminAdvanceSeason(resetTerritories bool) (SeasonState, error) 
 		EndUnix:   start.Add(time.Duration(days) * 24 * time.Hour).Unix(),
 	}
 	if resetTerritories {
+		s.clearAllLandBlobsLocked()
 		s.territories = defaultTerritories(now.Unix())
-		s.landMemBlobs = make(map[uint32][]byte)
 	}
 	s.addHeadlineLocked(HeadlineEvent{
 		Category:    3,
@@ -1607,6 +1632,7 @@ func (s *Server) AdminDeleteTeam(teamID uint32) error {
 			b.OwnerTeamID = 0
 			b.Durability = defaultBlockDurability
 			b.HasCustomDefense = false
+			s.clearLandBlobLocked(b.ID)
 		}
 		if b.LockedByTeamID == teamID {
 			b.LockedByTeamID = 0
@@ -1654,6 +1680,7 @@ func (s *Server) AdminSetTerritoryOwner(blockID, teamID uint32) (TerritoryBlock,
 	} else {
 		b.CapturedUnix = 0
 		b.HasCustomDefense = false
+		s.clearLandBlobLocked(b.ID)
 	}
 	cp := *b
 	err := s.persistStateWhileUnlocking()
@@ -1664,8 +1691,8 @@ func (s *Server) AdminSetTerritoryOwner(blockID, teamID uint32) (TerritoryBlock,
 func (s *Server) AdminResetTerritories() error {
 	now := time.Now().UTC()
 	s.mu.Lock()
+	s.clearAllLandBlobsLocked()
 	s.territories = defaultTerritories(now.Unix())
-	s.landMemBlobs = make(map[uint32][]byte)
 	s.addHeadlineLocked(HeadlineEvent{
 		Category:    3,
 		Title:       "All Conquest territories reset to NPC control",

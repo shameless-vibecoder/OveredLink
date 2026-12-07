@@ -57,7 +57,7 @@ async function copyText(text, btn, restoreLabel) {
   setTimeout(() => { if (btn.isConnected) btn.textContent = prev; }, 1300);
 }
 
-document.querySelectorAll('.copy-btn').forEach(btn => {
+document.querySelectorAll('.copy-btn[data-copy]').forEach(btn => {
   btn.addEventListener('click', () => copyText(btn.dataset.copy || '', btn, 'COPY'));
 });
 
@@ -205,7 +205,7 @@ $('btn-goto-recover').addEventListener('click', async () => {
   try { await apiPost('/api/rpcn/logout', {}); } catch {}
   renderAccount(null, true);
   selectRightTab('pilot', false);
-  selectTab('recover', false);
+  selectTab('recover');
   $('rc-user').focus();
 });
 
@@ -816,7 +816,7 @@ $('pane-register').addEventListener('submit', async e => {
   try {
     const j = await apiPost('/api/rpcn/register', { username: u, email: em, password: p });
     $('li-user').value = u; $('li-pass').value = p; $('rg-pass').value = '';
-    selectTab('login', false);
+    selectTab('login');
     setTokenFieldVisible(true);
     showMsg('auth-msg', j.message || 'Account created — enter the verification code emailed to you.', true);
     $('li-tok').focus();
@@ -859,7 +859,7 @@ $('form-apply-reset').addEventListener('submit', async e => {
     });
     $('rc-newpass').value = ''; $('rc-code').value = '';
     $('li-user').value = u;
-    selectTab('login', false);
+    selectTab('login');
     setTokenFieldVisible(false);
     showMsg('auth-msg', j.message || 'Password updated.', true);
   } catch (err) {

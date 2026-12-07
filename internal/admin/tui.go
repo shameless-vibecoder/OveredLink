@@ -3,6 +3,7 @@ package admin
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -156,14 +157,14 @@ func (st *tuiState) refresh() {
 	var lg struct {
 		Entries []psnr.AdminLogEntry `json:"entries"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/logs?limit=40&service="+st.logFilter, nil, &lg); err == nil {
+	if _, err := st.cli.DoJSON("GET", "/admin/v1/logs?limit=40&service="+url.QueryEscape(st.logFilter), nil, &lg); err == nil {
 		st.logs = lg.Entries
 	}
 	if st.health.RPCN.Available {
 		var ru struct {
 			Users []RPCNUserView `json:"users"`
 		}
-		if _, err := st.cli.DoJSON("GET", "/admin/v1/rpcn/users?limit=50&q="+st.rpcnQuery, nil, &ru); err == nil {
+		if _, err := st.cli.DoJSON("GET", "/admin/v1/rpcn/users?limit=50&q="+url.QueryEscape(st.rpcnQuery), nil, &ru); err == nil {
 			st.rpcnUsers = ru.Users
 		}
 	}
@@ -454,7 +455,11 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 		}
 	case 'R': // Reset all territories
 		if st.tab == 3 && st.worldOn {
-			st.startPrompt("Reset ALL 28 Conquest territories to NPC? Type 'reset'", "reset", func(_ string) (string, string, error) {
+			n := len(st.allBlocks())
+			if n == 0 {
+				n = 24
+			}
+			st.startPrompt(fmt.Sprintf("Reset ALL %d Conquest territories to NPC? Type 'reset'", n), "reset", func(_ string) (string, string, error) {
 				_, err := st.cli.DoJSON("POST", "/admin/v1/world/territories/reset", map[string]any{}, nil)
 				return "overedlink admin world territories reset --yes", "Reset all Conquest territories to NPC.", err
 			})
@@ -515,7 +520,7 @@ func (st *tuiState) c(code, s string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
-// RenderFrame renders one complete ANSI frame sized cleanly to cols x rows (exported for unit tests).
+// renderFrame renders one complete ANSI frame sized cleanly to cols x rows.
 func (st *tuiState) renderFrame(cols, rows int) string {
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")

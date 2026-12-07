@@ -3,7 +3,15 @@ data/
 world-keys/
 PrivateKey.pem
 *.pem
+*.key
 .env
+.env.*
+!.env.example
+admin.sock
+admin.token
+*.db
+*.db-wal
+*.db-shm
 /overedlink
 /overedv-server
 /overedv-world
@@ -12,3 +20,4 @@ PrivateKey.pem
 __pycache__/
 *.pyc
 *.log
+.DS_Store

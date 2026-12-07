@@ -69,9 +69,12 @@ func NewClient(socketPath, tcpAddr, tokenFile, dataDir string) (*Client, error) 
 			candidates = append(candidates, filepath.Join(dataDir, "admin.sock"))
 		}
 		candidates = append(candidates,
+			"/var/lib/overedlink/admin.sock",
 			"/var/lib/overedv/admin.sock",
 			"/opt/overedv/data/admin.sock",
+			"/data/admin.sock",
 			filepath.Join("data", "admin.sock"),
+			filepath.Join("data", "world", "admin.sock"),
 		)
 		for _, c := range candidates {
 			if info, err := os.Stat(c); err == nil && info.Mode()&os.ModeSocket != 0 {

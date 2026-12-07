@@ -425,6 +425,7 @@ func (s *Server) snapshotStats() stats {
 				st.OpenRooms++
 			}
 		}
+		sort.Slice(st.Rooms, func(i, j int) bool { return st.Rooms[i].ID < st.Rooms[j].ID })
 	}()
 	st.RPCN = s.fetchRPCNStats()
 	if s.cfg.WorldStatusFn != nil {
@@ -481,6 +482,18 @@ func (s *Server) snapshotMap() mapStatus {
 	for _, v := range regions {
 		mp.Regions = append(mp.Regions, *v)
 	}
+	sort.Slice(mp.Regions, func(i, j int) bool {
+		if mp.Regions[i].Pilots != mp.Regions[j].Pilots {
+			return mp.Regions[i].Pilots > mp.Regions[j].Pilots
+		}
+		if mp.Regions[i].Region != mp.Regions[j].Region {
+			return mp.Regions[i].Region < mp.Regions[j].Region
+		}
+		if mp.Regions[i].Lat != mp.Regions[j].Lat {
+			return mp.Regions[i].Lat < mp.Regions[j].Lat
+		}
+		return mp.Regions[i].Lon < mp.Regions[j].Lon
+	})
 	return mp
 }
 func (s *Server) snapshot() (stats, mapStatus) {

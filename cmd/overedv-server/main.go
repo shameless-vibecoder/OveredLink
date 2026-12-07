@@ -28,15 +28,16 @@ func run() error {
 	httpAddr := flag.String("http", "127.0.0.1:36101", "HTTP listen address (empty disables)")
 	cert := flag.String("tls-cert", "", "PEM certificate")
 	key := flag.String("tls-key", "", "PEM private key")
-	flag.StringVar(&cfg.Name, "server-name", "OveredV", "public server name")
+	flag.StringVar(&cfg.Name, "server-name", "OveredLink", "public server name")
 	flag.BoolVar(&cfg.RelayOnly, "relay-only", true, "publish synthetic endpoints")
-	unranked := flag.Bool("unranked", false, "disable ranked leaderboards and score recording (alias of -independent)")
-	independent := flag.Bool("independent", false, "Independent no-account relay mode (disables ranked leaderboards)")
+	unranked := flag.Bool("unranked", true, "disable ranked leaderboards and score recording (alias of -independent)")
+	independent := flag.Bool("independent", true, "Independent no-account relay mode (disables ranked leaderboards)")
 	flag.StringVar(&cfg.DataDir, "data-dir", "data", "atomic score storage")
 	flag.StringVar(&cfg.GeoIPCSV, "geoip-csv", "", "optional coarse region CSV")
 	flag.StringVar(&cfg.WebDir, "web-dir", "", "override embedded web files")
 	flag.StringVar(&cfg.RPCNStatsURL, "rpcn-stats-url", "", "optional local RPCN stat server usage URL (e.g. http://127.0.0.1:31314/rpcn_stats/usage)")
 	flag.StringVar(&cfg.RPCNPeersURL, "rpcn-peers-url", "", "optional local RPCN peer IP list URL for coarse 2-degree map merging (e.g. http://127.0.0.1:31314/rpcn_stats/map_peers)")
+	flag.StringVar(&cfg.RPCNPortalURL, "rpcn-portal-url", "", "optional loopback RPCN web-portal base URL for in-game coexistence")
 	flag.StringVar(&cfg.RPCNAddr, "rpcn-addr", "", "optional RPCN server host:port for web account portal (e.g. v.overed.link:31313)")
 	flag.StringVar(&cfg.RPCNTLSName, "rpcn-tls-name", "", "optional TLS ServerName override when dialing -rpcn-addr")
 	flag.StringVar(&cfg.TrustedProxyCIDRs, "trusted-proxy-cidr", "127.0.0.1/32,::1/128", "comma-separated trusted reverse-proxy CIDRs for X-Real-IP / X-Forwarded-For")
@@ -46,7 +47,7 @@ func run() error {
 	flag.IntVar(&cfg.UDPPacketsPerSecond, "udp-per-second", cfg.UDPPacketsPerSecond, "per-IP UDP packets/sec")
 	matchFlag := flag.Uint("match-flag", uint(cfg.MatchFlag), "room flag mask indicating a live match; 0 disables inference")
 	flag.Parse()
-	cfg.Unranked = *unranked || *independent
+	cfg.Unranked = *unranked && *independent
 	cfg.MatchFlag = uint32(*matchFlag)
 	if (*cert == "") != (*key == "") {
 		return fmt.Errorf("provide both TLS certificate and key")
@@ -74,14 +75,14 @@ func run() error {
 		hs = &http.Server{Addr: *httpAddr, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}
 		go func() { errCh <- hs.ListenAndServe() }()
 	}
-	fmt.Println("OveredV ready (access logging disabled)")
+	fmt.Println("OveredLink ready (access logging disabled)")
 	select {
 	case <-ctx.Done():
-	case <-errCh:
+	case err := <-errCh:
 		if hs != nil {
 			hs.Close()
 		}
-		return fmt.Errorf("HTTP listener stopped")
+		return fmt.Errorf("HTTP listener stopped: %w", err)
 	}
 	if hs != nil {
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

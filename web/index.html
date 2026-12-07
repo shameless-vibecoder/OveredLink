@@ -1276,7 +1276,7 @@
               </div>
               <div class="terr-pill">
                 <span class="terr-k">Territories</span>
-                <span class="terr-v cy" id="tm-counts">0 / 28</span>
+                <span class="terr-v cy" id="tm-counts">0 / 24</span>
               </div>
               <div class="terr-pill">
                 <span class="terr-k">Active Boss</span>
@@ -1547,21 +1547,21 @@
                   <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
                 </div>
                 <div class="addr-row">
-                  <span class="addr-l"><span class="addr-tag">WORLD</span><code>v.overed.link:36100</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button>
+                  <span class="addr-l"><span class="addr-tag">WORLD</span><code>v.overed.link:50017</code></span>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
                 </div>
                 <div class="addr-row">
-                  <span class="addr-l"><span class="addr-tag cy">INDEP.</span><code>v.overed.link:50017</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
+                  <span class="addr-l"><span class="addr-tag cy">INDEP.</span><code>v.overed.link:36100</code></span>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button>
                 </div>
               </div>
             </div>
 
             <div id="conn-rpcs3" class="connect-pane">
               <ol class="step-list">
-                <li>Open <b>Manage → Network Services → RPCN</b> (or <b>Configuration → RPCN</b>). Set Server to <code>v.overed.link:31313</code> and sign in with your <b>overed.link</b> account.</li>
-                <li>Right-click <b>Armored Core V</b> (<code>BLUS30516</code> <code>01.03</code>) → <b>Create / Change Custom Configuration → Network</b>: set Network <b>Connected</b>, PSN <b>RPCN</b>, and check <b>Enable Clans</b>.</li>
-                <li><b>Optional World Mode:</b> drag &amp; drop the patch below onto <b>Manage → Game Patches</b>, enable it, and place <code>publickey.pem</code> in <code>dev_hdd0/game/BLUS30516/USRDIR/</code>.</li>
+                <li>Open <b>Manage → Network Services → RPCN</b> (or <b>Configuration → RPCN</b>) → <b>Account</b>. Add Host <code>v.overed.link:31313</code> and sign in with your <b>overed.link</b> account.</li>
+                <li>Right-click <b>Armored Core V</b> (<code>BLUS30516</code> <code>01.03</code>) → <b>Create / Change Custom Configuration → Network</b>: set Network <b>Connected</b>, PSN <b>RPCN</b>, leave <b>IP/Hosts switches</b> empty, and save.</li>
+                <li><b>Optional World Mode:</b> drag &amp; drop the patch below onto <b>Manage → Game Patches</b>, enable it, back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code>, and replace it with <code>publickey.pem</code> below.</li>
               </ol>
 
               <div class="dl-row">
@@ -1628,7 +1628,7 @@
 
   <!-- BOTTOM ROW: 3 Centered Compact Rectangular Status Boxes (Exact Wireframe Match) -->
   <section class="bottom-boxes" aria-label="Network Services">
-    <button id="box-overed" class="status-box active" type="button" data-jump-ltab="pilots">
+    <button class="status-box active" type="button" data-jump-ltab="pilots">
       <div class="sb-top">
         <span class="sb-title"><span id="dot-overed" class="dot"></span>OVERED</span>
         <span class="sb-tag">CROSSPLAY</span>
@@ -1636,7 +1636,7 @@
       <div id="rpcn-summary" class="sb-val or">Checking...</div>
     </button>
 
-    <button id="box-world" class="status-box" type="button" data-jump-ltab="world">
+    <button class="status-box" type="button" data-jump-ltab="world">
       <div class="sb-top">
         <span class="sb-title"><span id="dot-world" class="dot"></span>WORLD MODE</span>
         <span class="sb-tag">BETA</span>
@@ -1644,7 +1644,7 @@
       <div id="world-summary" class="sb-val dim">Standby</div>
     </button>
 
-    <button id="box-indep" class="status-box cy" type="button" data-jump-ltab="lobbies">
+    <button class="status-box cy" type="button" data-jump-ltab="lobbies">
       <div class="sb-top">
         <span class="sb-title"><span id="dot-indep" class="dot"></span>INDEPENDENT</span>
         <span class="sb-tag">NO ACCT</span>

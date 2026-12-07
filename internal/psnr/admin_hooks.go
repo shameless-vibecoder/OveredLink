@@ -183,13 +183,14 @@ func (s *Server) AdminCloseRoom(id uint64) error {
 	for _, m := range r.members {
 		members = append(members, m)
 	}
-	for _, m := range members {
+	delete(s.rooms, id)
+	for mid, m := range r.members {
 		var k enc
 		k.n64(r.id)
 		s.send(m, Kicked, 0, k)
-		s.remove(m, r)
+		delete(m.rooms, r.id)
+		delete(r.members, mid)
 	}
-	delete(s.rooms, id)
 	s.recordEventLocked("admin", "warn", fmt.Sprintf("Closed Independent room #%d (%d members removed)", id, len(members)))
 	s.mu.Unlock()
 	return nil
@@ -311,10 +312,39 @@ func (s *Server) saveBansLocked() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := filepath.Join(s.cfg.DataDir, "bans.json.tmp")
 	dst := filepath.Join(s.cfg.DataDir, "bans.json")
-	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+	if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write symlink %s", dst)
+	}
+	tmp, err := os.CreateTemp(s.cfg.DataDir, "bans.json.tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, dst)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

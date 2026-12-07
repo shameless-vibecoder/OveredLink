@@ -2,6 +2,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -138,6 +139,8 @@ func (s *Server) Token() string { return s.token }
 func (s *Server) SocketPath() string { return s.cfg.SocketPath }
 
 func (s *Server) TCPAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.tcpLn != nil {
 		return s.tcpLn.Addr().String()
 	}
@@ -195,7 +198,6 @@ func (s *Server) Start() error {
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      30 * time.Second,
 		}
-		go func() { _ = s.unixSrv.Serve(ln) }()
 	}
 	if s.cfg.TCPAddr != "" {
 		ln, err := net.Listen("tcp", s.cfg.TCPAddr)
@@ -203,6 +205,8 @@ func (s *Server) Start() error {
 			if s.unixLn != nil {
 				_ = s.unixLn.Close()
 				_ = os.Remove(s.cfg.SocketPath)
+				s.unixLn = nil
+				s.unixSrv = nil
 			}
 			return fmt.Errorf("admin tcp listen: %w", err)
 		}
@@ -213,7 +217,14 @@ func (s *Server) Start() error {
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      30 * time.Second,
 		}
-		go func() { _ = s.tcpSrv.Serve(ln) }()
+	}
+	if s.unixSrv != nil && s.unixLn != nil {
+		srv, ln := s.unixSrv, s.unixLn
+		go func() { _ = srv.Serve(ln) }()
+	}
+	if s.tcpSrv != nil && s.tcpLn != nil {
+		srv, ln := s.tcpSrv, s.tcpLn
+		go func() { _ = srv.Serve(ln) }()
 	}
 	s.started = true
 	return nil
@@ -297,7 +308,7 @@ func decodeAdminBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "failed reading request body"})
 		return false
 	}
-	if len(bytesTrimSpace(raw)) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return true
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
@@ -305,10 +316,6 @@ func decodeAdminBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 		return false
 	}
 	return true
-}
-
-func bytesTrimSpace(b []byte) []byte {
-	return []byte(strings.TrimSpace(string(b)))
 }
 
 func (s *Server) handler(requireBearer bool) http.Handler {
@@ -683,9 +690,26 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 		if s.cfg.Relay != nil {
 			entries = s.cfg.Relay.AdminEventLog(lim, svc, lvl)
 		} else {
+			svc = strings.ToLower(strings.TrimSpace(svc))
+			lvl = strings.ToLower(strings.TrimSpace(lvl))
+			if lim <= 0 || lim > 256 {
+				lim = 50
+			}
 			s.mu.Lock()
-			entries = append([]psnr.AdminLogEntry(nil), s.logs...)
+			for i := len(s.logs) - 1; i >= 0 && len(entries) < lim; i-- {
+				e := s.logs[i]
+				if svc != "" && !strings.EqualFold(e.Service, svc) {
+					continue
+				}
+				if lvl != "" && !strings.EqualFold(e.Level, lvl) {
+					continue
+				}
+				entries = append(entries, e)
+			}
 			s.mu.Unlock()
+			for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
+				entries[i], entries[j] = entries[j], entries[i]
+			}
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"entries": entries})
 	})

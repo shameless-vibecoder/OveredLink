@@ -17,7 +17,7 @@ Set `DISCORD_MESSAGE_ID` to edit a previously created webhook message. Configure
 player names are posted. Mentions are disabled. Protect webhook URLs as secrets;
 never commit `.env`. Only enabling this component sends telemetry to Discord.
 
-Compose: set `DISCORD_WEBHOOK_URL` in `server/.env`, then run
+Compose: set `DISCORD_WEBHOOK_URL` in `.env`, then run
 `docker compose --profile discord up -d`. Stop/remove this service to disable it.
 
 For a Gateway bot with slash commands, `discord.py` is an optional third-party

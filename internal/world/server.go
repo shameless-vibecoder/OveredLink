@@ -124,9 +124,6 @@ type Server struct {
 	nextPlayer, nextTeam uint32
 	nextUGC              uint64
 	nextHeadline         uint64
-	nextGameSession      uint64
-	nextBattleSession    uint64
-	nextMatchingSession  uint64
 	wg                   sync.WaitGroup
 }
 
@@ -1425,4 +1422,4 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 	}
 }
 
-// Identity strings and live packet field dumps are never persisted by this package.
+// Live packet field dumps are never persisted by this package.

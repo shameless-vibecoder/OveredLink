@@ -272,6 +272,21 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 	if !bytes.Equal(gotBlob, defenseBlob) {
 		t.Fatalf("defense blob did not survive restart: got %q", gotBlob)
 	}
+	// Resetting territories must delete land/<id>.bin on disk so RPC 1058 cannot resurrect old layouts.
+	if err := srv2.AdminResetTerritories(); err != nil {
+		t.Fatalf("AdminResetTerritories: %v", err)
+	}
+	bodyReset, _ := MarshalProto(RequestGetBlockLandData{F1: uB.F1, F2: 13, F3: lot.F2, F4: lot.F3, F5: 1, F6: lot.F5})
+	srv2.mu.Lock()
+	respReset, _ := srv2.dispatch(sB, RPC{ID: 1058, Body: bodyReset})
+	srv2.mu.Unlock()
+	var landAfterReset BlockLandData
+	if err := UnmarshalProto(respReset[16:], &landAfterReset); err != nil {
+		t.Fatal(err)
+	}
+	if len(landAfterReset.F1) != 0 {
+		t.Fatalf("stale defense blob resurrected from disk after reset: %q", landAfterReset.F1)
+	}
 }
 
 func TestLegacyConquestTerritoryMigration(t *testing.T) {

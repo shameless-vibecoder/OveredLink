@@ -10,23 +10,23 @@ jobs:
     name: Go 1.23 Vet, Race Tests, Cross-Build & Hygiene
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Repo hygiene check
         run: |
           set -euo pipefail
-          if git grep -n -E "(^|[^A-Za-z0-9_])(/run/media/|/home/[a-zA-Z][a-zA-Z0-9._-]*/|/Users/[a-zA-Z][a-zA-Z0-9._-]*/)" -- ':!.github/workflows/ci.yml'; then
+          if git grep -n -E "(^|[^A-Za-z0-9_])(/run/media/|/home/[a-zA-Z][a-zA-Z0-9._-]*/|/Users/[a-zA-Z][a-zA-Z0-9._-]*/|C:[\\\\/]+Users[\\\\/]+)" -- ':!.github/workflows/ci.yml'; then
             echo "ERROR: Hardcoded workstation path found" >&2
             exit 1
           fi
-          if git ls-files | grep -E "(\.pem$|world-keys/|\.env$)"; then
-            echo "ERROR: Key or secret file tracked in git" >&2
+          if git ls-files | grep -E "(\.pem$|\.key$|world-keys/|admin\.(sock|token)$|^data/|^\.env$|^\.env\..+)" | grep -v '^\.env\.example$'; then
+            echo "ERROR: Key, secret, or runtime data file tracked in git" >&2
             exit 1
           fi
           test -f LICENSE
           test -f THIRD_PARTY_NOTICES.md
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.23'
           cache: false
@@ -48,4 +48,5 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o /tmp/overedv-world ./cmd/overedv-world
           CGO_ENABLED=0 go build -trimpath -o /tmp/overedv-mail-bridge ./cmd/overedv-mail-bridge
           /tmp/overedlink-linux-amd64 -h 2>&1 | head -n 10 || true
-          python3 -m py_compile discord-bot/bot.py
+          python3 -m py_compile discord-bot/bot.py scripts/build_geoip_csv.py
+          node --check web/app.js

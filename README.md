@@ -11,8 +11,8 @@ Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](htt
 | Component | Default Ports | Purpose |
 |---|---|---|
 | **Independent Relay (`psnr`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay. |
-| **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, **Phase 3 Conquest / Territory War** (7 Areas / 28 persistent territory blocks, defense layouts, battle arbitration, headlines), coalesced atomic persistence, automated Seasons & World Boss rotation. |
-| **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | Unified Pilot Card / Login, Friends & Shareable Friend Links, Live Tactical Pilot Map + **Conquest Territory Map**, Operations Deck (Independent Lobbies, World Bosses, Season countdown, Leaderboards). |
+| **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, **Phase 3 Conquest / Territory War** (8 Areas / 24 persistent territory blocks, defense layouts, battle arbitration, headlines), coalesced atomic persistence, automated Seasons & World Boss rotation. |
+| **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | 2-panel folder-tabbed `overed.link` console: Live Tactical Pilot Map (`PILOTS`), 8-sector Conquest Territory grid + Season/Bosses/Top Teams (`WORLD WAR`), Independent Lobbies & Leaderboards (`LOBBIES`), unified Pilot Card / Login / Friends & Shareable Friend Links (`PILOT`), Connect Guide (`HOW TO CONNECT`), and Download (`DOWNLOAD`). |
 | **Dedicated RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Runs the open-source RPCN server software on your own independent network (separate from the main public RPCS3 RPCN server) for persistent accounts, friends, Ranked Free Battle, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
 | **Admin TUI & CLI (`overedlink admin`)** | Local Unix socket (`0600`) or `127.0.0.1:36102` (Bearer) | Zero-dependency SSH-safe interactive terminal dashboard + scriptable CLI fallback (`--json`, `--dry-run`, `--yes`) for managing Independent rooms/pilots/bans, World seasons/bosses/teams/Conquest territories, backups, logs, and optional RPCN accounts. |
 
@@ -87,10 +87,10 @@ Every running `overedlink serve` / `overedlink world` instance exposes a local-o
 ./overedlink admin world boss set all          # auto | all | 1..6
 ./overedlink admin world territories list
 ./overedlink admin backup create
-./overedlink admin logs --service world --limit 40
+./overedlink admin logs 40 world
 
 # Optional RPCN account management (pass -rpcn-db /var/lib/rpcn/db/rpcn.db to serve):
-./overedlink admin rpcn users list --search pilot
+./overedlink admin rpcn list pilot
 ```
 
 Exit codes: `0` OK, `1` error, `2` usage, `3` not found, `4` confirmation required (`--yes`).
@@ -122,10 +122,10 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
 
 ## 5. Save Safety & Persistence
 
-- World state persists atomically (`fsync` + rename, coalesced off the UDP game loop with monotonic generation ordering and synchronous shutdown flush) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`) with a unique `world_epoch` per instance.
+- World state persists atomically (`fsync` + rename, coalesced off the UDP game loop with monotonic generation ordering and synchronous shutdown flush) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`, `land/<id>.bin`) with a unique `world_epoch` per instance.
 - Corrupt `state.json` fails closed at startup rather than silently serving empty profiles.
 - Automated Season rotation records winners into `hall_of_fame`, and World Boss rotations run automatically (`-world-boss-hours 48`, Weekend All-Bosses Surge enabled by default).
-- **Backup:** Back up `<data-dir>/` regularly (contains `scores.json`, `world/state.json`, `world/acdata/`, `world/emblems/`, `world/team_emblems/`, `world/ugc/`, and `world-keys/`).
+- **Backup:** Back up `<data-dir>/` regularly (contains `scores.json`, `bans.json`, `world/state.json`, `world/acdata/`, `world/emblems/`, `world/team_emblems/`, `world/ugc/`, `world/land/`, and `world-keys/`).
 
 ---
 

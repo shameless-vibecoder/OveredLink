@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -162,8 +163,7 @@ func reorderFlagsFirst(args []string) []string {
 		"--yes": true, "-yes": true,
 		"--no-color": true, "-no-color": true,
 		"--no-tui": true, "-no-tui": true,
-		"--reset-territories": true,
-		"-h":                  true, "--help": true,
+		"-h": true, "--help": true,
 	}
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
@@ -185,7 +185,7 @@ func reorderFlagsFirst(args []string) []string {
 			} else {
 				pos = append(pos, a)
 			}
-		} else if boolFlags[a] && a != "--reset-territories" {
+		} else if boolFlags[a] {
 			flags = append(flags, a)
 		} else {
 			pos = append(pos, a)
@@ -453,7 +453,7 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 		if args[1] == "advance" {
 			resetTerr := false
 			for _, a := range args[2:] {
-				if a == "--reset-territories" {
+				if a == "--reset-territories" || a == "--reset-territories=true" || a == "--reset-territories=1" {
 					resetTerr = true
 				}
 			}
@@ -708,7 +708,7 @@ func cmdRPCN(cli *Client, args []string, opts cliOpts) error {
 		var resp struct {
 			Users []RPCNUserView `json:"users"`
 		}
-		raw, err := cli.DoJSON("GET", "/admin/v1/rpcn/users?q="+q, nil, &resp)
+		raw, err := cli.DoJSON("GET", "/admin/v1/rpcn/users?q="+url.QueryEscape(q), nil, &resp)
 		if err != nil {
 			return err
 		}
@@ -759,7 +759,7 @@ func cmdLogs(cli *Client, args []string, opts cliOpts) error {
 	var resp struct {
 		Entries []psnr.AdminLogEntry `json:"entries"`
 	}
-	raw, err := cli.DoJSON("GET", fmt.Sprintf("/admin/v1/logs?limit=%d&service=%s", lim, svc), nil, &resp)
+	raw, err := cli.DoJSON("GET", fmt.Sprintf("/admin/v1/logs?limit=%d&service=%s", lim, url.QueryEscape(svc)), nil, &resp)
 	if err != nil {
 		return err
 	}

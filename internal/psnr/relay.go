@@ -29,7 +29,7 @@ func (s *Server) udpLoop() {
 			continue
 		}
 		c := s.users[u32(p[5:])]
-		if c == nil || c.token != u32(p[9:]) || s.key(addr.IP) != c.key {
+		if c == nil || c.token != u32(p[9:]) || k != c.key {
 			s.mu.Unlock()
 			continue
 		}

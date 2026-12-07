@@ -11,15 +11,22 @@ services:
       - -relay-only=${RELAY_ONLY:-true}
       - -independent=${INDEPENDENT:-true}
       - -world=${WORLD_ENABLE:-false}
-      - -world-gate=${WORLD_LISTEN_GATE:-127.0.0.1:50017}
-      - -world-game=${WORLD_LISTEN_GAME:-127.0.0.1:50018}
+      - -world-gate=${WORLD_LISTEN_GATE:-0.0.0.0:50017}
+      - -world-game=${WORLD_LISTEN_GAME:-0.0.0.0:50018}
       - -world-advertise=${WORLD_ADVERTISE_IP:-127.0.0.1}
+      - -world-public-host=${WORLD_PUBLIC_HOST:-}
+      - -world-public-port=${WORLD_PUBLIC_PORT:-0}
       - -world-season-days=${WORLD_SEASON_DAYS:-30}
       - -world-boss-hours=${WORLD_BOSS_HOURS:-48}
+      - -world-ticket-pubkey=${WORLD_TICKET_PUBKEY:-}
+      - -world-ticket-digest=${WORLD_TICKET_DIGEST:-}
+      - -world-allow-unverified-tickets=${WORLD_ALLOW_UNVERIFIED_TICKETS:-false}
       - -trusted-proxy-cidr=${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8}
       - -rpcn-addr=${RPCN_ADDR:-}
+      - -rpcn-tls-name=${RPCN_TLS_NAME:-}
       - -rpcn-stats-url=${RPCN_STATS_URL:-}
       - -rpcn-peers-url=${RPCN_PEERS_URL:-}
+      - -rpcn-portal-url=${RPCN_PORTAL_URL:-}
     ports:
       - "36100:36100/tcp"
       - "36100:36100/udp"
@@ -66,6 +73,7 @@ services:
       OVEREDV_API: http://overedlink:36101
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
       DISCORD_MESSAGE_ID: ${DISCORD_MESSAGE_ID:-}
+      DISCORD_STATE_FILE: /state/msg_id
       POLL_SECONDS: ${POLL_SECONDS:-60}
     read_only: true
     cap_drop: [ALL]

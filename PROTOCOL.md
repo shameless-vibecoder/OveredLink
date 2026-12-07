@@ -126,14 +126,16 @@ All HTTP endpoints disable access logging, enforce per-IP rate limiting (with tr
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `GET /` | GET | Embedded `overed.link` tactical dashboard, Pilot Card / Login, shareable friend links (`?add=<PilotName>`), and Operations Deck. |
+| `GET /` | GET | Embedded 2-panel folder-tabbed `overed.link` tactical console, Pilot Card / Login, shareable friend links (`?add=<PilotName>`), World War Conquest grid, and Connect/Download tabs. |
 | `GET /api/stats` | GET | Server uptime, Independent relay pilot/room counts, optional loopback RPCN online count, and optional embedded World Mode summary. |
 | `GET /api/map` | GET | **Strict v1 schema** (for shipped OveredV launchers): coarse 2-degree merged pilot counts (`total_pilots`, `open_rooms`, `in_match`, `regions`). Never add extra top-level keys to v1. |
 | `GET /api/map?v=2` | GET | **Strict v2 schema** (for shipped `v0.2.1-beta` launchers): adds `overed_pilots` and `unranked_pilots`. |
 | `GET /api/map?v=3` | GET | Extended map feed for `overed.link` adding `independent_pilots` alongside `overed_pilots` and `unranked_pilots`. |
-| `GET /api/world/status` | GET | ACVSV World Mode live status (`enabled`, `world_epoch`, `online_pilots`, `registered_pilots`, `teams`, `active_mercenaries`, `active_sessions`, `season`, `hall_of_fame`, `active_bosses`, `upcoming_bosses`, `top_teams`). |
-| `GET /api/world/pubkey` | GET | Read-only PKCS#1 RSA-2048 public key (`BEGIN RSA PUBLIC KEY`) for the embedded World Mode Gate (`404` when World Mode is disabled). |
-| `GET /api/pilot?name=<callsign>` | GET | Read-only Pilot Card lookup for shareable friend links (`3..16` `[A-Za-z0-9_-]`). |
+| `GET /api/world/status` | GET | ACVSV World Mode live status (`enabled`, `world_epoch`, `online_pilots`, `registered_pilots`, `teams`, `active_mercenaries`, `active_sessions`, `season`, `hall_of_fame`, `active_bosses`, `upcoming_bosses`, `top_teams`, `conquest`). |
+| `GET /api/world/territories` | GET | Live Phase 3 Conquest snapshot (8 retail ACV areas × 3 districts = 24 territory blocks, ownership, durability, contested locks, and recent headlines). |
+| `GET /api/world/pubkey` | GET | Read-only PKCS#1 RSA-2048 public key (`BEGIN RSA PUBLIC KEY`, downloaded as `publickey.pem`) for the embedded World Mode Gate (`404` when World Mode is disabled). |
+| `GET /api/world/rpcs3-patch` | GET | Clean-room RPCS3 v1.2 Game Patch YAML targeting `BLUS30516 v01.03` with the server's configured `-world-public-host` / `-world-public-port` (`404` when unavailable). |
+| `GET /api/pilot?name=<callsign>` | GET | Read-only Pilot Card lookup for shareable friend links (`3..16` `[A-Za-z0-9_-]`, must start with a letter). |
 | `GET /api/leaderboards` | GET | Top 20 PSNR leaderboard entries when ranked mode is enabled (`enabled: false` in Independent mode). |
 | `/api/rpcn/*` | GET / POST | Optional cookie-authenticated web portal bridging loopback/TLS RPCN accounts (`me`, `login`, `logout`, `register`, `resend-token`, `send-reset`, `reset-password`, `delete`, `friends/add`, `friends/remove`). |
 
@@ -151,7 +153,7 @@ ACVSV implements Armored Core V (`BLUS30516` v01.03) World Mode in two stages:
 2. **UDP Game Server (default `:50018`):**
    - Encrypted with constant-time **AES-128-CWC** ($p = 2^{127}-1$ non-canonical field arithmetic, 12-byte word-reversed CWC-HASH blocks).
    - Inside CWC plaintext: 7-byte FSDP reliable transport header (12-bit mod-4096 inclusive ACK) → 12-byte ACV fragment header → 8-byte RPC envelope (`rpcID`, `corrID`) → compression byte (`0x00` raw or `0x01` zlib, including ACV's `Z_SYNC_FLUSH` quirk on `>= 3072B` uploads) → Protobuf 2.3.0 payload.
-   - Supported RPC domains: Core session/profile/ACData/World/Bosses (Phase 1), plus Phase 2 Teams/Rosters/Join/Kick/Vote/PBKDF2-protected Passwords/Comments/Emblems/UGC (`1007..1009, 1014..1025, 1036..1042, 1053..1066, 1092, 1104..1105, 1125`), Mercenary Registration/Search/ACData/Messages/Rankings (`1099, 1108, 1115..1116, 1121..1122, 1133..1135, 1143, 1161`), and Game/Battle/Co-op Matching Sessions (`1011..1013, 1100..1102, 1123..1124, 1132, 1160`) bridged onto OVERED RPCN P2P rooms.
+   - Supported RPC domains: Core session/profile/ACData/World/Bosses (Phase 1), Phase 2 Teams/Rosters/Join/Kick/Vote/PBKDF2-protected Passwords/Comments/Emblems/UGC (`1007..1009, 1014..1025, 1036..1042, 1053..1066, 1092, 1104..1105, 1125`), Mercenary Registration/Search/ACData/Messages/Rankings (`1099, 1108, 1115..1116, 1121..1122, 1133..1135, 1143, 1161`), Game/Battle/Co-op Matching Sessions (`1011..1013, 1100..1102, 1123..1124, 1132, 1160`) bridged onto OVERED RPCN P2P rooms, and Phase 3 Conquest / Territory War (`1010, 1058..1059, 1083..1090, 1096, 1113..1114, 1119..1120, 1128..1130, 1137..1139`).
 3. **Persistence & Automation:**
-   - Coalesced background atomic fsync+rename state storage under `<DataDir>/state.json` (with monotonic generation guard and synchronous flush on shutdown) plus binary blobs (`acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`) with `0700`/`0600` permissions and fail-closed startup on corrupt state files.
+   - Coalesced background atomic fsync+rename state storage under `<DataDir>/state.json` (with monotonic generation guard and synchronous flush on shutdown) plus binary blobs (`acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`, `land/<id>.bin`) with `0700`/`0600` permissions and fail-closed startup on corrupt state files.
    - Automated seasonal rollover (`SeasonDays`, `HallOfFame` archive) and World Boss rotation (`BossRotateHours` + weekend All-Bosses Surge).

@@ -160,7 +160,9 @@ func New(cfg Config) (*Server, error) {
 		if err = s.loadScores(); err != nil {
 			return nil, err
 		}
-		_ = s.loadBans()
+		if err = s.loadBans(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("cannot load bans.json")
+		}
 	}
 	s.RecordEvent("relay", "info", "OveredLink relay initialized")
 	return s, nil
@@ -250,7 +252,14 @@ func (s *Server) startTransports(l net.Listener, u packetConn) error {
 	go s.udpLoop()
 	return nil
 }
-func (s *Server) Addr() net.Addr { s.mu.Lock(); defer s.mu.Unlock(); return s.listener.Addr() }
+func (s *Server) Addr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener == nil {
+		return nil
+	}
+	return s.listener.Addr()
+}
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closing = true
