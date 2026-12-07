@@ -15,8 +15,8 @@ const (
 	maxActiveMatchingSessions = 256
 	maxSessionParticipants    = 10
 	maxSessionMetaBytes       = 1024
-	gameSessionTTL            = 10 * time.Minute
-	battleSessionTTL          = 10 * time.Minute
+	gameSessionTTL            = 60 * time.Minute
+	battleSessionTTL          = 30 * time.Minute
 	battleLockTTL             = 60 * time.Second
 	matchingSessionTTL        = 2 * time.Minute
 )

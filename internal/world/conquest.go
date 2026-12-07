@@ -1020,15 +1020,50 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
-		reward := BattleRewardInfo{
-			F1:  p.info.F1,
-			F2:  p.info.F3,
-			F3:  q.F2.F1,
-			F4:  q.F2.F2,
-			F5:  5000,
-			F11: p.money,
+		// In co-op sorties, only the host calls RPC 1089 (func_008E1FD4 -> func_0174DE9C)
+		// with every sortie member in q.F2.F10 (BattleNormalInfoPerPlayer), then forwards
+		// each BattleRewardInfo entry in BattleNormalResult.F1 over P2P (func_008E22A0)
+		// while guests wait for packets tagged with their own playerID (func_008E21B4 /
+		// func_008E2528). Emit one BattleRewardInfo per unique participant in q.F2.F10
+		// (matching the host's cost table checked by func_00FD85EC), falling back to the
+		// caller when F10 is empty.
+		rewards := make([]BattleRewardInfo, 0, max(1, len(q.F2.F10)))
+		seen := make(map[uint32]bool, len(q.F2.F10))
+		for _, pp := range q.F2.F10 {
+			if pp.F1 == 0 || seen[pp.F1] {
+				continue
+			}
+			seen[pp.F1] = true
+			member := s.playersByID[pp.F1]
+			if member == nil && pp.F1 == p.info.F1 {
+				member = p
+			}
+			teamID := p.info.F3
+			var money uint64
+			if member != nil {
+				teamID = member.info.F3
+				money = member.money
+			}
+			rewards = append(rewards, BattleRewardInfo{
+				F1:  pp.F1,
+				F2:  teamID,
+				F3:  q.F2.F1,
+				F4:  q.F2.F2,
+				F5:  5000,
+				F11: money,
+			})
 		}
-		return marshalOK(BattleNormalResult{F1: []BattleRewardInfo{reward}}), false, true
+		if len(rewards) == 0 {
+			rewards = append(rewards, BattleRewardInfo{
+				F1:  p.info.F1,
+				F2:  p.info.F3,
+				F3:  q.F2.F1,
+				F4:  q.F2.F2,
+				F5:  5000,
+				F11: p.money,
+			})
+		}
+		return marshalOK(BattleNormalResult{F1: rewards}), false, true
 
 	case 1137: // RequestRegisterAchievementSubQuest -> AchievementSubQuestReward
 		var q RequestRegisterAchievementSubQuest
@@ -1264,9 +1299,13 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 			}
 		}
 	}
+	rewardTeam := p.info.F3
+	if rewardTeam == 0 {
+		rewardTeam = attackerTeam
+	}
 	return BattleRewardInfo{
 		F1:  p.info.F1,
-		F2:  attackerTeam,
+		F2:  rewardTeam,
 		F3:  areaID,
 		F4:  blockID,
 		F5:  creditReward,

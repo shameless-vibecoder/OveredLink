@@ -383,3 +383,144 @@ func TestLegacyConquestTerritoryMigration(t *testing.T) {
 		t.Fatal("second migration pass should be a no-op")
 	}
 }
+
+func TestRegisterBattleNormalResultMultiMember(t *testing.T) {
+	key, err := LoadOrGenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             key,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	call := func(ss *session, id uint32, msg any) []byte {
+		t.Helper()
+		raw, err := MarshalProto(msg)
+		if err != nil {
+			t.Fatalf("marshal rpc %d: %v", id, err)
+		}
+		srv.mu.Lock()
+		reply, _ := srv.dispatch(ss, RPC{ID: id, Body: raw})
+		srv.mu.Unlock()
+		body, err := ResponseBody(reply)
+		if err != nil {
+			t.Fatalf("rpc %d failed: %v", id, err)
+		}
+		return body
+	}
+
+	sHost := &session{identity: "Gilgamesh"}
+	sGuest := &session{identity: "Enkidu"}
+	sMerc := &session{identity: "Kryptonaut"}
+
+	var uHost, uGuest, uMerc UserInfo
+	// Host creates Team 1; Guest joins Team 1; Merc creates Team 2.
+	if err := UnmarshalProto(call(sHost, 1006, CreateTeam{F3: []byte("TestTeamPlsIgnore"), F4: []byte("TST")}), &uHost); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnmarshalProto(call(sGuest, 1003, CreateUserInfo{}), &uGuest); err != nil {
+		t.Fatal(err)
+	}
+	call(sGuest, 1040, RequestJoinTeamForAutoType{F1: uGuest.F1, F2: uHost.F3})
+	if err := UnmarshalProto(call(sMerc, 1006, CreateTeam{F3: []byte("MercSquad"), F4: []byte("MRC")}), &uMerc); err != nil {
+		t.Fatal(err)
+	}
+	if uHost.F3 == 0 || uMerc.F3 == 0 || uHost.F3 == uMerc.F3 {
+		t.Fatalf("expected distinct teams: host=%d merc=%d", uHost.F3, uMerc.F3)
+	}
+
+	// Sync distinct money balances (including 0 for Guest).
+	call(sHost, 1145, RequestSyncMoney{F1: uHost.F1, F4: 100000})
+	call(sMerc, 1145, RequestSyncMoney{F1: uMerc.F1, F4: 25000})
+
+	// Host submits RPC 1089 with all 3 participants (plus a duplicate and zero ID to test hygiene).
+	req := RegisterBattleNormalResult{
+		F1: uHost.F1,
+		F2: BattleNormalInfo{
+			F1: 101,
+			F2: 7,
+			F3: 1,
+			F10: []BattleNormalInfoPerPlayer{
+				{F1: uHost.F1, F2: 1, F3: 4200, F4: 0},
+				{F1: uGuest.F1, F2: 1, F3: 3100, F4: 0},
+				{F1: uGuest.F1, F2: 1, F3: 3100, F4: 0}, // duplicate
+				{F1: 0, F2: 1},                          // invalid zero ID
+				{F1: uMerc.F1, F2: 2, F3: 5500, F4: 2},  // cross-team mercenary
+			},
+		},
+	}
+	rawResp := call(sHost, 1089, req)
+
+	var res BattleNormalResult
+	if err := UnmarshalProto(rawResp, &res); err != nil {
+		t.Fatalf("unmarshal BattleNormalResult: %v", err)
+	}
+	if len(res.F1) != 3 {
+		t.Fatalf("expected 3 BattleRewardInfo entries, got %d: %+v", len(res.F1), res.F1)
+	}
+	want := []struct {
+		pid, tid uint32
+		money    uint64
+	}{
+		{uHost.F1, uHost.F3, 100000},
+		{uGuest.F1, uHost.F3, 0},
+		{uMerc.F1, uMerc.F3, 25000},
+	}
+	for i, w := range want {
+		got := res.F1[i]
+		if got.F1 != w.pid || got.F2 != w.tid || got.F3 != 101 || got.F4 != 7 || got.F5 != 5000 || got.F11 != w.money {
+			t.Fatalf("reward[%d] mismatch: got %+v, want pid=%d tid=%d money=%d", i, got, w.pid, w.tid, w.money)
+		}
+	}
+
+	// Verify wire-level presence of all 21 required BLUS30516 BattleRewardInfo fields
+	// (IsInitialized mask 0x007D_BFFF: F1..F14, F16, F17, F19..F23) on every element.
+	outerFields, err := ParseProto(rawResp)
+	if err != nil {
+		t.Fatalf("ParseProto(BattleNormalResult): %v", err)
+	}
+	requiredTags := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 20, 21, 22, 23}
+	elemCount := 0
+	for _, f := range outerFields {
+		if f.Number != 1 {
+			continue
+		}
+		elemCount++
+		inner, err := ParseProto(f.Bytes)
+		if err != nil {
+			t.Fatalf("ParseProto(BattleRewardInfo[%d]): %v", elemCount-1, err)
+		}
+		present := make(map[int]bool, len(inner))
+		for _, inf := range inner {
+			present[inf.Number] = true
+		}
+		for _, tag := range requiredTags {
+			if !present[tag] {
+				t.Fatalf("BattleRewardInfo[%d] missing required wire field %d", elemCount-1, tag)
+			}
+		}
+	}
+	if elemCount != 3 {
+		t.Fatalf("expected 3 wire BattleRewardInfo messages, got %d", elemCount)
+	}
+
+	// Empty F10 falls back cleanly to a single entry for the caller.
+	var fallback BattleNormalResult
+	if err := UnmarshalProto(call(sHost, 1089, RegisterBattleNormalResult{
+		F1: uHost.F1,
+		F2: BattleNormalInfo{F1: 55, F2: 2},
+	}), &fallback); err != nil {
+		t.Fatal(err)
+	}
+	if len(fallback.F1) != 1 || fallback.F1[0].F1 != uHost.F1 || fallback.F1[0].F2 != uHost.F3 {
+		t.Fatalf("unexpected empty-F10 fallback: %+v", fallback.F1)
+	}
+}

@@ -929,6 +929,13 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 		} else {
 			reply, disconnect = s.dispatch(ss, req)
 		}
+		if len(reply) >= 8 {
+			resCode := binary.BigEndian.Uint32(reply[0:4])
+			detailCode := binary.BigEndian.Uint32(reply[4:8])
+			if resCode != 0 && !(req.ID == 1001 && detailCode == rpcErrUserNotFound) {
+				s.cfg.Logger.Printf("RPC %d returned error (result=%d detail=%d)", req.ID, resCode, detailCode)
+			}
+		}
 		// Re-check session liveness after dispatch (disk persistence releases s.mu).
 		if s.closed || s.sessions[ss.id] != ss {
 			return
