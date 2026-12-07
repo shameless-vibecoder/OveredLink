@@ -501,7 +501,7 @@ func (s *Server) snapshot() (stats, mapStatus) {
 }
 
 // BuildRPCS3WorldPatch generates a clean-room RPCS3 v1.2 Game Patch YAML for
-// Armored Core V (BLUS30516 v01.03, PPU-040a3eb93914f221e07172b7b9b43581c6682d03)
+// Armored Core V (BLUS30516 v01.03, PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3)
 // targeting the given Gate hostname (<= 25 ASCII chars, fitting the 56-byte UTF-16BE
 // ACVGameServer.IP slot at 0x01926178) and port (1..65535, 16-byte slot at 0x019261D8).
 func BuildRPCS3WorldPatch(host string, port uint16) (string, bool) {
@@ -543,14 +543,14 @@ func BuildRPCS3WorldPatch(host string, port uint16) (string, bool) {
 
 	var b strings.Builder
 	b.WriteString("Version: 1.2\n\n")
-	b.WriteString("PPU-040a3eb93914f221e07172b7b9b43581c6682d03:\n")
+	b.WriteString("PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3:\n")
 	fmt.Fprintf(&b, "  \"OveredLink World Mode (%s:%d)\":\n", host, port)
 	b.WriteString("    Games:\n")
 	b.WriteString("      \"Armored Core V\":\n")
 	b.WriteString("        BLUS30516: [ 01.03 ]\n")
 	b.WriteString("    Author: OveredLink\n")
 	fmt.Fprintf(&b, "    Notes: \"Re-enables Armored Core V v01.03 World Mode (S+0x98=1), skips disc sys_ps3_network.properties overlay, and redirects ACVSV Gate to %s:%d. Also replace PS3_GAME/USRDIR/system/publickey.pem with publickey.pem from /api/world/pubkey (back up original first).\"\n", host, port)
-	b.WriteString("    Patch Version: 1.1\n")
+	b.WriteString("    Patch Version: 1.2\n")
 	b.WriteString("    Patch:\n")
 	b.WriteString("      # Re-enable v01.03 World Mode gate flag (S+0x98 = 1)\n")
 	b.WriteString("      - [ be32, 0x0097f5f0, 0x90030098 ]\n")

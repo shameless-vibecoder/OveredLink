@@ -24,6 +24,11 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
   - Allows pilots to sign into `overed.link` and add/accept/remove friends **while actively logged into OveredV or RPCS3** without triggering `LoginAlreadyLoggedIn` (`"Account is currently signed in elsewhere"`), kicking the active game session, or flashing phantom Online/Offline status changes to friends.
   - Propagates live `FriendNew` / `FriendQuery` / `FriendLost` notifications directly to active in-game sessions when friends are updated via the web portal.
 
+- `0003-overedv-title-allowlist.patch`:
+  - Adds optional `AllowedComIds` and `AllowedServiceIds` comma-separated allowlists to `rpcn.cfg` (default empty = allow all for upstream/self-host compatibility).
+  - Enforces the allowlist across matchmaking (`GetServerList`, `GetWorldList`, `Matching2` rooms, legacy GUI rooms), leaderboards (`Score*`), Title User Storage (`Tus*`), Title Small Storage (`GetTss`), Trophy sync (`SyncTrophies`, `UnlockTrophy`, `DeleteTrophies`), presence (`SetPresence`), and PSN tickets (`RequestTicket`), returning `ErrorType::Unsupported` cleanly without disconnecting or polluting server stats/DB.
+  - Keeps `v.overed.link:31313` dedicated to Armored Core titles (currently ACV `NPWR03050_00`, easily expandable to ACVD/AC4/ACFA via `rpcn.cfg` + `servers.cfg` without recompiling).
+
 ## Building From Source
 
 ```bash
@@ -32,5 +37,6 @@ cd rpcn
 git checkout 7a3c3c4
 git apply /path/to/0001-overedv-onetime-verify-and-coarse-map.patch
 git apply /path/to/0002-overedv-web-portal-coexistence.patch
+git apply /path/to/0003-overedv-title-allowlist.patch
 cargo build --release
 ```

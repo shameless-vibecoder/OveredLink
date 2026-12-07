@@ -1536,9 +1536,9 @@
 
             <div id="conn-overedv" class="connect-pane active">
               <ol class="step-list">
-                <li>Download <b>OveredV</b> (Download tab). On first launch, the Setup Wizard checks your <code>BLUS30516</code> dump and auto-downloads the official <code>01.03</code> update.</li>
-                <li>Pick <b>OVERED</b> (sign in with your account for RPCS3 crossplay, World Mode &amp; Friends) or <b>INDEPENDENT</b> (zero account needed).</li>
-                <li>Server endpoints are pre-configured automatically — launch straight into Free Battle or World Mode.</li>
+                <li>Download <b>OveredV</b> (Download tab). On first launch, the Setup Wizard validates your <code>BLUS30516</code> dump and auto-downloads the official <code>01.03</code> update.</li>
+                <li>In the OveredV launcher, pick <b>OVERED</b> (sign in with your <b>overed.link</b> callsign from the <b>PILOT</b> tab for World Mode, Friends &amp; RPCS3 crossplay) or <b>INDEPENDENT</b> (no account needed, IP-masked Free Battle lobbies).</li>
+                <li>All server addresses and World keys are pre-configured — no patches or disc edits required.</li>
               </ol>
 
               <div class="addr-list">
@@ -1559,9 +1559,11 @@
 
             <div id="conn-rpcs3" class="connect-pane">
               <ol class="step-list">
-                <li>Open <b>Manage → Network Services → RPCN</b> (or <b>Configuration → RPCN</b>) → <b>Account</b>. Add Host <code>v.overed.link:31313</code> and sign in with your <b>overed.link</b> account.</li>
-                <li>Right-click <b>Armored Core V</b> (<code>BLUS30516</code> <code>01.03</code>) → <b>Create / Change Custom Configuration → Network</b>: set Network <b>Connected</b>, PSN <b>RPCN</b>, leave <b>IP/Hosts switches</b> empty, and save.</li>
-                <li><b>Optional World Mode:</b> drag &amp; drop the patch below onto <b>Manage → Game Patches</b>, enable it, back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code>, and replace it with <code>publickey.pem</code> below.</li>
+                <li><b>Create Pilot Account:</b> Register a callsign in the <b>PILOT</b> tab here first (separate from main public <code>np.rpcs3.net</code>).</li>
+                <li><b>Add OveredLink RPCN Host:</b> Open RPCS3 → <b>Configuration → RPCN</b> (or <b>Manage → Network Services → RPCN</b>) → <b>Account</b> → <b>Hosts → Add</b>. Enter <code>v.overed.link:31313</code> in the single <b>Host</b> field (host + port together), select it, and enter your <b>overed.link</b> callsign, password &amp; email token.</li>
+                <li><b>Per-Game Network Config:</b> Right-click <b>Armored Core V</b> (<code>BLUS30516</code> <code>01.03</code>) → <b>Create / Change Custom Configuration → Network</b>: set Network Status <b>Connected</b>, PSN Status <b>RPCN</b>, DNS <code>8.8.8.8</code>, leave <b>IP/Hosts switches</b> empty, and click <b>Save custom configuration</b>. <i>(Enables Free Battle, Friends &amp; OveredV crossplay.)</i></li>
+                <li><b>World Mode (Optional, requires ACV Unbound / loose files):</b>
+                  Download both files below. Drag &amp; drop <code>PATCH .YML</code> onto <b>Manage → Game Patches</b> → <b>Import</b> → check <b>OveredLink World Mode</b> under <code>BLUS30516 [01.03]</code> → <b>Save</b>. Then back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code> in your ACV game folder and replace it with <code>PUBLICKEY.PEM</code> below. <i>(No <code>sys_ps3_network.properties</code> edit needed.)</i></li>
               </ol>
 
               <div class="dl-row">
@@ -1574,11 +1576,15 @@
                   <span class="addr-l"><span class="addr-tag">RPCN</span><code>v.overed.link:31313</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
                 </div>
+                <div class="addr-row">
+                  <span class="addr-l"><span class="addr-tag">WORLD</span><code>v.overed.link:50017</code></span>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
+                </div>
               </div>
             </div>
 
             <div class="rpcn-note">
-              <b>Dedicated RPCN Server:</b> <code>v.overed.link</code> runs open-source RPCN software independently from the main public <code>np.rpcs3.net</code> network. Create an account in the <b>PILOT</b> tab.
+              <b>Armored Core-Only RPCN Server:</b> <code>v.overed.link:31313</code> runs isolated from main <code>np.rpcs3.net</code> and only serves Armored Core titles (other PS3 games' matchmaking &amp; trophy sync are blocked — switch your RPCS3 RPCN host back to <code>np.rpcs3.net</code> for non-AC games). Independent mode (<code>:36100</code>) is OveredV-only.
             </div>
           </div>
         </div>

@@ -1,0 +1,297 @@
+diff --git a/src/main.rs b/src/main.rs
+index c9e11ad..9e83def 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -36,6 +36,8 @@ pub struct Config {
+ 	stat_server_path: String,
+ 	stat_server_cache_life: u32,
+ 	admins_list: Vec<String>,
++	allowed_com_ids: HashSet<ComId>,
++	allowed_service_ids: HashSet<String>,
+ }
+ 
+ impl Config {
+@@ -54,6 +56,8 @@ impl Config {
+ 			stat_server_path: "rpcn_stats".to_string(),
+ 			stat_server_cache_life: 0,
+ 			admins_list: Vec::new(),
++			allowed_com_ids: HashSet::new(),
++			allowed_service_ids: HashSet::new(),
+ 		}
+ 	}
+ 
+@@ -202,6 +206,29 @@ impl Config {
+ 
+ 		set_admins_list(&mut self.admins_list);
+ 
++		if let Some(data) = config_data.get("AllowedComIds") {
++			for item in data.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
++				if item.len() == COMMUNICATION_ID_SIZE {
++					let arr: ComId = item.as_bytes().try_into().unwrap();
++					self.allowed_com_ids.insert(arr);
++				} else {
++					println!("AllowedComIds contains invalid communication id <{}>, skipping", item);
++				}
++			}
++			if !self.allowed_com_ids.is_empty() {
++				println!("Restricting RPCN title commands to {} allowed communication ID(s)", self.allowed_com_ids.len());
++			}
++		}
++
++		if let Some(data) = config_data.get("AllowedServiceIds") {
++			for item in data.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
++				self.allowed_service_ids.insert(item.to_string());
++			}
++			if !self.allowed_service_ids.is_empty() {
++				println!("Restricting RPCN tickets to {} allowed service ID(s)", self.allowed_service_ids.len());
++			}
++		}
++
+ 		Ok(())
+ 	}
+ 
+@@ -289,6 +316,26 @@ impl Config {
+ 		&self.admins_list
+ 	}
+ 
++	pub fn is_com_id_allowed(&self, com_id: &ComId) -> bool {
++		self.allowed_com_ids.is_empty() || self.allowed_com_ids.contains(com_id)
++	}
++
++	pub fn is_com_id_str_allowed(&self, com_id: &str) -> bool {
++		if self.allowed_com_ids.is_empty() {
++			return true;
++		}
++		let bytes = com_id.as_bytes();
++		if bytes.len() != COMMUNICATION_ID_SIZE {
++			return false;
++		}
++		let arr: ComId = bytes.try_into().unwrap();
++		self.allowed_com_ids.contains(&arr)
++	}
++
++	pub fn is_service_id_allowed(&self, service_id: &str) -> bool {
++		self.allowed_service_ids.is_empty() || self.allowed_service_ids.contains(service_id)
++	}
++
+ 	fn load_ticket_private_key() -> Result<PKey<Private>, String> {
+ 		let mut private_key_file = File::open("ticket_private.pem").map_err(|e| format!("Failed to open ticket_private.pem: {}", e))?;
+ 		let mut private_key_raw = Vec::new();
+diff --git a/src/server/client.rs b/src/server/client.rs
+index 31f9f3f..01da4bf 100644
+--- a/src/server/client.rs
++++ b/src/server/client.rs
+@@ -655,7 +655,7 @@ impl Client {
+ 				self.post_reply_notifications.clear();
+ 
+ 				match res {
+-					Ok(_) => Ok(()),
++					Ok(_) | Err(ErrorType::Unsupported) => Ok(()),
+ 					Err(_) => Err(()),
+ 				}
+ 			}
+@@ -791,10 +791,19 @@ impl Client {
+ 		reply.extend(data);
+ 	}
+ 
+-	fn get_com_id_with_redir(&mut self, data: &mut StreamExtractor) -> ComId {
++	fn get_com_id_with_redir(&mut self, data: &mut StreamExtractor) -> Result<ComId, ErrorType> {
+ 		let com_id = data.get_com_id();
++		if data.error() {
++			warn!("Malformed communication id in request");
++			return Err(ErrorType::Malformed);
++		}
+ 		let final_com_id = self.config.read().get_server_redirection(com_id);
+ 
++		if !self.config.read().is_com_id_allowed(&final_com_id) {
++			warn!("Rejected disallowed com_id {}", com_id_to_string(&final_com_id));
++			return Err(ErrorType::Unsupported);
++		}
++
+ 		if let Some(ref mut cur_com_id) = self.current_game.0 {
+ 			if *cur_com_id != final_com_id {
+ 				self.shared.game_tracker.decrease_count_psn(cur_com_id);
+@@ -806,7 +815,7 @@ impl Client {
+ 			self.shared.game_tracker.increase_count_psn(&final_com_id);
+ 		}
+ 
+-		final_com_id
++		Ok(final_com_id)
+ 	}
+ 
+ 	pub async fn queue_file_cleaner(&self, timestamp: u32, file: cleaners::FileType) {
+@@ -836,7 +845,7 @@ impl Client {
+ 	}
+ 
+ 	pub fn get_com_and_pb<T: Message + Default>(&mut self, data: &mut StreamExtractor) -> Result<(ComId, T), ErrorType> {
+-		let com_id = self.get_com_id_with_redir(data);
++		let com_id = self.get_com_id_with_redir(data)?;
+ 		let fb_req = self.get_pb::<T>(data)?;
+ 		Ok((com_id, fb_req))
+ 	}
+diff --git a/src/server/client/cmd_misc.rs b/src/server/client/cmd_misc.rs
+index 45ca8bb..d657f61 100644
+--- a/src/server/client/cmd_misc.rs
++++ b/src/server/client/cmd_misc.rs
+@@ -97,6 +97,11 @@ impl Client {
+ 
+ 		info!("Requested a ticket for <{}>", service_id);
+ 
++		if !self.config.read().is_service_id_allowed(&service_id) {
++			warn!("Rejected disallowed ticket service_id <{}>", service_id);
++			return Ok(ErrorType::Unsupported);
++		}
++
+ 		if let Some(ref mut cur_service_id) = self.current_game.1 {
+ 			if *cur_service_id != service_id {
+ 				self.shared.game_tracker.decrease_count_ticket(cur_service_id);
+@@ -187,7 +192,30 @@ impl Client {
+ 	}
+ 
+ 	pub async fn set_presence(&mut self, data: &mut StreamExtractor) -> Result<ErrorType, ErrorType> {
+-		let (com_id, pr_req) = self.get_com_and_pb::<SetPresenceRequest>(data)?;
++		let raw_com_id = data.get_com_id();
++		if data.error() {
++			warn!("Error while extracting com_id from SetPresence command");
++			return Err(ErrorType::Malformed);
++		}
++		let com_id = self.config.read().get_server_redirection(raw_com_id);
++		let is_empty_com = raw_com_id[0] == 0;
++		if !is_empty_com && !self.config.read().is_com_id_allowed(&com_id) {
++			warn!("SetPresence: rejected disallowed com_id {}", com_id_to_string(&com_id));
++			return Ok(ErrorType::Unsupported);
++		}
++		let pr_req = self.get_pb::<SetPresenceRequest>(data)?;
++		if !is_empty_com {
++			if let Some(ref mut cur_com_id) = self.current_game.0 {
++				if *cur_com_id != com_id {
++					self.shared.game_tracker.decrease_count_psn(cur_com_id);
++					*cur_com_id = com_id;
++					self.shared.game_tracker.increase_count_psn(&com_id);
++				}
++			} else {
++				self.current_game.0 = Some(com_id);
++				self.shared.game_tracker.increase_count_psn(&com_id);
++			}
++		}
+ 		let title = pr_req.title.clone();
+ 
+ 		let notify: Option<(ClientSharedPresence, HashSet<i64>)>;
+@@ -253,6 +281,11 @@ impl Client {
+ 			return Err(ErrorType::Malformed);
+ 		}
+ 
++		if !self.config.read().is_com_id_allowed(&com_id) {
++			warn!("GetTss: rejected disallowed com_id {}", com_id_to_string(&com_id));
++			return Ok(ErrorType::Unsupported);
++		}
++
+ 		const TSS_DATA_DIRECTORY: &str = "tss_data";
+ 		const TSS_FILE_EXTENSION: &str = "tss";
+ 
+diff --git a/src/server/client/cmd_room.rs b/src/server/client/cmd_room.rs
+index f518818..c94581d 100644
+--- a/src/server/client/cmd_room.rs
++++ b/src/server/client/cmd_room.rs
+@@ -176,7 +176,7 @@ impl Client {
+ 	}
+ 
+ 	pub fn req_get_room_member_data_external_list(&mut self, data: &mut StreamExtractor, reply: &mut Vec<u8>) -> Result<ErrorType, ErrorType> {
+-		let com_id = self.get_com_id_with_redir(data);
++		let com_id = self.get_com_id_with_redir(data)?;
+ 		let room_id = data.get::<u64>();
+ 
+ 		if data.error() {
+@@ -275,7 +275,7 @@ impl Client {
+ 	}
+ 
+ 	pub fn req_ping_room_owner(&mut self, data: &mut StreamExtractor, reply: &mut Vec<u8>) -> Result<ErrorType, ErrorType> {
+-		let com_id = self.get_com_id_with_redir(data);
++		let com_id = self.get_com_id_with_redir(data)?;
+ 		let room_id = data.get::<u64>();
+ 		if data.error() {
+ 			warn!("Error while extracting data from PingRoomOwner command");
+diff --git a/src/server/client/cmd_score.rs b/src/server/client/cmd_score.rs
+index 1bb93aa..c11e46e 100644
+--- a/src/server/client/cmd_score.rs
++++ b/src/server/client/cmd_score.rs
+@@ -181,7 +181,7 @@ impl Client {
+ 	}
+ 
+ 	pub async fn get_board_infos(&mut self, data: &mut StreamExtractor, reply: &mut Vec<u8>) -> Result<ErrorType, ErrorType> {
+-		let com_id = self.get_com_id_with_redir(data);
++		let com_id = self.get_com_id_with_redir(data)?;
+ 		let board_id = data.get::<u32>();
+ 
+ 		if data.error() {
+@@ -250,7 +250,7 @@ impl Client {
+ 	}
+ 
+ 	pub async fn record_score_data(&mut self, data: &mut StreamExtractor) -> Result<ErrorType, ErrorType> {
+-		let com_id = self.get_com_id_with_redir(data);
++		let com_id = self.get_com_id_with_redir(data)?;
+ 		let score_req = data.get_protobuf::<RecordScoreGameDataRequest>();
+ 		let score_data = data.get_rawdata();
+ 
+diff --git a/src/server/client/cmd_server.rs b/src/server/client/cmd_server.rs
+index 07ce00f..c79cf0a 100644
+--- a/src/server/client/cmd_server.rs
++++ b/src/server/client/cmd_server.rs
+@@ -6,7 +6,7 @@ use crate::server::client::*;
+ 
+ impl Client {
+ 	pub fn req_get_server_list(&mut self, data: &mut StreamExtractor, reply: &mut Vec<u8>) -> Result<ErrorType, ErrorType> {
+-		let com_id = self.get_com_id_with_redir(data);
++		let com_id = self.get_com_id_with_redir(data)?;
+ 
+ 		if data.error() {
+ 			warn!("Error while extracting data from GetServerList command");
+@@ -34,7 +34,7 @@ impl Client {
+ 		Ok(ErrorType::NoError)
+ 	}
+ 	pub fn req_get_world_list(&mut self, data: &mut StreamExtractor, reply: &mut Vec<u8>) -> Result<ErrorType, ErrorType> {
+-		let com_id = self.get_com_id_with_redir(data);
++		let com_id = self.get_com_id_with_redir(data)?;
+ 		let server_id = data.get::<u16>();
+ 
+ 		if data.error() {
+diff --git a/src/server/client/cmd_trophy.rs b/src/server/client/cmd_trophy.rs
+index 9da14d6..6d05fe1 100644
+--- a/src/server/client/cmd_trophy.rs
++++ b/src/server/client/cmd_trophy.rs
+@@ -18,6 +18,11 @@ impl Client {
+ 			return Err(ErrorType::InvalidInput);
+ 		}
+ 
++		if !communication_id.is_empty() && !self.config.read().is_com_id_str_allowed(&communication_id) {
++			warn!("DeleteTrophies: rejected disallowed com_id {}", communication_id);
++			return Ok(ErrorType::Unsupported);
++		}
++
+ 		let db = Database::new(self.get_database_connection()?);
+ 		let user_id = self.client_info.user_id;
+ 
+@@ -50,6 +55,11 @@ impl Client {
+ 
+ 		let communication_id = com_id_to_string(&com_id);
+ 
++		if !self.config.read().is_com_id_allowed(&com_id) {
++			warn!("UnlockTrophy: rejected disallowed com_id {}", communication_id);
++			return Ok(ErrorType::Unsupported);
++		}
++
+ 		let db = Database::new(self.get_database_connection()?);
+ 
+ 		db.record_user_trophy(self.client_info.user_id, &communication_id, trophy_id, timestamp as i64).map_err(|e| {
+@@ -69,6 +79,11 @@ impl Client {
+ 			return Err(ErrorType::Malformed);
+ 		}
+ 
++		if !self.config.read().is_com_id_allowed(&com_id) {
++			warn!("SyncTrophies: rejected disallowed com_id {}", com_id_to_string(&com_id));
++			return Ok(ErrorType::Unsupported);
++		}
++
+ 		const MAX_TROPHIES: u32 = 1024;
+ 		if count > MAX_TROPHIES {
+ 			warn!("SyncTrophies: count {} exceeds maximum {}", count, MAX_TROPHIES);

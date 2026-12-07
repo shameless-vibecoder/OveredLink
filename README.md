@@ -102,7 +102,7 @@ Exit codes: `0` OK, `1` error, `2` usage, `3` not found, `4` confirmation requir
 RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on **OVERED** (`BLUS30516` v01.03):
 
 1. **OVERED — Dedicated RPCN (Free Battle, Friends, Invites, OveredV ↔ RPCS3 Crossplay):**
-   - In RPCS3 → **Manage → Network Services → RPCN** (or **Configuration → RPCN** on older RPCS3 builds) → **Account** → **Add** (under Hosts), add `v.overed.link:31313` (or your self-hosted `host:port` — RPCS3 combines host and port in a single **Host** field), and create/sign in with an OveredLink callsign (separate from main public `np.rpcs3.net`).
+   - In RPCS3 → **Configuration → RPCN** (or **Manage → Network Services → RPCN**) → **Account** → **Hosts → Add**, add `v.overed.link:31313` (RPCS3 takes host and port in the single **Host** field), and sign in with your **overed.link** callsign (separate from main public `np.rpcs3.net`). Note: `v.overed.link:31313` is restricted to Armored Core titles (other PS3 titles' matchmaking/trophies are rejected — switch back to `np.rpcs3.net` for other games).
    - Right-click **Armored Core V [BLUS30516]** → **Create Custom Configuration From Global Settings** (or **Change Custom Configuration** if one already exists) → **Network**:
      - **Network Status:** `Connected`
      - **PSN Status:** `RPCN`
@@ -111,10 +111,11 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
      - **Bind address:** `0.0.0.0` (default)
      - Click **Save custom configuration**.
 2. **OVERED — World Mode (Teams, Conquest, Mercenaries, Bosses — Optional):**
+   - Requires `BLUS30516 v01.03` (`PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3`) with unpacked loose files (e.g. **ACV Unbound**).
    - Download [`overedlink_acv_world_patch.yml`](rpcs3/overedlink_acv_world_patch.yml) (or `https://<host>/api/world/rpcs3-patch` for self-hosted servers; configure `-world-public-host` / `-world-public-port` when behind a proxy or NAT).
    - Open RPCS3 → **Manage → Game Patches**, **drag and drop** `overedlink_acv_world_patch.yml` onto the Patch Manager window and click **Import** (do not overwrite `patches/imported_patch.yml` manually), expand **Armored Core V [BLUS30516]**, check **OveredLink World Mode**, and click **Save**.
-   - Download `publickey.pem` from `https://<host>/api/world/pubkey`, back up your original `PS3_GAME/USRDIR/system/publickey.pem`, and replace it with the downloaded `publickey.pem`. (No `sys_ps3_network.properties` edit is needed — the patch bypasses the retail disc `.properties` overlay cleanly.)
-   - Boot ACV v01.03 in RPCS3 while signed into OveredLink RPCN (`v.overed.link:31313`) — World Mode connects directly to `<host>:50017`.
+   - Download `publickey.pem` from `https://<host>/api/world/pubkey`, back up your original `PS3_GAME/USRDIR/system/publickey.pem` in your ACV game folder, and replace it with the downloaded `publickey.pem`. (No `sys_ps3_network.properties` edit is needed — the patch bypasses the retail disc `.properties` overlay cleanly.)
+   - Restart Armored Core V v01.03 in RPCS3 while signed into OveredLink RPCN (`v.overed.link:31313`) — World Mode connects directly to `<host>:50017`.
 3. **Independent Mode (`v.overed.link:36100`):**
    - **OveredV-only.** RPCS3's `PSN Status` only supports `RPCN` (not OveredV's no-account `psnr` forced-relay protocol). To crossplay between RPCS3 and OveredV, use **OVERED** above.
 

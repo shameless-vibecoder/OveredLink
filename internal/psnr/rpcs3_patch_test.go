@@ -15,7 +15,7 @@ func TestBuildRPCS3WorldPatch(t *testing.T) {
 	}
 	wantSnippets := []string{
 		"Version: 1.2",
-		"PPU-040a3eb93914f221e07172b7b9b43581c6682d03:",
+		"PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3:",
 		`"OveredLink World Mode (v.overed.link:50017)":`,
 		"BLUS30516: [ 01.03 ]",
 		"- [ be32, 0x0097f5f0, 0x90030098 ]",
