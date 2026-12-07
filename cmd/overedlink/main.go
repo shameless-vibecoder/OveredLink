@@ -190,6 +190,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 				return fmt.Errorf("world ticket verifier: %w", err)
 			}
 			wcfg.TicketVerifierWithSession = verifier
+			cfg.RPCNRelayVerifier = verifier
 		} else {
 			fmt.Fprintln(os.Stderr, "WARNING: World Mode running WITHOUT cryptographic RPCN ticket verification (dev/LAN only)")
 		}

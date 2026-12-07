@@ -18,7 +18,14 @@ func (s *Server) udpLoop() {
 		if err != nil {
 			return
 		}
-		if n > 1500 || n < 13 || !bytes.Equal(buf[:4], []byte("PSNR")) {
+		if n > 1500 || n < 6 {
+			continue
+		}
+		if bytes.Equal(buf[:4], []byte("OVRL")) {
+			s.handleOVRL(buf[:n], addr)
+			continue
+		}
+		if n < 13 || !bytes.Equal(buf[:4], []byte("PSNR")) {
 			continue
 		}
 		p := buf[:n]

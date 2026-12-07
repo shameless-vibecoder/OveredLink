@@ -29,6 +29,11 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
   - Enforces the allowlist across matchmaking (`GetServerList`, `GetWorldList`, `Matching2` rooms, legacy GUI rooms), leaderboards (`Score*`), Title User Storage (`Tus*`), Title Small Storage (`GetTss`), Trophy sync (`SyncTrophies`, `UnlockTrophy`, `DeleteTrophies`), presence (`SetPresence`), and PSN tickets (`RequestTicket`), returning `ErrorType::Unsupported` cleanly without disconnecting or polluting server stats/DB.
   - Keeps `v.overed.link:31313` dedicated to Armored Core titles (currently ACV `NPWR03050_00`, easily expandable to ACVD/AC4/ACFA via `rpcn.cfg` + `servers.cfg` without recompiling).
 
+- `0004-overedv-live-signaling.patch`:
+  - Refreshes existing `RoomUser.signaling_info` from live `client_infos` during `req_join_room` (preserving existing lock ordering), fixing stale NAT/UDP endpoints captured when a long-lived room (such as an ACV Team Room) was first created before the host's UDP `3657` probe landed or before a NAT rebind.
+  - Updates `udp_server.rs` `need_update` to also detect changes to `local_addr_p2p` (e.g. VPN / interface switch).
+  - Guards same-WAN local LAN matching in `room_manager.rs` and `cmd_misc.rs` so unprobed `[0,0,0,0]` WAN or LAN addresses never match as same-LAN and hand out `0.0.0.0:3658`, and still sends `SignalingHelper` for valid same-WAN double-NAT peers.
+
 ## Building From Source
 
 ```bash
@@ -38,5 +43,6 @@ git checkout 7a3c3c4
 git apply /path/to/0001-overedv-onetime-verify-and-coarse-map.patch
 git apply /path/to/0002-overedv-web-portal-coexistence.patch
 git apply /path/to/0003-overedv-title-allowlist.patch
+git apply /path/to/0004-overedv-live-signaling.patch
 cargo build --release
 ```

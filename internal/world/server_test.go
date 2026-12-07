@@ -873,3 +873,45 @@ func TestServerConfigAndLifecycle(t *testing.T) {
 		t.Error("restarted after Close")
 	}
 }
+
+func TestGameNATPortRoaming(t *testing.T) {
+	s := startWorld(t)
+	sess := gateLogin(t, s, nil, syntheticTicket(pilot))
+	g := newGameClient(t, s, sess, pilot, 100)
+	g.connect()
+	decodeOK(t, 902, g.call(1, 902, WaitForUserLogin{F1: []byte(pilot), F2: 1}), nil)
+
+	// Send one Heartbeat on the original port and save the exact datagram for replay tests.
+	hb := g.seal(sess.id, 0, nil, FSDPPacket{Seq: g.peer.seq, Ack: g.peer.ack, Type: Heartbeat, Window: 255})
+	g.write(g.conn, hb)
+	if p, _ := g.await(ACK); p.Ack != g.peer.seq {
+		t.Fatalf("initial heartbeat ack=%d want=%d", p.Ack, g.peer.seq)
+	}
+
+	// Simulate NAT port rebind onto a new ephemeral UDP socket on the same IP.
+	rebound := dialGame(t, s)
+
+	// 1. Replaying the previously seen Heartbeat from the new port MUST NOT roam.
+	g.write(rebound, hb)
+	g.silent(rebound, 250*time.Millisecond)
+
+	// 2. Sending a fresh-nonce FIN from the new port MUST NOT roam or close the session.
+	fin := FSDPPacket{Seq: (g.peer.seq + 1) & 4095, Ack: g.peer.ack, Type: FIN, Window: 255}
+	g.write(rebound, g.seal(sess.id, 0, nil, fin))
+	g.silent(rebound, 250*time.Millisecond)
+	if n := sessionCount(s); n != 1 {
+		t.Fatalf("session closed by mismatched-port FIN: count=%d", n)
+	}
+
+	// 3. Switching client socket to the rebound NAT port and sending a fresh-nonce RPC
+	// roams the bound UDP endpoint seamlessly and delivers the response to the new port.
+	oldConn := g.conn
+	g.conn = rebound
+	var ping ServerPing
+	decodeOK(t, 1103, g.call(0, 1103, ServerPing{F1: 0xfeedface}), &ping)
+	if ping.F1 != 0xfeedface {
+		t.Fatalf("ping after NAT port rebind = %#x", ping.F1)
+	}
+	// Old socket receives nothing further.
+	g.silent(oldConn, 200*time.Millisecond)
+}

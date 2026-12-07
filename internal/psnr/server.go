@@ -28,6 +28,7 @@ type Config struct {
 	RPCNAddr            string
 	RPCNTLSName         string
 	RPCNInsecureTLS     bool
+	RPCNRelayVerifier   func(ticket, nonce []byte) (onlineID string, ok bool)
 	TrustedProxyCIDRs   string
 	WorldStatusFn       func() any
 	WorldTerritoriesFn  func() any
@@ -111,6 +112,7 @@ type Server struct {
 	rpcnPeersCached []net.IP
 	rpcnPeersAt     time.Time
 	rpcnWeb         *rpcnWebStore
+	ovrl            *ovrlState
 	trustedProxies  []*net.IPNet
 	httpMu          sync.Mutex
 	httpLimits      map[[32]byte]*bucket
@@ -141,7 +143,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.UDPPacketsPerSecond <= 0 {
 		cfg.UDPPacketsPerSecond = 1200
 	}
-	s := &Server{cfg: cfg, users: make(map[uint32]*client), rooms: make(map[uint64]*room), scores: make(map[string]*board), streams: make(map[uint32]*stream), sockets: make(map[net.Conn]bool), limits: make(map[[32]byte]*bucket), httpLimits: make(map[[32]byte]*bucket), bannedNames: make(map[string]int64), rpcnWeb: newRPCNWebStore(), start: time.Now()}
+	s := &Server{cfg: cfg, users: make(map[uint32]*client), rooms: make(map[uint64]*room), scores: make(map[string]*board), streams: make(map[uint32]*stream), sockets: make(map[net.Conn]bool), limits: make(map[[32]byte]*bucket), httpLimits: make(map[[32]byte]*bucket), bannedNames: make(map[string]int64), rpcnWeb: newRPCNWebStore(), ovrl: newOVRLState(), start: time.Now()}
 	s.trustedProxies = parseTrustedProxies(cfg.TrustedProxyCIDRs)
 	if _, err := rand.Read(s.salt[:]); err != nil {
 		return nil, err

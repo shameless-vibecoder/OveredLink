@@ -1,0 +1,157 @@
+diff --git a/src/server/client/cmd_misc.rs b/src/server/client/cmd_misc.rs
+index d657f61..bcdb707 100644
+--- a/src/server/client/cmd_misc.rs
++++ b/src/server/client/cmd_misc.rs
+@@ -46,11 +46,16 @@ impl Client {
+ 
+ 			op_sig_infos = client_info.signaling_info.read().clone();
+ 
+-			if caller_sig_infos.addr_p2p_ipv4.0 == op_sig_infos.addr_p2p_ipv4.0 {
++			let same_wan_lan = caller_sig_infos.addr_p2p_ipv4.0 != [0, 0, 0, 0]
++				&& caller_sig_infos.addr_p2p_ipv4.0 == op_sig_infos.addr_p2p_ipv4.0
++				&& op_sig_infos.local_addr_p2p != [0, 0, 0, 0];
++
++			if same_wan_lan {
+ 				Client::add_data_packet(reply, &Client::build_signaling_addr(&op_sig_infos.local_addr_p2p, 3658));
+ 				info!("Requesting signaling infos for {} => (local) {:?}:{}", &npid, &op_sig_infos.local_addr_p2p, 3658);
+-				// Don't send notification for local addresses as connectivity shouldn't be an issue
+-				return Ok(ErrorType::NoError);
++				if caller_sig_infos.local_addr_p2p == [0, 0, 0, 0] {
++					return Ok(ErrorType::NoError);
++				}
+ 			} else {
+ 				match (caller_sig_infos.addr_p2p_ipv6, op_sig_infos.addr_p2p_ipv6) {
+ 					(Some(_), Some((op_ipv6, op_port_ipv6))) => {
+@@ -70,9 +75,16 @@ impl Client {
+ 
+ 		// Send a notification to the target to help with connectivity
+ 		let npid_str = self.client_info.npid.clone();
+-		let addr = match (caller_sig_infos.addr_p2p_ipv6, op_sig_infos.addr_p2p_ipv6) {
+-			(Some((caller_ipv6, caller_port_ipv6)), Some(_)) => Client::make_signaling_addr(&caller_ipv6, caller_port_ipv6),
+-			_ => Client::make_signaling_addr(&caller_sig_infos.addr_p2p_ipv4.0, caller_sig_infos.addr_p2p_ipv4.1),
++		let addr = if caller_sig_infos.addr_p2p_ipv4.0 != [0, 0, 0, 0]
++			&& caller_sig_infos.addr_p2p_ipv4.0 == op_sig_infos.addr_p2p_ipv4.0
++			&& caller_sig_infos.local_addr_p2p != [0, 0, 0, 0]
++		{
++			Client::make_signaling_addr(&caller_sig_infos.local_addr_p2p, 3658)
++		} else {
++			match (caller_sig_infos.addr_p2p_ipv6, op_sig_infos.addr_p2p_ipv6) {
++				(Some((caller_ipv6, caller_port_ipv6)), Some(_)) => Client::make_signaling_addr(&caller_ipv6, caller_port_ipv6),
++				_ => Client::make_signaling_addr(&caller_sig_infos.addr_p2p_ipv4.0, caller_sig_infos.addr_p2p_ipv4.1),
++			}
+ 		};
+ 
+ 		let matching_info = MatchingSignalingInfo { npid: npid_str, addr: Some(addr) };
+diff --git a/src/server/client/cmd_room.rs b/src/server/client/cmd_room.rs
+index c94581d..cf62bbf 100644
+--- a/src/server/client/cmd_room.rs
++++ b/src/server/client/cmd_room.rs
+@@ -65,13 +65,24 @@ impl Client {
+ 				return Ok(ErrorType::RoomAlreadyJoined);
+ 			}
+ 
+-			let signaling_info = if let Some(sig_info) = self.shared.client_infos.read().get(&self.client_info.user_id) {
+-				sig_info.signaling_info.read().clone()
+-			} else {
+-				warn!("User joined a room with no signaling info!");
+-				ClientSharedSignalingInfo::new()
++			let (signaling_info, live_signaling) = {
++				let client_infos = self.shared.client_infos.read();
++				let joiner_si = if let Some(sig_info) = client_infos.get(&self.client_info.user_id) {
++					sig_info.signaling_info.read().clone()
++				} else {
++					warn!("User joined a room with no signaling info!");
++					ClientSharedSignalingInfo::new()
++				};
++				let mut live = HashMap::with_capacity(users.len());
++				for &uid in users.values() {
++					if let Some(ci) = client_infos.get(&uid) {
++						live.insert(uid, ci.signaling_info.read().clone());
++					}
++				}
++				(joiner_si, live)
+ 			};
+ 
++			room_manager.refresh_room_signaling(&com_id, room_id, &live_signaling);
+ 			let resp = room_manager.join_room(&com_id, &join_req, &self.client_info, signaling_info);
+ 			match resp {
+ 				Err(ErrorType::Malformed) => return Err(ErrorType::Malformed),
+diff --git a/src/server/room_manager.rs b/src/server/room_manager.rs
+index 4ec69d7..fed72cc 100644
+--- a/src/server/room_manager.rs
++++ b/src/server/room_manager.rs
+@@ -1122,6 +1122,16 @@ impl RoomManager {
+ 		Ok(self.unfailing_create_room(room_id, com_id, room, cinfo))
+ 	}
+ 
++	pub fn refresh_room_signaling(&mut self, com_id: &ComId, room_id: u64, live: &HashMap<i64, ClientSharedSignalingInfo>) {
++		if let Some(room) = self.rooms.get_mut(&(*com_id, room_id)) {
++			for user in room.users.values_mut() {
++				if let Some(si) = live.get(&user.user_id) {
++					user.signaling_info = si.clone();
++				}
++			}
++		}
++	}
++
+ 	pub fn join_room(
+ 		&mut self,
+ 		com_id: &ComId,
+@@ -1237,7 +1247,11 @@ impl RoomManager {
+ 						if user.member_id == member_id {
+ 							continue;
+ 						}
+-						if user.signaling_info.addr_p2p_ipv4.0 == signaling_info.addr_p2p_ipv4.0 {
++						let same_wan_lan = user.signaling_info.addr_p2p_ipv4.0 != [0, 0, 0, 0]
++							&& user.signaling_info.addr_p2p_ipv4.0 == signaling_info.addr_p2p_ipv4.0
++							&& user.signaling_info.local_addr_p2p != [0, 0, 0, 0]
++							&& signaling_info.local_addr_p2p != [0, 0, 0, 0];
++						if same_wan_lan {
+ 							add_to_notif_list(&mut notif_local_signaling, room, (&signaling_info.local_addr_p2p, 3658), user.user_id);
+ 							signaling_list_reply.push((user.member_id, user.signaling_info.local_addr_p2p.to_vec(), 3658));
+ 						} else {
+@@ -1260,7 +1274,11 @@ impl RoomManager {
+ 					let hub = if sig_param.get_hub() == 0 { room.owner } else { sig_param.get_hub() };
+ 					let hub_user = room.users.get(&hub).unwrap();
+ 
+-					if hub_user.signaling_info.addr_p2p_ipv4.0 == signaling_info.addr_p2p_ipv4.0 {
++					let same_wan_lan = hub_user.signaling_info.addr_p2p_ipv4.0 != [0, 0, 0, 0]
++						&& hub_user.signaling_info.addr_p2p_ipv4.0 == signaling_info.addr_p2p_ipv4.0
++						&& hub_user.signaling_info.local_addr_p2p != [0, 0, 0, 0]
++						&& signaling_info.local_addr_p2p != [0, 0, 0, 0];
++					if same_wan_lan {
+ 						add_to_notif_list(&mut notif_local_signaling, room, (&signaling_info.local_addr_p2p, 3658), hub_user.user_id);
+ 						signaling_list_reply.push((hub_user.member_id, hub_user.signaling_info.local_addr_p2p.to_vec(), 3658));
+ 					} else {
+diff --git a/src/server/udp_server.rs b/src/server/udp_server.rs
+index 68c21c9..79787a6 100644
+--- a/src/server/udp_server.rs
++++ b/src/server/udp_server.rs
+@@ -93,17 +93,18 @@ impl UdpServer {
+ 				let need_update = {
+ 					let client_si = client_info.signaling_info.read();
+ 
+-					match ip_addr {
+-						IpAddr::V4(addr) => client_si.addr_p2p_ipv4.0 != addr.octets() || client_si.addr_p2p_ipv4.1 != ip_port,
+-						IpAddr::V6(addr) => {
+-							// If IPv6 is bound we can receive both IPv6 and IPv4 packets
+-							if let Some(actually_ipv4) = addr.to_ipv4() {
+-								client_si.addr_p2p_ipv4.0 != actually_ipv4.octets() || client_si.addr_p2p_ipv4.1 != ip_port
+-							} else {
+-								client_si.addr_p2p_ipv6.as_ref().is_none_or(|si_addr| si_addr.0 != addr.octets() || si_addr.1 != ip_port)
++					client_si.local_addr_p2p != local_addr
++						|| match ip_addr {
++							IpAddr::V4(addr) => client_si.addr_p2p_ipv4.0 != addr.octets() || client_si.addr_p2p_ipv4.1 != ip_port,
++							IpAddr::V6(addr) => {
++								// If IPv6 is bound we can receive both IPv6 and IPv4 packets
++								if let Some(actually_ipv4) = addr.to_ipv4() {
++									client_si.addr_p2p_ipv4.0 != actually_ipv4.octets() || client_si.addr_p2p_ipv4.1 != ip_port
++								} else {
++									client_si.addr_p2p_ipv6.as_ref().is_none_or(|si_addr| si_addr.0 != addr.octets() || si_addr.1 != ip_port)
++								}
+ 							}
+ 						}
+-					}
+ 				};
+ 
+ 				if need_update {

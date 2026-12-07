@@ -74,6 +74,28 @@ type session struct {
 	rpcWindowCount     int
 	noncePrefix        [3]byte
 	nonceCounter       uint64
+	seenNonces         [64][11]byte
+	seenNonceCount     int
+	seenNonceIdx       int
+}
+
+func (ss *session) recordClientNonce(nonce []byte) bool {
+	if len(nonce) != 11 {
+		return false
+	}
+	var cur [11]byte
+	copy(cur[:], nonce)
+	for i := 0; i < ss.seenNonceCount; i++ {
+		if ss.seenNonces[i] == cur {
+			return false
+		}
+	}
+	ss.seenNonces[ss.seenNonceIdx] = cur
+	ss.seenNonceIdx = (ss.seenNonceIdx + 1) % len(ss.seenNonces)
+	if ss.seenNonceCount < len(ss.seenNonces) {
+		ss.seenNonceCount++
+	}
+	return true
 }
 type player struct {
 	info         UserInfo
@@ -878,6 +900,7 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 		}
 		return
 	}
+	freshNonce := ss.recordClientNonce(b[8:19])
 	if ss.peer == nil {
 		if flag == 0 || (p.Type != SYN && p.Type != SYNACK) {
 			if s.cfg.Verbose {
@@ -902,7 +925,20 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 			s.cfg.Logger.Printf("game UDP session bound (identity=%q syn_seq=%d)", ss.identity, p.Seq)
 		}
 	} else if !sameUDPAddr(ss.peer, peer) {
-		return
+		// Allow replay-safe NAT port rebinds (same IP) or failover roaming (new IP
+		// after 3s idle) for CWC-authenticated live traffic with fresh nonces.
+		// Disallowing SYN and FIN prevents replayed handshakes or mismatched-port
+		// teardown packets from hijacking or closing an active session.
+		if !freshNonce || p.Type == SYN || p.Type == SYNACK || p.Type == FIN || p.Type == FINACK {
+			return
+		}
+		if !peer.IP.Equal(ss.peer.IP) && time.Since(ss.lastSeen) < 3*time.Second {
+			return
+		}
+		if flag != 0 && !strings.EqualFold(cleanIdentity(np), ss.identity) {
+			return
+		}
+		ss.peer = peer
 	}
 	if flag != 0 && !strings.EqualFold(cleanIdentity(np), ss.identity) {
 		return
