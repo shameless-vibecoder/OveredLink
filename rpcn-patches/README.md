@@ -38,6 +38,9 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
   - Adds loopback-only `GET /<StatServerPath>/room_member?room_id=<u64>&npid=<online_id>[&com_id=<12-char>]` (rejecting non-loopback peers and requests carrying `X-Forwarded-For`, with O(1) `(com_id, room_id)` lookup when `com_id` is supplied) so OveredLink's OVRL relay can verify real RPCN room membership before admitting `BIND(JOIN)` / `REG(room_id)`.
   - Refreshes live `RoomUser.signaling_info` across all joined rooms from `UdpServer` using a monotonic per-user generation counter (after dropping the `client_infos` lock to preserve lock ordering), gated to initial unprobed sessions or same-WAN NAT port/LAN updates so off-path foreign IPs cannot poison active rooms.
 
+- `0006-overedv-score-cache-no-panic.patch`:
+  - Prevents panics in `ScoresCache::get_score_range`, `get_score_ids`, and `insert_score` when a cached score references a deleted/missing user ID, `start_rank == 0`, or an empty `rank_limit == 0` board, keeping leaderboard queries from dropping active client sessions.
+
 ## Building From Source
 
 ```bash
@@ -49,5 +52,6 @@ git apply /path/to/0002-overedv-web-portal-coexistence.patch
 git apply /path/to/0003-overedv-title-allowlist.patch
 git apply /path/to/0004-overedv-live-signaling.patch
 git apply /path/to/0005-overedv-room-membership-and-udp-refresh.patch
+git apply /path/to/0006-overedv-score-cache-no-panic.patch
 cargo build --release
 ```
