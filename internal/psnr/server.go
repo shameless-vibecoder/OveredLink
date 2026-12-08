@@ -23,6 +23,7 @@ type Config struct {
 	DataDir                string
 	GeoIPCSV               string
 	WebDir                 string
+	ClientReleaseAPI       string
 	RPCNStatsURL           string
 	RPCNPeersURL           string
 	RPCNPortalURL          string
@@ -116,6 +117,11 @@ type Server struct {
 	rpcnCachedAt    time.Time
 	rpcnPeersCached []net.IP
 	rpcnPeersAt     time.Time
+	releaseMu       sync.Mutex
+	releaseCached   clientReleaseInfo
+	releaseCachedAt time.Time
+	releaseFailedAt time.Time
+	releaseWait     chan struct{}
 	rpcnWeb         *rpcnWebStore
 	ovrl            *ovrlState
 	trustedProxies  []*net.IPNet

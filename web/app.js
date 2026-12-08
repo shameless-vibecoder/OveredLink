@@ -1307,7 +1307,25 @@ async function refresh() {
   renderLeaderboards(lb);
 }
 
+async function loadClientRelease() {
+  try {
+    const r = await fetch('/api/client-release', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!d || typeof d.tag !== 'string' || !/^v\d+\.\d+\.\d+(-[A-Za-z0-9._-]+)?$/.test(d.tag)) return;
+    const label = d.tag.replace(/^v/i, 'v').replace(/-([a-z0-9._-]+)$/i, (_, s) => '-' + s.toUpperCase());
+    const ver = $('dl-ver');
+    if (ver) ver.textContent = label;
+    const hero = $('dl-hero');
+    if (hero && typeof d.url === 'string' &&
+        d.url.startsWith('https://github.com/shameless-vibecoder/OveredV/releases/')) {
+      hero.href = d.url;
+    }
+  } catch {}
+}
+
 checkInviteParam();
 loadSession();
+loadClientRelease();
 refresh();
 setInterval(refresh, 15000);

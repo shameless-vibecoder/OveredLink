@@ -3,6 +3,7 @@ package psnr
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -597,6 +598,147 @@ func validPilotName(s string) bool {
 	return true
 }
 
+const (
+	DefaultClientReleaseAPI  = "https://api.github.com/repos/shameless-vibecoder/OveredV/releases/latest"
+	defaultClientReleaseTag  = "v0.2.7-beta"
+	defaultClientReleaseURL  = "https://github.com/shameless-vibecoder/OveredV/releases/latest"
+	clientReleaseURLPrefix   = "https://github.com/shameless-vibecoder/OveredV/releases/tag/"
+	clientReleaseCacheTTL    = 15 * time.Minute
+	clientReleaseRetryBackof = 2 * time.Minute
+)
+
+type clientReleaseInfo struct {
+	Tag string `json:"tag"`
+	URL string `json:"url"`
+}
+
+func validReleaseTag(tag string) bool {
+	if len(tag) < 6 || len(tag) > 48 || tag[0] != 'v' {
+		return false
+	}
+	rest := tag[1:]
+	ver := rest
+	suffix := ""
+	if idx := strings.IndexByte(rest, '-'); idx >= 0 {
+		ver = rest[:idx]
+		suffix = rest[idx+1:]
+		if suffix == "" {
+			return false
+		}
+		for i := 0; i < len(suffix); i++ {
+			c := suffix[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+				return false
+			}
+		}
+	}
+	parts := strings.Split(ver, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func fetchClientReleaseFromAPI(endpoint string) (clientReleaseInfo, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return clientReleaseInfo{}, false
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "OveredLink")
+	resp, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+	if err != nil {
+		return clientReleaseInfo{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return clientReleaseInfo{}, false
+	}
+	var gh struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&gh); err != nil {
+		return clientReleaseInfo{}, false
+	}
+	tag := strings.TrimSpace(gh.TagName)
+	if !validReleaseTag(tag) {
+		return clientReleaseInfo{}, false
+	}
+	expectedURL := clientReleaseURLPrefix + tag
+	htmlURL := strings.TrimSpace(gh.HTMLURL)
+	if htmlURL != "" && htmlURL != expectedURL {
+		return clientReleaseInfo{}, false
+	}
+	return clientReleaseInfo{Tag: tag, URL: expectedURL}, true
+}
+
+func (s *Server) snapshotClientRelease() clientReleaseInfo {
+	fallback := clientReleaseInfo{Tag: defaultClientReleaseTag, URL: defaultClientReleaseURL}
+	endpoint := strings.TrimSpace(s.cfg.ClientReleaseAPI)
+	if endpoint == "" || strings.EqualFold(endpoint, "off") || strings.EqualFold(endpoint, "none") {
+		return fallback
+	}
+
+	for {
+		now := time.Now()
+		s.releaseMu.Lock()
+		cached := s.releaseCached
+		if cached.Tag != "" && now.Sub(s.releaseCachedAt) < clientReleaseCacheTTL {
+			s.releaseMu.Unlock()
+			return cached
+		}
+		if !s.releaseFailedAt.IsZero() && now.Sub(s.releaseFailedAt) < clientReleaseRetryBackof {
+			s.releaseMu.Unlock()
+			if cached.Tag != "" {
+				return cached
+			}
+			return fallback
+		}
+		if waitCh := s.releaseWait; waitCh != nil {
+			s.releaseMu.Unlock()
+			<-waitCh
+			continue
+		}
+		waitCh := make(chan struct{})
+		s.releaseWait = waitCh
+		s.releaseMu.Unlock()
+
+		info, ok := fetchClientReleaseFromAPI(endpoint)
+		doneAt := time.Now()
+
+		s.releaseMu.Lock()
+		if ok {
+			s.releaseCached = info
+			s.releaseCachedAt = doneAt
+			s.releaseFailedAt = time.Time{}
+		} else {
+			s.releaseFailedAt = doneAt
+			if s.releaseCached.Tag != "" {
+				info = s.releaseCached
+			} else {
+				info = fallback
+			}
+		}
+		s.releaseWait = nil
+		close(waitCh)
+		s.releaseMu.Unlock()
+		return info
+	}
+}
+
 type leaderboardEntry struct {
 	Rank  int    `json:"rank"`
 	Pilot string `json:"pilot"`
@@ -725,6 +867,15 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("/api/leaderboards", func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, r, s.snapshotLeaderboards())
+	})
+	mux.HandleFunc("/api/client-release", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		_ = json.NewEncoder(w).Encode(s.snapshotClientRelease())
 	})
 	mux.HandleFunc("/api/map", func(w http.ResponseWriter, r *http.Request) {
 		mp := s.snapshotMap()

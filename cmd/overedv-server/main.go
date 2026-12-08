@@ -35,6 +35,7 @@ func run() error {
 	flag.StringVar(&cfg.DataDir, "data-dir", "data", "atomic score storage")
 	flag.StringVar(&cfg.GeoIPCSV, "geoip-csv", "", "optional coarse region CSV")
 	flag.StringVar(&cfg.WebDir, "web-dir", "", "override embedded web files")
+	flag.StringVar(&cfg.ClientReleaseAPI, "client-release-api", psnr.DefaultClientReleaseAPI, "GitHub releases/latest API URL for OveredV download button (empty or off disables upstream lookup)")
 	flag.StringVar(&cfg.RPCNStatsURL, "rpcn-stats-url", "", "optional local RPCN stat server usage URL (e.g. http://127.0.0.1:31314/rpcn_stats/usage)")
 	flag.StringVar(&cfg.RPCNPeersURL, "rpcn-peers-url", "", "optional local RPCN peer IP list URL for coarse 2-degree map merging (e.g. http://127.0.0.1:31314/rpcn_stats/map_peers)")
 	flag.StringVar(&cfg.RPCNPortalURL, "rpcn-portal-url", "", "optional loopback RPCN web-portal base URL for in-game coexistence")

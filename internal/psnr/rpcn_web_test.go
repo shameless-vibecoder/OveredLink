@@ -1042,3 +1042,117 @@ func TestRPCNWebDerivedAndLegacyFallback(t *testing.T) {
 		t.Fatalf("unexpected legacy delete attempts: %v", dt)
 	}
 }
+
+func TestClientReleaseEndpoint(t *testing.T) {
+	// 1. Offline / empty ClientReleaseAPI returns safe static fallback without network calls.
+	{
+		cfg := DefaultConfig()
+		cfg.ClientReleaseAPI = ""
+		s, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := s.Handler()
+		req := httptest.NewRequest(http.MethodGet, "/api/client-release", nil)
+		req.RemoteAddr = "127.0.0.1:41001"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("fallback status = %d, want 200", rec.Code)
+		}
+		var got clientReleaseInfo
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Tag != defaultClientReleaseTag || got.URL != defaultClientReleaseURL {
+			t.Fatalf("fallback = %+v, want %q / %q", got, defaultClientReleaseTag, defaultClientReleaseURL)
+		}
+	}
+
+	// 2. Live mock GitHub API is cached across calls and rejects tampered URLs/tags cleanly.
+	var mu sync.Mutex
+	calls := 0
+	respStatus := http.StatusOK
+	respBody := `{"tag_name":"v0.2.8-beta","html_url":"https://github.com/shameless-vibecoder/OveredV/releases/tag/v0.2.8-beta"}`
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		st := respStatus
+		body := respBody
+		mu.Unlock()
+		w.WriteHeader(st)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer mockGH.Close()
+
+	cfg := DefaultConfig()
+	cfg.ClientReleaseAPI = mockGH.URL
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+
+	fetch := func() clientReleaseInfo {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/client-release", nil)
+		req.RemoteAddr = "127.0.0.1:41002"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var out clientReleaseInfo
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	got1 := fetch()
+	if got1.Tag != "v0.2.8-beta" || got1.URL != "https://github.com/shameless-vibecoder/OveredV/releases/tag/v0.2.8-beta" {
+		t.Fatalf("first fetch = %+v", got1)
+	}
+	// Second request hits 15-minute cache (still 1 upstream call).
+	got2 := fetch()
+	if got2 != got1 {
+		t.Fatalf("cached fetch mismatch: %+v vs %+v", got2, got1)
+	}
+	mu.Lock()
+	if calls != 1 {
+		mu.Unlock()
+		t.Fatalf("upstream calls = %d, want 1 (cached)", calls)
+	}
+	// Expire cache and return malicious html_url -> must reject and preserve last known good!
+	respBody = `{"tag_name":"v0.9.9","html_url":"https://evil.example/malware"}`
+	mu.Unlock()
+
+	s.releaseMu.Lock()
+	s.releaseCachedAt = time.Now().Add(-time.Hour)
+	s.releaseMu.Unlock()
+
+	got3 := fetch()
+	if got3 != got1 {
+		t.Fatalf("malicious upstream should keep last known good %+v, got %+v", got1, got3)
+	}
+
+	// Fresh server with invalid tag_name falls back to static default.
+	mu.Lock()
+	respBody = `{"tag_name":"../../evil","html_url":"https://github.com/shameless-vibecoder/OveredV/releases/tag/v0.2.8-beta"}`
+	mu.Unlock()
+	s2, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/client-release", nil)
+	req.RemoteAddr = "127.0.0.1:41003"
+	rec := httptest.NewRecorder()
+	s2.Handler().ServeHTTP(rec, req)
+	var got4 clientReleaseInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &got4); err != nil {
+		t.Fatal(err)
+	}
+	if got4.Tag != defaultClientReleaseTag || got4.URL != defaultClientReleaseURL {
+		t.Fatalf("invalid tag should fallback, got %+v", got4)
+	}
+}

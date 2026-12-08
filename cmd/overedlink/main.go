@@ -98,6 +98,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	fs.StringVar(&cfg.DataDir, "data-dir", "data", "persistent data directory")
 	fs.StringVar(&cfg.GeoIPCSV, "geoip-csv", "", "optional coarse region CSV (.csv or .csv.gz)")
 	fs.StringVar(&cfg.WebDir, "web-dir", "", "override embedded web UI directory")
+	fs.StringVar(&cfg.ClientReleaseAPI, "client-release-api", psnr.DefaultClientReleaseAPI, "GitHub releases/latest API URL for OveredV download button (empty or off disables upstream lookup)")
 	fs.StringVar(&cfg.RPCNStatsURL, "rpcn-stats-url", "", "optional loopback RPCN stats URL")
 	fs.StringVar(&cfg.RPCNPeersURL, "rpcn-peers-url", "", "optional loopback RPCN peer list URL for map")
 	fs.StringVar(&cfg.RPCNPortalURL, "rpcn-portal-url", "", "optional loopback RPCN web-portal base URL for in-game coexistence (auto-derived from -rpcn-peers-url/-rpcn-stats-url)")
