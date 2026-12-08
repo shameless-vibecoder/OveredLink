@@ -106,10 +106,12 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
    - Right-click **Armored Core V [BLUS30516]** → **Create Custom Configuration From Global Settings** (or **Change Custom Configuration** if one already exists) → **Network**:
      - **Network Status:** `Connected`
      - **PSN Status:** `RPCN`
+     - **Enable UPNP:** checked (required in per-game custom config for P2P NAT traversal)
      - **DNS:** `8.8.8.8` (default)
      - **IP/Hosts switches:** leave **empty** (not needed — DNS resolves `v.overed.link` cleanly, and RPCS3 only accepts raw IPv4 addresses on the right-hand side of `IP/Hosts switches`)
      - **Bind address:** `0.0.0.0` (default)
      - Click **Save custom configuration**.
+   - **RPCS3 NAT / UPnP reality:** Unlike OveredV (which automatically falls back to OveredLink's `OVRL` UDP relay when direct hole-punching fails), stock RPCS3 has no built-in relay/TURN protocol and relies solely on direct P2P UDP (`3658/udp`, same as official `np.rpcs3.net`). If your router has UPnP disabled or you are behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers unless at least one side has working UPnP or UDP `3658` port forwarding (or you play via OveredV).
 2. **OVERED — World Mode (Teams, Conquest, Mercenaries, Bosses — Optional):**
    - Requires `BLUS30516 v01.03` (`PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3`) with unpacked loose files (e.g. **ACV Unbound**).
    - Download [`overedlink_acv_world_patch.yml`](rpcs3/overedlink_acv_world_patch.yml) (or `https://<host>/api/world/rpcs3-patch` for self-hosted servers; configure `-world-public-host` / `-world-public-port` when behind a proxy or NAT).

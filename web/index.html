@@ -1561,10 +1561,14 @@
               <ol class="step-list">
                 <li><b>Create Pilot Account:</b> Register a callsign in the <b>PILOT</b> tab here first (separate from main public <code>np.rpcs3.net</code>).</li>
                 <li><b>Add OveredLink RPCN Host:</b> Open RPCS3 → <b>Configuration → RPCN</b> (or <b>Manage → Network Services → RPCN</b>) → <b>Account</b> → <b>Hosts → Add</b>. Enter <code>v.overed.link:31313</code> in the single <b>Host</b> field (host + port together), select it, and enter your <b>overed.link</b> callsign, password &amp; email token.</li>
-                <li><b>Per-Game Network Config:</b> Right-click <b>Armored Core V</b> (<code>BLUS30516</code> <code>01.03</code>) → <b>Create / Change Custom Configuration → Network</b>: set Network Status <b>Connected</b>, PSN Status <b>RPCN</b>, DNS <code>8.8.8.8</code>, leave <b>IP/Hosts switches</b> empty, and click <b>Save custom configuration</b>. <i>(Enables Free Battle, Friends &amp; OveredV crossplay.)</i></li>
+                <li><b>Per-Game Network Config:</b> Right-click <b>Armored Core V</b> (<code>BLUS30516</code> <code>01.03</code>) → <b>Create / Change Custom Configuration → Network</b>: set Network Status <b>Connected</b>, PSN Status <b>RPCN</b>, enable <b>UPnP</b>, DNS <code>8.8.8.8</code>, leave <b>IP/Hosts switches</b> empty, and click <b>Save custom configuration</b>. <i>(Enables Free Battle, Friends &amp; OveredV crossplay.)</i></li>
                 <li><b>World Mode (Optional, requires ACV Unbound / loose files):</b>
                   Download both files below. Drag &amp; drop <code>PATCH .YML</code> onto <b>Manage → Game Patches</b> → <b>Import</b> → check <b>OveredLink World Mode</b> under <code>BLUS30516 [01.03]</code> → <b>Save</b>. Then back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code> in your ACV game folder and replace it with <code>PUBLICKEY.PEM</code> below. <i>(No <code>sys_ps3_network.properties</code> edit needed.)</i></li>
               </ol>
+
+              <div class="rpcn-note">
+                <b>RPCS3 NAT &amp; UPnP Limitation:</b> Stock RPCS3 only uses direct P2P UDP (<code>3658/udp</code>) with no built-in relay fallback (unlike OveredV's automatic relay). Make sure <b>UPnP</b> is enabled in ACV's custom Network config above. If your router lacks UPnP or sits behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers (same as official <code>np.rpcs3.net</code>) — connecting requires working UPnP, UDP <code>3658</code> port forwarding, or playing via <b>OveredV</b>.
+              </div>
 
               <div class="dl-row">
                 <a class="btn-sm" href="/api/world/rpcs3-patch" download="overedlink_acv_world_patch.yml">PATCH .YML</a>
