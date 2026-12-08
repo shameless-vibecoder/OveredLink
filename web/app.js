@@ -151,6 +151,56 @@ document.querySelectorAll('.mini-tab').forEach(btn => {
   });
 });
 
+/* Diagnostics contain only explicit aggregate fields, never raw responses or UA. */
+let diagnosticTelemetry = { statsReachable: null, worldReachable: null, worldOnline: null,
+  independentPilots: null, rpcnPilots: null, worldPilots: null, rooms: null, stale: true, telemetryLost: true };
+const safeCount = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+function safeDiagnosticSnapshot() {
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' :
+    /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Other';
+  const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS' :
+    /Win/.test(platform) ? 'Windows' : /Mac/.test(platform) ? 'macOS' : /Linux/.test(platform) ? 'Linux' : 'Other';
+  const host = (location.hostname || '').toLowerCase();
+  const deployment = (host === 'overed.link' || host === 'v.overed.link' || host === 'www.overed.link') ? 'official' : 'self-hosted';
+  return ['OveredLink safe diagnostic snapshot', `Deployment: ${deployment}`,
+    `UTC: ${new Date().toISOString()}`, `Viewport: ${window.innerWidth} x ${window.innerHeight}`,
+    `Browser: ${browser}`, `Platform: ${os}`,
+    ...Object.entries(diagnosticTelemetry).map(([key, value]) => `${key}: ${value === null ? 'unknown' : value}`)].join('\n');
+}
+let bugReturnFocus = null;
+const bugModal = $('bug-modal');
+function closeBugModal() {
+  bugModal.classList.remove('open');
+  document.querySelector('main').inert = false;
+  if (bugReturnFocus && bugReturnFocus.isConnected) bugReturnFocus.focus();
+}
+$('btn-report-bug').addEventListener('click', () => {
+  bugReturnFocus = document.activeElement;
+  document.querySelector('main').inert = true;
+  bugModal.classList.add('open');
+  $('bug-copy-status').textContent = '';
+  $('btn-bug-close').focus();
+});
+$('btn-bug-close').addEventListener('click', closeBugModal);
+bugModal.addEventListener('click', e => { if (e.target === bugModal) closeBugModal(); });
+bugModal.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); closeBugModal(); }
+  if (e.key === 'Tab') {
+    const items = Array.from(bugModal.querySelectorAll('button, a[href]'));
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === bugModal)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
+$('btn-copy-diagnostics').addEventListener('click', async () => {
+  const btn = $('btn-copy-diagnostics');
+  await copyText(safeDiagnosticSnapshot(), btn, '1. COPY SAFE DIAGNOSTIC SNAPSHOT');
+  $('bug-copy-status').textContent = btn.textContent === 'COPIED' ? 'Snapshot copied.' : 'Copy failed. Try again.';
+  if (bugModal.classList.contains('open')) btn.focus();
+});
+
 /* --- Pilot Modal (+ Expand) --- */
 function openPilotModal(tabName) {
   if (!currentAcct) return;
@@ -1157,6 +1207,18 @@ async function refresh() {
     fetchJSON('/api/leaderboards'),
     fetchJSON('/api/world/territories')
   ]);
+
+  diagnosticTelemetry = {
+    statsReachable: rStats.status === 'fulfilled',
+    worldReachable: rWorld.status === 'fulfilled',
+    worldOnline: rWorld.status === 'fulfilled' ? rWorld.value.enabled === true : null,
+    independentPilots: rStats.status === 'fulfilled' ? safeCount(rStats.value.online_pilots) : null,
+    rpcnPilots: rStats.status === 'fulfilled' && rStats.value.rpcn ? safeCount(rStats.value.rpcn.online_pilots) : null,
+    worldPilots: rWorld.status === 'fulfilled' ? safeCount(rWorld.value.online_pilots) : null,
+    rooms: rStats.status === 'fulfilled' ? safeCount(rStats.value.open_rooms) : null,
+    stale: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !!lastSyncAt,
+    telemetryLost: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !lastSyncAt
+  };
 
   if (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') {
     if (lastSyncAt) {

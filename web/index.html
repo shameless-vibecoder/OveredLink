@@ -17,7 +17,7 @@
     --line-sub:#16232e;
     --fg:#e6eff4;
     --muted:#8fa5b5;
-    --dim:#586e7d;
+    --dim:#6d8494;
     --or:#ff8a2a;
     --or-hi:#ffa454;
     --or-bg:rgba(255,138,42,.12);
@@ -1107,6 +1107,12 @@
     flex-direction:column;
     gap:12px;
   }
+  #bug-modal .btn-sm{white-space:normal;line-height:1.5;text-align:left}
+  .rpcn-note code{overflow-wrap:anywhere}
+  .rpcn-warn{border:1px solid rgba(255,138,42,.55);background:rgba(255,138,42,.08);padding:10px 12px;font-size:12px;line-height:1.5;color:var(--fg);margin-bottom:10px}
+  .rpcn-warn b{color:var(--or)}
+  .rpcn-warn code{overflow-wrap:anywhere}
+  .btn-sm:focus-visible{outline:2px solid var(--cy);outline-offset:3px}
   .modal-pane{display:none;flex-direction:column;gap:12px}
   .modal-pane.active{display:flex}
 
@@ -1558,6 +1564,9 @@
             </div>
 
             <div id="conn-rpcs3" class="connect-pane">
+              <div class="rpcn-warn">
+                <b>Warning — 1 World Mode Save per OveredLink Account:</b> Sharing one account across two saves or two PCs with different <code>GPROG.DAT</code> files causes ACV to display &quot;Found save data on server&quot; and overwrite mismatched local progress. Back up every <code>dev_hdd0/home/00000001/savedata/BLUS30516*</code> folder (whole folder, e.g. <code>BLUS30516GAMEDAT0C8/</code>) before joining World Mode, copy the whole folder when moving machines, or register a separate account for a second pilot.
+              </div>
               <ol class="step-list">
                 <li><b>Create Pilot Account:</b> Register a callsign in the <b>PILOT</b> tab here first (separate from main public <code>np.rpcs3.net</code>).</li>
                 <li><b>Add OveredLink RPCN Host:</b> Open RPCS3 → <b>Configuration → RPCN</b> (or <b>Manage → Network Services → RPCN</b>) → <b>Account</b> → <b>Hosts → Add</b>. Enter <code>v.overed.link:31313</code> in the single <b>Host</b> field (host + port together), select it, and enter your <b>overed.link</b> callsign, password &amp; email token.</li>
@@ -1670,8 +1679,25 @@
     <span id="uptime-meta">—</span>
     <span class="sep">·</span>
     <span>ZERO IP LOGGING</span>
+    <button id="btn-report-bug" class="btn-sm" type="button" aria-haspopup="dialog" aria-controls="bug-modal">REPORT A BUG</button>
   </footer>
 </main>
+
+<div id="bug-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bug-modal-title" tabindex="-1">
+  <div class="modal">
+    <div class="modal-hd">
+      <h2 id="bug-modal-title"><em>//</em>REPORT A BUG</h2>
+      <button id="btn-bug-close" class="btn-ghost" type="button" aria-label="Close bug report dialog">CLOSE</button>
+    </div>
+    <div class="modal-body">
+      <button id="btn-copy-diagnostics" class="btn-sm" type="button">1. COPY SAFE DIAGNOSTIC SNAPSHOT</button>
+      <span id="bug-copy-status" role="status" aria-live="polite"></span>
+      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2. OveredV Client Bug (opens GitHub)</a>
+      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2. OveredLink Server / Web Bug (opens GitHub)</a>
+      <p class="rpcn-note">Never include passwords, email verification codes, game files, or personal IP addresses.</p>
+    </div>
+  </div>
+</div>
 
 <!-- Pilot Modal (Friends, Shareable Friend Link & Settings) -->
 <div id="pilot-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">

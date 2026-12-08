@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report an OveredLink server, web portal, or crossplay problem.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never post passwords, verification codes, TLS private keys, rpcn.db, or real WAN IPs. Sanitize logs before submitting.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - overed.link Web Portal / Account Management
+        - OVERED RPCN Server (v.overed.link:31313)
+        - World Mode Gate / Conquest / Teams (:50017)
+        - INDEPENDENT Relay / OVRL Relay (:36100 / :3658)
+        - RPCS3 Crossplay Setup / Patches
+        - Self-Hosting / Docker / Build
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      options:
+        - OveredV (Linux / Steam Deck)
+        - OveredV (Windows)
+        - RPCS3 (Linux / Steam Deck)
+        - RPCS3 (Windows)
+        - Web Browser Only
+        - Self-Hosted Server
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit / browser
+      description: Include the client or server version, commit, and browser version where applicable.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include what you expected and what actually happened.
+      placeholder: |
+        1. Open...
+        2. Select...
+        Expected:
+        Actual:
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic snapshot / logs
+      description: Use REPORT A BUG → COPY SAFE DIAGNOSTIC SNAPSHOT on overed.link. Include sanitized server logs if relevant. Review all text for secrets and personal information.
+      render: text

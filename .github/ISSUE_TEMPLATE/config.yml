@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: OveredV client issues
+    url: https://github.com/shameless-vibecoder/OveredV/issues
+    about: Report client gameplay, rendering, or installation problems.
+  - name: OveredLink portal
+    url: https://overed.link
+    about: Connection setup, account management, and live network status.
