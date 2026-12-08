@@ -1229,7 +1229,8 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts for this account — wait a minute"})
 			return
 		}
-		body, err := rpcnEncodeCStrings(req.Username, req.Password, req.Username, "https://overed.link/avatar.png", req.Email)
+		derivedPass := deriveRPCNPassword(req.Password)
+		body, err := rpcnEncodeCStrings(req.Username, derivedPass, req.Username, "https://overed.link/avatar.png", req.Email)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
 			return
@@ -1268,36 +1269,42 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many failed sign-in attempts — wait a few minutes"})
 			return
 		}
-		body, err := rpcnEncodeCStrings(req.Username, req.Password, req.Token)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
-			return
-		}
-		var (
-			code byte
-			sess rpcnWebSession
-		)
-		if pCode, pSess, handled, pErr := s.rpcnPortalCall(r.Context(), "/login", body); handled {
-			if pErr != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": pErr.Error()})
-				return
+		attemptLogin := func(wirePass string) (byte, rpcnWebSession, int, string) {
+			body, encErr := rpcnEncodeCStrings(req.Username, wirePass, req.Token)
+			if encErr != nil {
+				return 0, rpcnWebSession{}, http.StatusBadRequest, "Invalid characters in request"
 			}
-			code = pCode
-			sess = pSess
-		} else {
-			var rep []byte
-			code, rep, err = s.rpcnCall(r.Context(), rpcnCmdLogin, body)
-			if err != nil {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			if code == 0 {
-				sess, err = parseRPCNLoginProfile(req.Username, rep)
-				if err != nil {
-					writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "Failed reading account profile"})
-					return
+			if pCode, pSess, handled, pErr := s.rpcnPortalCall(r.Context(), "/login", body); handled {
+				if pErr != nil {
+					return 0, rpcnWebSession{}, http.StatusBadGateway, pErr.Error()
 				}
+				return pCode, pSess, 0, ""
 			}
+			c, rep, callErr := s.rpcnCall(r.Context(), rpcnCmdLogin, body)
+			if callErr != nil {
+				return 0, rpcnWebSession{}, http.StatusBadGateway, callErr.Error()
+			}
+			if c == 0 {
+				parsed, parseErr := parseRPCNLoginProfile(req.Username, rep)
+				if parseErr != nil {
+					return 0, rpcnWebSession{}, http.StatusBadGateway, "Failed reading account profile"
+				}
+				return 0, parsed, 0, ""
+			}
+			return c, rpcnWebSession{}, 0, ""
+		}
+
+		derivedPass := deriveRPCNPassword(req.Password)
+		usedPass := derivedPass
+		code, sess, errStatus, errMsg := attemptLogin(usedPass)
+		if errStatus == 0 && code == 8 && req.Password != derivedPass {
+			// Legacy pre-unification OveredV/web account fallback (raw password).
+			usedPass = req.Password
+			code, sess, errStatus, errMsg = attemptLogin(usedPass)
+		}
+		if errStatus != 0 {
+			writeJSON(w, errStatus, map[string]any{"ok": false, "error": errMsg})
+			return
 		}
 		if code != 0 {
 			if code == 9 {
@@ -1318,7 +1325,7 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		if c, cerr := r.Cookie(rpcnSessionCookie); cerr == nil {
 			oldTok = c.Value
 		}
-		tok, err := s.rpcnWeb.putSession(sess, req.Password, oldTok)
+		tok, err := s.rpcnWeb.putSession(sess, usedPass, oldTok)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Session error"})
 			return
@@ -1376,7 +1383,8 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts — wait a minute"})
 			return
 		}
-		body, err := rpcnEncodeCStrings(req.Username, req.Password)
+		derivedPass := deriveRPCNPassword(req.Password)
+		body, err := rpcnEncodeCStrings(req.Username, derivedPass)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
 			return
@@ -1385,6 +1393,13 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
+		}
+		if (code == 8 || code == 5) && req.Password != derivedPass {
+			if rawBody, encErr := rpcnEncodeCStrings(req.Username, req.Password); encErr == nil {
+				if c2, _, err2 := s.rpcnCall(r.Context(), rpcnCmdSendToken, rawBody); err2 == nil {
+					code = c2
+				}
+			}
 		}
 		if code != 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": rpcnErrorText(code)})
@@ -1451,7 +1466,8 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts — wait a minute"})
 			return
 		}
-		body, err := rpcnEncodeCStrings(req.Username, req.Token, req.NewPassword)
+		derivedNew := deriveRPCNPassword(req.NewPassword)
+		body, err := rpcnEncodeCStrings(req.Username, req.Token, derivedNew)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
 			return
@@ -1497,7 +1513,12 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter your password to confirm deletion"})
 			return
 		}
-		body, err := rpcnEncodeCStrings(sess.Username, req.Password)
+		if !s.rpcnWeb.allowUser(sess.Username) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts — wait a minute"})
+			return
+		}
+		derivedPass := deriveRPCNPassword(req.Password)
+		body, err := rpcnEncodeCStrings(sess.Username, derivedPass)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
 			return
@@ -1506,6 +1527,13 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
+		}
+		if (code == 8 || code == 5) && req.Password != derivedPass {
+			if rawBody, encErr := rpcnEncodeCStrings(sess.Username, req.Password); encErr == nil {
+				if c2, _, err2 := s.rpcnCall(r.Context(), rpcnCmdDelete, rawBody); err2 == nil {
+					code = c2
+				}
+			}
 		}
 		if code != 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": rpcnErrorText(code)})

@@ -41,6 +41,9 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
 - `0006-overedv-score-cache-no-panic.patch`:
   - Prevents panics in `ScoresCache::get_score_range`, `get_score_ids`, and `insert_score` when a cached score references a deleted/missing user ID, `start_rank == 0`, or an empty `rank_limit == 0` board, keeping leaderboard queries from dropping active client sessions.
 
+- `0007-overedv-unified-rpcs3-password.patch`:
+  - Unifies password storage across RPCS3 GUI (`PBKDF2-HMAC-SHA3-256`, 200,000 iterations, salt `"No matter where you go, everybody's connected."`, 64-char uppercase hex), OveredV, and `overed.link`: normalizes non-derived passwords during `add_user` / `update_user_password`, uses constant-time hash comparison in `check_user`, transparently upgrades legacy pre-unification plaintext account hashes in SQLite upon successful verification, and retains raw-password fallback for older `OveredV <= v0.2.6-beta` clients.
+
 ## Building From Source
 
 ```bash
@@ -53,5 +56,6 @@ git apply /path/to/0003-overedv-title-allowlist.patch
 git apply /path/to/0004-overedv-live-signaling.patch
 git apply /path/to/0005-overedv-room-membership-and-udp-refresh.patch
 git apply /path/to/0006-overedv-score-cache-no-panic.patch
+git apply /path/to/0007-overedv-unified-rpcs3-password.patch
 cargo build --release
 ```

@@ -139,6 +139,11 @@ func (f *fakeRPCNServer) buildLoginPayloadLocked() []byte {
 	return b.Bytes()
 }
 
+var (
+	testWrongPassDerived = deriveRPCNPassword("wrongpass")
+	testNeedCodeDerived  = deriveRPCNPassword("needcode")
+)
+
 func (f *fakeRPCNServer) serve() {
 	for {
 		conn, err := f.ln.Accept()
@@ -184,9 +189,9 @@ func (f *fakeRPCNServer) serve() {
 					f.mu.Unlock()
 					if busy {
 						_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{6})
-					} else if bytes.Contains(payload, []byte("wrongpass")) {
+					} else if bytes.Contains(payload, []byte("wrongpass")) || bytes.Contains(payload, []byte(testWrongPassDerived)) {
 						_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{8})
-					} else if bytes.Contains(payload, []byte("needcode")) {
+					} else if bytes.Contains(payload, []byte("needcode")) || bytes.Contains(payload, []byte(testNeedCodeDerived)) {
 						_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{9})
 					} else {
 						_ = writeFakePacket(c, rpcnPktReply, cmd, id, lp)
@@ -819,5 +824,221 @@ func TestRPCNWebPortalInGameCoexistenceAndFallback(t *testing.T) {
 	mu.Unlock()
 	if hits < 5 {
 		t.Fatalf("expected loopback portal to be called, hits=%d", hits)
+	}
+}
+
+func TestRPCNWebDerivedAndLegacyFallback(t *testing.T) {
+	// Fake RPCN server that enforces exact wire passwords per command:
+	// - Create & ResetPassword must receive the 64-char RPCS3 PBKDF2-HMAC-SHA3-256 hex digest.
+	// - Login for "RPCS3Pilot" accepts ONLY the derived password.
+	// - Login & Delete for "LegacyPilot" reject derived with code 8/5 and accept ONLY raw password.
+	rawPass := "TestPass123!"
+	wantDerived := deriveRPCNPassword(rawPass)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var (
+		mu             sync.Mutex
+		seenCreatePass string
+		seenResetPass  string
+		legacyTries    []string
+		deleteTries    []string
+	)
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				var ver [4]byte
+				binary.LittleEndian.PutUint32(ver[:], rpcnProtoVersion)
+				if err := writeFakePacket(c, rpcnPktServerInfo, 0, 0, ver[:]); err != nil {
+					return
+				}
+				for {
+					pt, cmd, id, payload, err := rpcnReadPacket(c)
+					if err != nil || pt != rpcnPktRequest {
+						return
+					}
+					parts := bytes.Split(bytes.TrimSuffix(payload, []byte{0}), []byte{0})
+					strAt := func(i int) string {
+						if i < len(parts) {
+							return string(parts[i])
+						}
+						return ""
+					}
+					switch cmd {
+					case rpcnCmdTerminate:
+						return
+					case rpcnCmdCreate:
+						mu.Lock()
+						seenCreatePass = strAt(1)
+						mu.Unlock()
+						_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{0})
+					case rpcnCmdResetPass:
+						mu.Lock()
+						seenResetPass = strAt(2)
+						mu.Unlock()
+						_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{0})
+					case rpcnCmdLogin:
+						user, pass := strAt(0), strAt(1)
+						ok := false
+						if user == "RPCS3Pilot" && pass == wantDerived {
+							ok = true
+						} else if user == "LegacyPilot" {
+							mu.Lock()
+							legacyTries = append(legacyTries, pass)
+							mu.Unlock()
+							ok = (pass == rawPass)
+						}
+						if !ok {
+							_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{8})
+							continue
+						}
+						var b bytes.Buffer
+						b.WriteByte(0)
+						b.WriteString(user)
+						b.WriteByte(0)
+						b.WriteString("https://overed.link/avatar.png")
+						b.WriteByte(0)
+						_ = binary.Write(&b, binary.LittleEndian, int64(77))
+						for range 4 {
+							_ = binary.Write(&b, binary.LittleEndian, uint32(0))
+						}
+						_ = writeFakePacket(c, rpcnPktReply, cmd, id, b.Bytes())
+					case rpcnCmdDelete:
+						user, pass := strAt(0), strAt(1)
+						if user == "LegacyPilot" {
+							mu.Lock()
+							deleteTries = append(deleteTries, pass)
+							mu.Unlock()
+							if pass == rawPass {
+								_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{0})
+							} else {
+								_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{5})
+							}
+							continue
+						}
+						_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{0})
+					default:
+						_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{0})
+					}
+				}
+			}(c)
+		}
+	}()
+
+	cfg := DefaultConfig()
+	cfg.DataDir = t.TempDir()
+	cfg.RPCNAddr = ln.Addr().String()
+	cfg.RPCNInsecureTLS = true
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	doPost := func(path string, body map[string]string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Host = "overed.link"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("Origin", "https://overed.link")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "127.0.0.1:45678"
+		req.Header.Set("X-Forwarded-For", "198.51.100.77")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Register sends derived RPCS3 hex.
+	if rec := doPost("/api/rpcn/register", map[string]string{
+		"username": "RPCS3Pilot", "email": "pilot@example.com", "password": rawPass,
+	}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d %s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotCreate := seenCreatePass
+	mu.Unlock()
+	if gotCreate != wantDerived {
+		t.Fatalf("register sent %q, want derived %q", gotCreate, wantDerived)
+	}
+
+	// 2. ResetPassword sends derived RPCS3 hex.
+	if rec := doPost("/api/rpcn/reset-password", map[string]string{
+		"username": "RPCS3Pilot", "token": "ABCDEF0123456789", "new_password": rawPass,
+	}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("reset-password failed: %d %s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotReset := seenResetPass
+	mu.Unlock()
+	if gotReset != wantDerived {
+		t.Fatalf("reset-password sent %q, want derived %q", gotReset, wantDerived)
+	}
+
+	// 3. RPCS3 account signs in on the first try using derived hex.
+	if rec := doPost("/api/rpcn/login", map[string]string{
+		"username": "RPCS3Pilot", "password": rawPass,
+	}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("RPCS3Pilot login failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Legacy plaintext account tries derived first, then succeeds via fallback.
+	rec := doPost("/api/rpcn/login", map[string]string{
+		"username": "LegacyPilot", "password": rawPass,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LegacyPilot login failed: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+
+	// 5. Legacy account deletion also tries derived first, then falls back to raw.
+	if rec := doPost("/api/rpcn/delete", map[string]string{
+		"username": "LegacyPilot", "password": rawPass,
+	}, cookies); rec.Code != http.StatusOK {
+		t.Fatalf("LegacyPilot delete failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	lt, dt := append([]string(nil), legacyTries...), append([]string(nil), deleteTries...)
+	mu.Unlock()
+	if len(lt) != 2 || lt[0] != wantDerived || lt[1] != rawPass {
+		t.Fatalf("unexpected legacy login attempts: %v", lt)
+	}
+	if len(dt) != 2 || dt[0] != wantDerived || dt[1] != rawPass {
+		t.Fatalf("unexpected legacy delete attempts: %v", dt)
 	}
 }
