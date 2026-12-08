@@ -234,18 +234,24 @@ func (st *worldStore) saveBlob64(subdir string, id uint64, data []byte) error {
 	return writeFileAtomicSync(filepath.Join(st.dir, subdir), fmt.Sprintf("%d.bin", id), data, 0600)
 }
 
-func (st *worldStore) deleteBlob(subdir string, id uint32) {
+func (st *worldStore) deleteBlob(subdir string, id uint32) error {
 	if st == nil || id == 0 {
-		return
+		return nil
 	}
-	_ = os.Remove(filepath.Join(st.dir, subdir, fmt.Sprintf("%d.bin", id)))
+	if err := os.Remove(filepath.Join(st.dir, subdir, fmt.Sprintf("%d.bin", id))); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
-func (st *worldStore) deleteBlob64(subdir string, id uint64) {
+func (st *worldStore) deleteBlob64(subdir string, id uint64) error {
 	if st == nil || id == 0 {
-		return
+		return nil
 	}
-	_ = os.Remove(filepath.Join(st.dir, subdir, fmt.Sprintf("%d.bin", id)))
+	if err := os.Remove(filepath.Join(st.dir, subdir, fmt.Sprintf("%d.bin", id))); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func writeFileAtomicSync(dir, name string, data []byte, perm os.FileMode) error {
@@ -404,57 +410,272 @@ func (s *Server) persistStateWhileUnlocking() error {
 	return err
 }
 
-func (s *Server) flushDirtyState() {
-	if s.store == nil {
+type blobKey struct {
+	subdir string
+	id     uint64
+	is64   bool
+}
+
+type blobWriteOp struct {
+	data []byte
+	del  bool
+	gen  uint64
+}
+
+func (s *Server) wakePersistLocked() {
+	if s.persistWake == nil {
 		return
+	}
+	select {
+	case s.persistWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) lookupOverlayBlobLocked(subdir string, id uint64, is64 bool) ([]byte, bool, bool) {
+	k := blobKey{subdir: subdir, id: id, is64: is64}
+	if op, ok := s.pendingBlobs[k]; ok {
+		if op.del {
+			return nil, true, true
+		}
+		return append([]byte(nil), op.data...), true, false
+	}
+	if op, ok := s.inflightBlobs[k]; ok {
+		if op.del {
+			return nil, true, true
+		}
+		return append([]byte(nil), op.data...), true, false
+	}
+	return nil, false, false
+}
+
+func (s *Server) flushPendingBlobs() error {
+	if s.store == nil {
+		return nil
+	}
+	s.mu.Lock()
+	if len(s.pendingBlobs) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	batch := make(map[blobKey]blobWriteOp, len(s.pendingBlobs))
+	for k, op := range s.pendingBlobs {
+		batch[k] = op
+		s.inflightBlobs[k] = op
+	}
+	s.pendingBlobs = make(map[blobKey]blobWriteOp)
+	s.mu.Unlock()
+
+	var firstErr error
+	for k, op := range batch {
+		var err error
+		s.persistMu.Lock()
+		if op.del {
+			if k.is64 {
+				err = s.store.deleteBlob64(k.subdir, k.id)
+			} else {
+				err = s.store.deleteBlob(k.subdir, uint32(k.id))
+			}
+		} else if k.is64 {
+			err = s.store.saveBlob64(k.subdir, k.id, op.data)
+		} else {
+			err = s.store.saveBlob(k.subdir, uint32(k.id), op.data)
+		}
+		s.persistMu.Unlock()
+
+		s.mu.Lock()
+		if cur, ok := s.inflightBlobs[k]; ok && cur.gen == op.gen {
+			delete(s.inflightBlobs, k)
+		}
+		if err != nil {
+			s.cfg.Logger.Printf("world persist %s failed: %v", k.subdir, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			if cur, exists := s.pendingBlobs[k]; !exists || cur.gen < op.gen {
+				s.pendingBlobs[k] = op
+			}
+		}
+		s.mu.Unlock()
+	}
+	return firstErr
+}
+
+func (s *Server) flushDirtyState() error {
+	if s.store == nil {
+		return nil
 	}
 	s.mu.Lock()
 	if !s.persistDirty {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	gen := s.stateGen
 	snap := s.snapshotPersistedStateLocked()
 	s.persistDirty = false
 	s.mu.Unlock()
 	if err := s.persistSnapshot(snap, gen); err != nil {
-		// Re-mark dirty so a subsequent tick or shutdown retries.
+		// Re-mark dirty so backoff retry or shutdown flushes it.
 		s.mu.Lock()
 		if !s.persistDirty {
 			s.persistDirty = true
 		}
 		s.mu.Unlock()
+		return err
 	}
+	return nil
 }
 
-func (s *Server) persistLoop() {
-	defer s.wg.Done()
-	const coalesceWindow = 500 * time.Millisecond
+func (s *Server) flushAllPending() error {
+	blobErr := s.flushPendingBlobs()
+	if blobErr != nil {
+		// Never commit state.json ahead of failed blob writes so metadata cannot
+		// reference missing or stale blobs on restart.
+		s.mu.Lock()
+		s.lastPersistErr = blobErr.Error()
+		s.mu.Unlock()
+		return blobErr
+	}
+	err := s.flushDirtyState()
+	s.mu.Lock()
+	if err != nil {
+		s.lastPersistErr = err.Error()
+	} else {
+		s.lastPersistErr = ""
+	}
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Server) persistLoop(wakeCh <-chan struct{}, stopCh <-chan struct{}) {
+	defer s.persistWG.Done()
+	const (
+		coalesceWindow = 500 * time.Millisecond
+		minRetryDelay  = 1 * time.Second
+		maxRetryDelay  = 30 * time.Second
+	)
+	retryDelay := minRetryDelay
+	var retryTimer *time.Timer
+	var retryC <-chan time.Time
+	stopRetry := func() {
+		if retryTimer != nil {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer = nil
+			retryC = nil
+		}
+	}
+	armRetry := func() {
+		stopRetry()
+		retryTimer = time.NewTimer(retryDelay)
+		retryC = retryTimer.C
+		retryDelay *= 2
+		if retryDelay > maxRetryDelay {
+			retryDelay = maxRetryDelay
+		}
+	}
+	runFlush := func() {
+		if err := s.flushAllPending(); err != nil {
+			armRetry()
+		} else {
+			stopRetry()
+			retryDelay = minRetryDelay
+		}
+	}
 	for {
 		select {
-		case <-s.persistStop:
-			s.flushDirtyState()
+		case <-stopCh:
+			stopRetry()
+			err := s.flushAllPending()
+			s.mu.Lock()
+			s.finalPersistErr = err
+			s.mu.Unlock()
 			return
-		case <-s.persistWake:
+		case <-retryC:
+			retryTimer = nil
+			retryC = nil
+			runFlush()
+		case <-wakeCh:
 			t := time.NewTimer(coalesceWindow)
 			select {
-			case <-s.persistStop:
+			case <-stopCh:
 				t.Stop()
-				s.flushDirtyState()
+				stopRetry()
+				err := s.flushAllPending()
+				s.mu.Lock()
+				s.finalPersistErr = err
+				s.mu.Unlock()
 				return
 			case <-t.C:
-				s.flushDirtyState()
+				runFlush()
 			}
 		}
 	}
 }
 
-// persistBlobWhileUnlocking writes an ACData/emblem blob outside s.mu, then re-locks s.mu.
+func (s *Server) queueSaveBlobLocked(subdir string, id uint32, data []byte) {
+	if s.store == nil || id == 0 {
+		return
+	}
+	cp := append([]byte(nil), data...)
+	if s.started && s.persistWake != nil {
+		s.blobGen++
+		s.pendingBlobs[blobKey{subdir: subdir, id: uint64(id), is64: false}] = blobWriteOp{data: cp, gen: s.blobGen}
+		s.wakePersistLocked()
+		return
+	}
+	s.persistMu.Lock()
+	_ = s.store.saveBlob(subdir, id, cp)
+	s.persistMu.Unlock()
+}
+
+func (s *Server) queueDeleteBlobLocked(subdir string, id uint32) {
+	if s.store == nil || id == 0 {
+		return
+	}
+	if s.started && s.persistWake != nil {
+		s.blobGen++
+		s.pendingBlobs[blobKey{subdir: subdir, id: uint64(id), is64: false}] = blobWriteOp{del: true, gen: s.blobGen}
+		s.wakePersistLocked()
+		return
+	}
+	s.persistMu.Lock()
+	_ = s.store.deleteBlob(subdir, id)
+	s.persistMu.Unlock()
+}
+
+func (s *Server) queueDeleteBlob64Locked(subdir string, id uint64) {
+	if s.store == nil || id == 0 {
+		return
+	}
+	if s.started && s.persistWake != nil {
+		s.blobGen++
+		s.pendingBlobs[blobKey{subdir: subdir, id: id, is64: true}] = blobWriteOp{del: true, gen: s.blobGen}
+		s.wakePersistLocked()
+		return
+	}
+	s.persistMu.Lock()
+	_ = s.store.deleteBlob64(subdir, id)
+	s.persistMu.Unlock()
+}
+
+// persistBlobWhileUnlocking queues an async coalesced blob write when the server is running
+// (never blocking the single UDP game loop on fsync), or writes synchronously before Start().
 func (s *Server) persistBlobWhileUnlocking(subdir string, playerID uint32, data []byte) error {
 	if s.store == nil {
 		return nil
 	}
 	cp := append([]byte(nil), data...)
+	if s.started && s.persistWake != nil {
+		s.blobGen++
+		s.pendingBlobs[blobKey{subdir: subdir, id: uint64(playerID), is64: false}] = blobWriteOp{data: cp, gen: s.blobGen}
+		s.wakePersistLocked()
+		return nil
+	}
 	s.mu.Unlock()
 	s.persistMu.Lock()
 	err := s.store.saveBlob(subdir, playerID, cp)
@@ -474,6 +695,12 @@ func (s *Server) persistBlob64WhileUnlocking(subdir string, id uint64, data []by
 		return nil
 	}
 	cp := append([]byte(nil), data...)
+	if s.started && s.persistWake != nil {
+		s.blobGen++
+		s.pendingBlobs[blobKey{subdir: subdir, id: id, is64: true}] = blobWriteOp{data: cp, gen: s.blobGen}
+		s.wakePersistLocked()
+		return nil
+	}
 	s.mu.Unlock()
 	s.persistMu.Lock()
 	err := s.store.saveBlob64(subdir, id, cp)
@@ -491,6 +718,12 @@ func (s *Server) loadBlob64WhileUnlocking(subdir string, id uint64, maxBytes int
 			return append([]byte(nil), s.ugcMemBlobs[id]...)
 		}
 		return nil
+	}
+	if data, found, deleted := s.lookupOverlayBlobLocked(subdir, id, true); found {
+		if deleted || len(data) > maxBytes {
+			return nil
+		}
+		return data
 	}
 	s.mu.Unlock()
 	s.persistMu.Lock()

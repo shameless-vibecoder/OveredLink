@@ -21,7 +21,9 @@ services:
       - -world-ticket-pubkey=${WORLD_TICKET_PUBKEY:-}
       - -world-ticket-digest=${WORLD_TICKET_DIGEST:-}
       - -world-allow-unverified-tickets=${WORLD_ALLOW_UNVERIFIED_TICKETS:-false}
-      - -trusted-proxy-cidr=${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8}
+      - -ovrl-allow-legacy-cookie=${OVRL_ALLOW_LEGACY_COOKIE:-false}
+      - -ovrl-require-room-verify=${OVRL_REQUIRE_ROOM_VERIFY:-false}
+      - -trusted-proxy-cidr=${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12}
       - -rpcn-addr=${RPCN_ADDR:-}
       - -rpcn-tls-name=${RPCN_TLS_NAME:-}
       - -rpcn-stats-url=${RPCN_STATS_URL:-}
@@ -40,6 +42,12 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 256m
     pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:36101/api/stats"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     environment:
       GOMEMLIMIT: 128MiB
       GOGC: "50"

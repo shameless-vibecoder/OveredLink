@@ -144,9 +144,17 @@ type arbitrationSession struct {
 	districtID     uint32
 	blockID        uint32
 	battleType     uint32
+	locked         bool
 	started        bool
+	startedAt      time.Time
 	createdAt      time.Time
 	expiresAt      time.Time
+}
+
+type arbitrationResultCache struct {
+	ownerPlayerID uint32
+	reward        BattleRewardInfo
+	expiresAt     time.Time
 }
 
 var districtSuffixes = []string{"Alpha", "Bravo", "Gamma"}
@@ -272,17 +280,13 @@ func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) bool {
 					dst.LockExpiresUnix = old.LockExpiresUnix
 					if blob, ok := s.landMemBlobs[bid]; ok && len(blob) > 0 {
 						s.landMemBlobs[dst.ID] = blob
-						if s.store != nil {
-							_ = s.store.saveBlob("land", dst.ID, blob)
-						}
+						s.queueSaveBlobLocked("land", dst.ID, blob)
 					}
 				}
 			}
 			delete(s.territories, bid)
 			delete(s.landMemBlobs, bid)
-			if s.store != nil {
-				s.store.deleteBlob("land", bid)
-			}
+			s.queueDeleteBlobLocked("land", bid)
 			changed = true
 		}
 	}
@@ -363,6 +367,11 @@ func (s *Server) sweepConquestLocked(now time.Time) {
 			delete(s.arbitrations, k)
 		}
 	}
+	for k, c := range s.arbResults {
+		if !c.expiresAt.IsZero() && now.After(c.expiresAt) {
+			delete(s.arbResults, k)
+		}
+	}
 }
 
 func (s *Server) cleanupPlayerConquestLocked(playerID uint32) {
@@ -377,23 +386,21 @@ func (s *Server) cleanupPlayerConquestLocked(playerID uint32) {
 	}
 }
 
-func randomArbitrationKey() uint64 {
+func randomArbitrationKey() (uint64, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return uint64(time.Now().UnixNano()) & 0x7FFFFFFFFFFFFFFF
+		return 0, err
 	}
 	v := binary.BigEndian.Uint64(b[:]) & 0x7FFFFFFFFFFFFFFF
 	if v == 0 {
 		v = 1
 	}
-	return v
+	return v, nil
 }
 
 func (s *Server) clearLandBlobLocked(bid uint32) {
 	delete(s.landMemBlobs, bid)
-	if s.store != nil {
-		s.store.deleteBlob("land", bid)
-	}
+	s.queueDeleteBlobLocked("land", bid)
 }
 
 func (s *Server) clearAllLandBlobsLocked() {
@@ -405,10 +412,8 @@ func (s *Server) clearAllLandBlobsLocked() {
 		seen[bid] = struct{}{}
 	}
 	s.landMemBlobs = make(map[uint32][]byte)
-	if s.store != nil {
-		for bid := range seen {
-			s.store.deleteBlob("land", bid)
-		}
+	for bid := range seen {
+		s.queueDeleteBlobLocked("land", bid)
 	}
 }
 
@@ -711,8 +716,14 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return marshalOK(BlockLandData{F1: []byte{}}), false, true
 		}
 		blob := s.landMemBlobs[b.ID]
-		if len(blob) == 0 && s.store != nil {
-			blob = s.store.loadBlob("land", b.ID, maxLandDataBytes)
+		if len(blob) == 0 {
+			if ov, found, deleted := s.lookupOverlayBlobLocked("land", uint64(b.ID), false); found {
+				if !deleted {
+					blob = ov
+				}
+			} else if s.store != nil {
+				blob = s.store.loadBlob("land", b.ID, maxLandDataBytes)
+			}
 		}
 		return marshalOK(BlockLandData{F1: nonNilBytes(blob)}), false, true
 
@@ -920,7 +931,22 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		p := s.getOrCreatePlayer(ss.identity)
-		if p == nil {
+		if p == nil || p.info.F3 == 0 {
+			return rpcError(), false, true
+		}
+		if _, ok := s.teams[p.info.F3]; !ok {
+			return rpcError(), false, true
+		}
+		// Never allow a caller to prepare arbitration on behalf of another team.
+		if q.F2 != 0 && q.F2 != p.info.F3 {
+			return rpcError(), false, true
+		}
+		attackerID := p.info.F3
+		b := s.findBlockLocked(q.F6, q.F7, q.F8)
+		if b == nil || b.OwnerTeamID == attackerID {
+			return rpcError(), false, true
+		}
+		if b.LockedByTeamID != 0 && b.LockedByTeamID != attackerID && now.Unix() < b.LockExpiresUnix {
 			return rpcError(), false, true
 		}
 		if len(s.arbitrations) >= maxArbitrationSessions {
@@ -929,31 +955,37 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				return rpcError(), false, true
 			}
 		}
-		key := randomArbitrationKey()
-		for s.arbitrations[key] != nil {
-			key = randomArbitrationKey()
-		}
-		var defenderID uint32
-		if b := s.findBlockLocked(q.F6, q.F7, q.F8); b != nil {
-			defenderID = b.OwnerTeamID
-			if q.F4 && p.info.F3 != 0 && b.OwnerTeamID != p.info.F3 {
-				b.LockedByTeamID = p.info.F3
-				b.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
+		var key uint64
+		for i := 0; i < 8; i++ {
+			k, err := randomArbitrationKey()
+			if err != nil {
+				return rpcError(), false, true
+			}
+			if s.arbitrations[k] == nil && s.arbResults[k] == nil {
+				key = k
+				break
 			}
 		}
-		attackerID := q.F2
-		if attackerID == 0 {
-			attackerID = p.info.F3
+		if key == 0 {
+			return rpcError(), false, true
+		}
+		defenderID := b.OwnerTeamID
+		locked := false
+		if q.F4 {
+			b.LockedByTeamID = attackerID
+			b.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
+			locked = true
 		}
 		s.arbitrations[key] = &arbitrationSession{
 			key:            key,
 			ownerPlayerID:  p.info.F1,
 			attackerTeamID: attackerID,
 			defenderTeamID: defenderID,
-			areaID:         q.F6,
-			districtID:     q.F7,
-			blockID:        q.F8,
+			areaID:         b.AreaID,
+			districtID:     b.DistrictID,
+			blockID:        b.ID,
 			battleType:     q.F3,
+			locked:         locked,
 			createdAt:      now,
 			expiresAt:      now.Add(arbitrationSessionTTL),
 		}
@@ -965,7 +997,10 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		p := s.lookupPlayer(ss.identity)
-		if a := s.arbitrations[q.F3]; a != nil && (p == nil || a.ownerPlayerID == p.info.F1) {
+		if p == nil {
+			return rpcError(), false, true
+		}
+		if a := s.arbitrations[q.F3]; a != nil && a.ownerPlayerID == p.info.F1 {
 			if b := s.territories[a.blockID]; b != nil && b.LockedByTeamID == a.attackerTeamID {
 				b.LockedByTeamID = 0
 				b.LockExpiresUnix = 0
@@ -979,9 +1014,23 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		if a := s.arbitrations[q.F2]; a != nil {
-			a.started = true
-			a.expiresAt = now.Add(arbitrationSessionTTL)
+		p := s.lookupPlayer(ss.identity)
+		a := s.arbitrations[q.F2]
+		if p == nil || a == nil || a.ownerPlayerID != p.info.F1 || (!a.expiresAt.IsZero() && now.After(a.expiresAt)) {
+			return rpcError(), false, true
+		}
+		a.started = true
+		if a.startedAt.IsZero() {
+			a.startedAt = now
+		}
+		a.expiresAt = now.Add(arbitrationSessionTTL)
+		// Refresh territory lock alongside arbitration TTL so battles running past
+		// territoryLockTTL (15m) never have their lock swept out from under them.
+		if a.locked {
+			if b := s.territories[a.blockID]; b != nil && (b.LockedByTeamID == 0 || b.LockedByTeamID == a.attackerTeamID) {
+				b.LockedByTeamID = a.attackerTeamID
+				b.LockExpiresUnix = a.expiresAt.Unix()
+			}
 		}
 		return OKResponse(nil), false, true
 
@@ -994,8 +1043,13 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
-		s.applyArbitrationResultLocked(p, &q, now)
-		_ = s.persistStateWhileUnlocking()
+		_, applied, ok := s.applyArbitrationResultLocked(p, &q, now)
+		if !ok {
+			return rpcError(), false, true
+		}
+		if applied {
+			_ = s.persistStateWhileUnlocking()
+		}
 		return OKResponse(nil), false, true
 
 	case 1090: // RequestCalcArbitrateBattleResult -> BattleRewardInfo
@@ -1007,8 +1061,13 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
-		reward := s.applyArbitrationResultLocked(p, &q.F1, now)
-		_ = s.persistStateWhileUnlocking()
+		reward, applied, ok := s.applyArbitrationResultLocked(p, &q.F1, now)
+		if !ok {
+			return rpcError(), false, true
+		}
+		if applied {
+			_ = s.persistStateWhileUnlocking()
+		}
 		return marshalOK(reward), false, true
 
 	case 1089: // RegisterBattleNormalResult -> BattleNormalResult
@@ -1025,13 +1084,16 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		// each BattleRewardInfo entry in BattleNormalResult.F1 over P2P (func_008E22A0)
 		// while guests wait for packets tagged with their own playerID (func_008E21B4 /
 		// func_008E2528). Emit one BattleRewardInfo per unique participant in q.F2.F10
-		// (matching the host's cost table checked by func_00FD85EC), falling back to the
-		// caller when F10 is empty.
-		rewards := make([]BattleRewardInfo, 0, max(1, len(q.F2.F10)))
-		seen := make(map[uint32]bool, len(q.F2.F10))
-		for _, pp := range q.F2.F10 {
+		// (capped at maxSessionParticipants), falling back to the caller when F10 is empty.
+		inputLimit := min(len(q.F2.F10), maxSessionParticipants*2)
+		rewards := make([]BattleRewardInfo, 0, min(max(1, inputLimit), maxSessionParticipants))
+		seen := make(map[uint32]bool, min(inputLimit, maxSessionParticipants))
+		for _, pp := range q.F2.F10[:inputLimit] {
 			if pp.F1 == 0 || seen[pp.F1] {
 				continue
+			}
+			if len(rewards) >= maxSessionParticipants {
+				break
 			}
 			seen[pp.F1] = true
 			member := s.playersByID[pp.F1]
@@ -1191,127 +1253,155 @@ func boolToU32(b bool) uint32 {
 	return 0
 }
 
-func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbitrationBattleResult, now time.Time) BattleRewardInfo {
-	var arb *arbitrationSession
-	if q.F2 != 0 {
-		arb = s.arbitrations[q.F2]
-		delete(s.arbitrations, q.F2)
+func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbitrationBattleResult, now time.Time) (BattleRewardInfo, bool, bool) {
+	if p == nil || q == nil || q.F2 == 0 {
+		return BattleRewardInfo{}, false, false
 	}
-	attackerTeam := q.F8
-	if attackerTeam == 0 && arb != nil {
-		attackerTeam = arb.attackerTeamID
-	}
-	if attackerTeam == 0 {
-		attackerTeam = p.info.F3
-	}
-	areaID := q.F4
-	districtID := q.F5
-	blockID := q.F7
-	if arb != nil {
-		if areaID == 0 {
-			areaID = arb.areaID
+	// Idempotently return cached outcome when the client calls both 1090 and 1086
+	// (or retries over UDP) for the same arbitration session key.
+	if cached := s.arbResults[q.F2]; cached != nil && !now.After(cached.expiresAt) {
+		if cached.ownerPlayerID != p.info.F1 {
+			return BattleRewardInfo{}, false, false
 		}
-		if districtID == 0 {
-			districtID = arb.districtID
-		}
-		if blockID == 0 {
-			blockID = arb.blockID
-		}
+		return cached.reward, false, true
 	}
-	b := s.findBlockLocked(areaID, districtID, blockID)
+	arb := s.arbitrations[q.F2]
+	if arb == nil || arb.ownerPlayerID != p.info.F1 || !arb.started || (!arb.expiresAt.IsZero() && now.After(arb.expiresAt)) {
+		return BattleRewardInfo{}, false, false
+	}
+	if s.cfg.MinArbitrationDuration > 0 && !arb.startedAt.IsZero() && now.Sub(arb.startedAt) < s.cfg.MinArbitrationDuration {
+		return BattleRewardInfo{}, false, false
+	}
+	attackerTeam := arb.attackerTeamID
+	if attackerTeam == 0 || p.info.F3 != attackerTeam {
+		return BattleRewardInfo{}, false, false
+	}
+	if _, exists := s.teams[attackerTeam]; !exists {
+		return BattleRewardInfo{}, false, false
+	}
+	b := s.territories[arb.blockID]
+	if b == nil || b.OwnerTeamID == attackerTeam {
+		return BattleRewardInfo{}, false, false
+	}
+	// Reject only if a DIFFERENT team currently holds the block lock (allowing
+	// legitimate long battles to complete even if their own lock expired/swept).
+	if arb.locked && b.LockedByTeamID != 0 && b.LockedByTeamID != attackerTeam {
+		return BattleRewardInfo{}, false, false
+	}
+	// Consume arbitration only after all authorization checks pass.
+	delete(s.arbitrations, q.F2)
+
+	areaID := arb.areaID
+	blockID := arb.blockID
 	won := q.F3 != 0
 	var creditReward uint64 = 10000
 	if won {
 		creditReward = 25000
 	}
-	if b != nil {
-		if b.LockedByTeamID == attackerTeam {
-			b.LockedByTeamID = 0
-			b.LockExpiresUnix = 0
+	if b.LockedByTeamID == attackerTeam {
+		b.LockedByTeamID = 0
+		b.LockExpiresUnix = 0
+	}
+	b.UpdatedUnix = now.Unix()
+	prevOwner := b.OwnerTeamID
+	prevName, _ := s.teamNameAndTagLocked(prevOwner)
+	if prevName == "" {
+		prevName = "NPC Garrison"
+	}
+	attName, _ := s.teamNameAndTagLocked(attackerTeam)
+	if won && attackerTeam != prevOwner {
+		// Clamp client-supplied damage to server constant so a modified client cannot
+		// one-shot full-durability player blocks with arbitrary uint32 values.
+		dmg := q.F10
+		if dmg == 0 || dmg > attackerWinDamage {
+			dmg = attackerWinDamage
 		}
-		b.UpdatedUnix = now.Unix()
-		prevOwner := b.OwnerTeamID
-		prevName, _ := s.teamNameAndTagLocked(prevOwner)
-		if prevName == "" {
-			prevName = "NPC Garrison"
-		}
-		attName, _ := s.teamNameAndTagLocked(attackerTeam)
-		if won && attackerTeam != 0 && attackerTeam != prevOwner {
-			dmg := q.F10
-			if dmg == 0 {
-				dmg = attackerWinDamage
-			}
-			// NPC blocks capture in one decisive sortie; player-owned blocks drop durability until 0.
-			if prevOwner == 0 || dmg >= b.Durability {
-				b.OwnerTeamID = attackerTeam
-				b.Durability = defaultBlockDurability
-				b.BattlesWon = 1
-				b.BattlesLost = 0
-				b.CapturedUnix = now.Unix()
-				b.HasCustomDefense = false
-				s.clearLandBlobLocked(b.ID)
-				if attName != "" {
-					s.addHeadlineLocked(HeadlineEvent{
-						Category:    1,
-						AreaID:      b.AreaID,
-						BlockID:     b.ID,
-						TeamID:      attackerTeam,
-						TeamName:    attName,
-						Opponent:    prevName,
-						Title:       fmt.Sprintf("%s captured %s", attName, b.Name),
-						Summary:     fmt.Sprintf("%s seized %s from %s.", attName, b.Name, prevName),
-						CreatedUnix: now.Unix(),
-					})
-				}
-			} else {
-				b.Durability -= dmg
-				b.BattlesLost++
-			}
-			// Record attacker win (and defender loss) on team records.
-			s.ensureTeamExtraLocked(attackerTeam).Wins++
-			if prevOwner != 0 {
-				s.ensureTeamExtraLocked(prevOwner).Losses++
-			}
-		} else if !won && prevOwner != 0 {
-			b.BattlesWon++
-			if b.Durability+defenderWinRepair <= defaultBlockDurability {
-				b.Durability += defenderWinRepair
-			} else {
-				b.Durability = defaultBlockDurability
-			}
-			defName, _ := s.teamNameAndTagLocked(prevOwner)
-			if defName != "" {
+		// NPC blocks capture in one decisive sortie; player-owned blocks drop durability until 0.
+		if prevOwner == 0 || dmg >= b.Durability {
+			b.OwnerTeamID = attackerTeam
+			b.Durability = defaultBlockDurability
+			b.BattlesWon = 1
+			b.BattlesLost = 0
+			b.CapturedUnix = now.Unix()
+			b.HasCustomDefense = false
+			s.clearLandBlobLocked(b.ID)
+			if attName != "" {
 				s.addHeadlineLocked(HeadlineEvent{
-					Category:    2,
+					Category:    1,
 					AreaID:      b.AreaID,
 					BlockID:     b.ID,
-					TeamID:      prevOwner,
-					TeamName:    defName,
-					Opponent:    attName,
-					Title:       fmt.Sprintf("%s defended %s", defName, b.Name),
-					Summary:     fmt.Sprintf("%s repelled an assault on %s.", defName, b.Name),
+					TeamID:      attackerTeam,
+					TeamName:    attName,
+					Opponent:    prevName,
+					Title:       fmt.Sprintf("%s captured %s", attName, b.Name),
+					Summary:     fmt.Sprintf("%s seized %s from %s.", attName, b.Name, prevName),
 					CreatedUnix: now.Unix(),
 				})
 			}
-			s.ensureTeamExtraLocked(prevOwner).Wins++
-			if attackerTeam != 0 {
-				s.ensureTeamExtraLocked(attackerTeam).Losses++
+		} else {
+			b.Durability -= dmg
+			b.BattlesLost++
+		}
+		if _, ok := s.teams[attackerTeam]; ok {
+			s.ensureTeamExtraLocked(attackerTeam).Wins++
+		}
+		if prevOwner != 0 {
+			if _, ok := s.teams[prevOwner]; ok {
+				s.ensureTeamExtraLocked(prevOwner).Losses++
 			}
 		}
+	} else if !won && prevOwner != 0 {
+		b.BattlesWon++
+		if b.Durability+defenderWinRepair <= defaultBlockDurability {
+			b.Durability += defenderWinRepair
+		} else {
+			b.Durability = defaultBlockDurability
+		}
+		defName, _ := s.teamNameAndTagLocked(prevOwner)
+		if defName != "" {
+			s.addHeadlineLocked(HeadlineEvent{
+				Category:    2,
+				AreaID:      b.AreaID,
+				BlockID:     b.ID,
+				TeamID:      prevOwner,
+				TeamName:    defName,
+				Opponent:    attName,
+				Title:       fmt.Sprintf("%s defended %s", defName, b.Name),
+				Summary:     fmt.Sprintf("%s repelled an assault on %s.", defName, b.Name),
+				CreatedUnix: now.Unix(),
+			})
+		}
+		if _, ok := s.teams[prevOwner]; ok {
+			s.ensureTeamExtraLocked(prevOwner).Wins++
+		}
+		if _, ok := s.teams[attackerTeam]; ok {
+			s.ensureTeamExtraLocked(attackerTeam).Losses++
+		}
 	}
-	rewardTeam := p.info.F3
-	if rewardTeam == 0 {
-		rewardTeam = attackerTeam
-	}
-	return BattleRewardInfo{
+	reward := BattleRewardInfo{
 		F1:  p.info.F1,
-		F2:  rewardTeam,
+		F2:  attackerTeam,
 		F3:  areaID,
 		F4:  blockID,
 		F5:  creditReward,
 		F11: p.money + creditReward,
 		F22: won,
 	}
+	if len(s.arbResults) >= maxArbitrationSessions {
+		s.sweepConquestLocked(now)
+		for k := range s.arbResults {
+			if len(s.arbResults) < maxArbitrationSessions {
+				break
+			}
+			delete(s.arbResults, k)
+		}
+	}
+	s.arbResults[q.F2] = &arbitrationResultCache{
+		ownerPlayerID: p.info.F1,
+		reward:        reward,
+		expiresAt:     now.Add(10 * time.Minute),
+	}
+	return reward, true, true
 }
 
 // ConquestSnapshotLocked builds the public Conquest territory & headline snapshot. Must hold s.mu.

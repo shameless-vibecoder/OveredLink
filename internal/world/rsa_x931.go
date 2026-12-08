@@ -163,7 +163,7 @@ func DecryptOAEP(priv *rsa.PrivateKey, ciphertext []byte) ([]byte, error) {
 	return out, nil
 }
 
-// privateRSA blinds the base before the variable-time big integer exponentiation.
+// privateRSA blinds the base before exponentiation, using CRT when precomputed.
 func privateRSA(priv *rsa.PrivateKey, m *big.Int) (*big.Int, error) {
 	var r, inv *big.Int
 	for {
@@ -177,11 +177,26 @@ func privateRSA(priv *rsa.PrivateKey, m *big.Int) (*big.Int, error) {
 			break
 		}
 	}
-	re := new(big.Int).Exp(r, big.NewInt(int64(priv.E)), priv.N)
+	bigE := big.NewInt(int64(priv.E))
+	re := new(big.Int).Exp(r, bigE, priv.N)
 	blinded := new(big.Int).Mod(new(big.Int).Mul(m, re), priv.N)
-	s := new(big.Int).Exp(blinded, priv.D, priv.N)
+	var s *big.Int
+	if len(priv.Primes) == 2 && priv.Precomputed.Dp != nil && priv.Precomputed.Dq != nil && priv.Precomputed.Qinv != nil {
+		p, q := priv.Primes[0], priv.Primes[1]
+		m1 := new(big.Int).Exp(new(big.Int).Mod(blinded, p), priv.Precomputed.Dp, p)
+		m2 := new(big.Int).Exp(new(big.Int).Mod(blinded, q), priv.Precomputed.Dq, q)
+		h := new(big.Int).Sub(m1, m2)
+		if h.Sign() < 0 {
+			h.Add(h, p)
+		}
+		h.Mul(h, priv.Precomputed.Qinv)
+		h.Mod(h, p)
+		s = new(big.Int).Add(m2, new(big.Int).Mul(h, q))
+	} else {
+		s = new(big.Int).Exp(blinded, priv.D, priv.N)
+	}
 	s.Mod(s.Mul(s, inv), priv.N)
-	if new(big.Int).Exp(s, big.NewInt(int64(priv.E)), priv.N).Cmp(m) != 0 {
+	if new(big.Int).Exp(s, bigE, priv.N).Cmp(m) != 0 {
 		return nil, errRSA
 	}
 	return s, nil

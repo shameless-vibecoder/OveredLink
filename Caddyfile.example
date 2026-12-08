@@ -12,5 +12,7 @@
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
     }
-    reverse_proxy overedlink:36101
+    reverse_proxy overedlink:36101 {
+        header_up X-Real-IP {remote_host}
+    }
 }

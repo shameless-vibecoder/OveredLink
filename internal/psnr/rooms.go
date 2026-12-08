@@ -6,24 +6,32 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"time"
 )
 
 func code(n uint32) []byte { var e enc; e.n32(n); return e }
 func (s *Server) send(c *client, t byte, req uint32, b []byte) {
+	s.sendWithPolicy(c, t, req, b, false)
+}
+func (s *Server) sendWithPolicy(c *client, t byte, req uint32, b []byte, dropOnFull bool) {
 	f := frame(t, req, b)
 	if f == nil {
 		f = frame(Error, req, code(ELimit))
 	}
 	if c.queued.Add(int64(len(f))) > 128<<10 {
 		c.queued.Add(-int64(len(f)))
-		c.conn.Close()
+		if !dropOnFull {
+			c.conn.Close()
+		}
 		return
 	}
 	select {
 	case c.out <- f:
 	default:
 		c.queued.Add(-int64(len(f)))
-		c.conn.Close()
+		if !dropOnFull {
+			c.conn.Close()
+		}
 	}
 }
 func (s *Server) hello(c *client, p []byte) uint32 {
@@ -115,9 +123,19 @@ func (s *Server) member(r *room, id uint16) []byte {
 	return e
 }
 func (s *Server) broadcast(r *room, t byte, p []byte, except *client) {
+	// Keep control-plane notifications (MemberJoined/MemberLeft/RoomData) reliable so
+	// rosters never silently desync.
 	for _, v := range r.members {
 		if v != except {
 			s.send(v, t, 0, p)
+		}
+	}
+}
+func (s *Server) broadcastBestEffort(r *room, t byte, p []byte, except *client) {
+	// Drop disposable RoomMsg broadcasts for congested receivers rather than disconnecting peers.
+	for _, v := range r.members {
+		if v != except {
+			s.sendWithPolicy(v, t, 0, p, true)
 		}
 	}
 }
@@ -396,6 +414,17 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 				fail(EBadRequest)
 				return
 			}
+			now := time.Now()
+			if c.bcastAt.IsZero() || now.Sub(c.bcastAt) >= time.Second {
+				c.bcastAt = now
+				c.bcastBytes = 0
+			}
+			const maxRoomMsgBytesPerSec = 256 << 10
+			if c.bcastBytes+len(data) > maxRoomMsgBytesPerSec {
+				fail(ELimit)
+				return
+			}
+			c.bcastBytes += len(data)
 			if to != 0 && r.members[to] == nil {
 				fail(ENotFound)
 				return
@@ -406,9 +435,9 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 			e.n16(to)
 			e.blob(data)
 			if to == 0 {
-				s.broadcast(r, RoomMsg, e, nil)
+				s.broadcastBestEffort(r, RoomMsg, e, nil)
 			} else {
-				s.send(r.members[to], RoomMsg, 0, e)
+				s.sendWithPolicy(r.members[to], RoomMsg, 0, e, true)
 			}
 		case KickMember:
 			target := d.n16()

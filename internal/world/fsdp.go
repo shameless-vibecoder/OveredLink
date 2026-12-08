@@ -194,13 +194,13 @@ type fragmentAssembly struct {
 	active    bool
 }
 
-func (a *fragmentAssembly) add(b []byte) ([]byte, error) {
+func (a *fragmentAssembly) addLimit(b []byte, maxTotal int) ([]byte, error) {
 	if len(b) < 12 {
 		return nil, fmt.Errorf("%w: fragment too short (%d)", errFSDP, len(b))
 	}
 	id, total := binary.BigEndian.Uint32(b), binary.BigEndian.Uint32(b[4:])
 	idx, n := binary.BigEndian.Uint16(b[8:]), int(binary.BigEndian.Uint16(b[10:]))
-	if n != len(b)-12 || total > MaxMessageSize || total == 0 || n == 0 {
+	if n != len(b)-12 || total > uint32(maxTotal) || total == 0 || n == 0 {
 		return nil, fmt.Errorf("%w: bad fragment header (id=%d total=%d idx=%d n=%d len=%d)", errFSDP, id, total, idx, n, len(b))
 	}
 	if !a.active {
@@ -221,6 +221,10 @@ func (a *fragmentAssembly) add(b []byte) ([]byte, error) {
 		return out, nil
 	}
 	return nil, nil
+}
+
+func (a *fragmentAssembly) add(b []byte) ([]byte, error) {
+	return a.addLimit(b, MaxMessageSize)
 }
 func EncodeFragment(id, total uint32, index uint16, payload []byte) ([]byte, error) {
 	if len(payload) > 65535 || total > MaxMessageSize || uint32(len(payload)) > total {
@@ -255,10 +259,19 @@ type FSDPConn struct {
 	pending             []pendingPacket
 	queued              []FSDPPacket
 	assemblyID          uint32
+	maxInboundSize      int
 }
 
 func NewFSDPConn(initial uint16) *FSDPConn {
-	return &FSDPConn{initial: initial & 4095, send: initial & 4095, reorder: make(map[uint16]FSDPPacket)}
+	return &FSDPConn{initial: initial & 4095, send: initial & 4095, reorder: make(map[uint16]FSDPPacket), maxInboundSize: MaxMessageSize}
+}
+
+func (c *FSDPConn) SetMaxInboundSize(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n > 0 && n <= MaxMessageSize {
+		c.maxInboundSize = n
+	}
 }
 func (c *FSDPConn) packet(t byte, payload []byte) FSDPPacket {
 	available := max(0, receiveCapacity-c.reorderBytes)
@@ -387,7 +400,11 @@ func (c *FSDPConn) Handle(p FSDPPacket) (out []FSDPPacket, rpcs []RPC, closed bo
 			out = append(out, c.packet(FINACK, nil))
 			return out, rpcs, true, err
 		case Data, DataACK, Continuation, ContinuationACK:
-			if len(c.record)+len(q.Payload) > MaxMessageSize+12 {
+			maxIn := c.maxInboundSize
+			if maxIn <= 0 || maxIn > MaxMessageSize {
+				maxIn = MaxMessageSize
+			}
+			if len(c.record)+len(q.Payload) > maxIn+12 {
 				c.record = nil
 				c.assembly = fragmentAssembly{}
 				err = errFSDP
@@ -399,7 +416,7 @@ func (c *FSDPConn) Handle(p FSDPPacket) (out []FSDPPacket, rpcs []RPC, closed bo
 			}
 			record := c.record
 			c.record = nil
-			assembled, e := c.assembly.add(record)
+			assembled, e := c.assembly.addLimit(record, maxIn)
 			if e != nil {
 				c.assembly = fragmentAssembly{}
 				err = e
@@ -431,6 +448,38 @@ func (c *FSDPConn) Keepalive() (FSDPPacket, bool) {
 		return FSDPPacket{}, false
 	}
 	return c.packet(Heartbeat, nil), true
+}
+
+// IsPlausibleRoamPacket checks whether p matches the live FSDP sequence window.
+// Cross-IP roaming requires a strictly advancing sequenced Data/Continuation packet
+// (1..64 ahead of c.recv), so historical Heartbeats/ACKs/old Data captures can never
+// hijack an idle session even after CWC nonces age out of the replay ring.
+// Same-IP NAT port rebinds also permit d==0 retransmissions and live-Ack Heartbeats/ACKs.
+func (c *FSDPConn) IsPlausibleRoamPacket(p FSDPPacket, crossIP bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state != 2 {
+		return false
+	}
+	switch p.Type {
+	case Data, DataACK, Continuation, ContinuationACK:
+		d := seqDistance(p.Seq, c.recv)
+		if crossIP {
+			if d == 0 || d > 64 {
+				return false
+			}
+		} else if d > 64 {
+			return false
+		}
+		return seqDistance(c.send, p.Ack) <= 1024
+	case ACK, AccountingACK, Heartbeat:
+		if crossIP {
+			return false
+		}
+		return seqDistance(c.send, p.Ack) <= 1024
+	default:
+		return false
+	}
 }
 func (c *FSDPConn) SendRPC(r RPC) ([]FSDPPacket, error) {
 	c.mu.Lock()

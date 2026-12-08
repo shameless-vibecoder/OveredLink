@@ -216,7 +216,7 @@ index 98b5ec6..78684ed 100644
  								warn!("Stat: Error serving connection: {}", err);
  							}
  						});
-@@ -387,15 +499,220 @@ impl StatServer {
+@@ -387,15 +499,224 @@ impl StatServer {
  		Ok(cached.cached_response.lock().clone())
  	}
  
@@ -414,11 +414,12 @@ index 98b5ec6..78684ed 100644
  		db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
  		json_cache: Arc<JsonCache>,
  	) -> Result<Response<String>, Infallible> {
++		let req_path = req.uri().path();
++		let has_forwarded = req.headers().contains_key("x-forwarded-for");
 +		if req.method() == Method::POST {
-+			if !is_loopback {
++			if !is_loopback || has_forwarded {
 +				return Ok(web_json_resp(StatusCode::FORBIDDEN, "{\"code\":23}".to_owned()));
 +			}
-+			let req_path = req.uri().path();
 +			let web_login_path = format!("{}/web/login", path);
 +			let web_add_path = format!("{}/web/friends/add", path);
 +			let web_rem_path = format!("{}/web/friends/remove", path);
@@ -432,6 +433,9 @@ index 98b5ec6..78684ed 100644
 +				return StatServer::handle_web_friend(req, config, client_infos, db_pool, false).await;
 +			}
 +			return Ok(web_json_resp(StatusCode::NOT_FOUND, "".to_owned()));
++		}
++		if req_path == format!("{}/map_peers", path) && (!is_loopback || has_forwarded) {
++			return Ok(web_json_resp(StatusCode::FORBIDDEN, "{\"error\":\"loopback only\"}".to_owned()));
 +		}
 +
  		if req.method() != Method::GET {

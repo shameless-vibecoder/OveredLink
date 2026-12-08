@@ -3,6 +3,7 @@ package psnr
 
 import (
 	"bufio"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,33 +17,35 @@ import (
 )
 
 type Config struct {
-	Name                string
-	RelayOnly           bool
-	Unranked            bool
-	DataDir             string
-	GeoIPCSV            string
-	WebDir              string
-	RPCNStatsURL        string
-	RPCNPeersURL        string
-	RPCNPortalURL       string
-	RPCNAddr            string
-	RPCNTLSName         string
-	RPCNInsecureTLS     bool
-	RPCNRelayVerifier   func(ticket, nonce []byte) (onlineID string, ok bool)
-	TrustedProxyCIDRs   string
-	WorldStatusFn       func() any
-	WorldTerritoriesFn  func() any
-	PilotLookupFn       func(name string) any
-	WorldPubKeyPEM      []byte
-	WorldPublicHost     string
-	WorldGatePort       uint16
-	TLSConfig           *tls.Config
-	IdleTimeout         time.Duration
-	MaxConnections      int
-	ConnectionsPerIP    int
-	RequestsPerSecond   int
-	UDPPacketsPerSecond int
-	MatchFlag           uint32
+	Name                   string
+	RelayOnly              bool
+	Unranked               bool
+	DataDir                string
+	GeoIPCSV               string
+	WebDir                 string
+	RPCNStatsURL           string
+	RPCNPeersURL           string
+	RPCNPortalURL          string
+	RPCNAddr               string
+	RPCNTLSName            string
+	RPCNInsecureTLS        bool
+	RPCNRelayVerifier      func(ticket, nonce []byte) (onlineID string, ok bool)
+	RPCNRoomMemberVerifier func(ctx context.Context, roomID uint64, npid string) bool
+	OVRLRequireRoomVerify  bool
+	TrustedProxyCIDRs      string
+	WorldStatusFn          func() any
+	WorldTerritoriesFn     func() any
+	PilotLookupFn          func(name string) any
+	WorldPubKeyPEM         []byte
+	WorldPublicHost        string
+	WorldGatePort          uint16
+	TLSConfig              *tls.Config
+	IdleTimeout            time.Duration
+	MaxConnections         int
+	ConnectionsPerIP       int
+	RequestsPerSecond      int
+	UDPPacketsPerSecond    int
+	MatchFlag              uint32
 }
 
 func DefaultConfig() Config {
@@ -60,6 +63,8 @@ type client struct {
 	ip          net.IP
 	port        uint16
 	udp         *net.UDPAddr
+	bcastAt     time.Time
+	bcastBytes  int
 	region      location
 	rooms       map[uint64]uint16
 }
@@ -123,6 +128,9 @@ type Server struct {
 	start           time.Time
 	listener        net.Listener
 	udp             packetConn
+	ovrlRegCh       chan ovrlRegJob
+	ovrlBindCh      chan ovrlRegJob
+	ovrlRegStop     chan struct{}
 	closing         bool
 	wg              sync.WaitGroup
 }
@@ -178,22 +186,31 @@ func (s *Server) key(ip net.IP) [32]byte {
 }
 
 // Limit entries are keyed by process-random HMAC, bounded and expire after inactivity.
+// When full, inactive oldest entries are evicted instead of failing closed.
 func (s *Server) allow(k [32]byte, kind byte) bool {
 	now := time.Now()
 	b := s.limits[k]
 	if b == nil {
 		if len(s.limits) >= 4096 {
-			if now.Sub(s.lastLimitSweep) < time.Second {
-				return false
-			}
-			s.lastLimitSweep = now
+			var oldestKey [32]byte
+			var oldestAt time.Time
+			hasOldest := false
 			for key, v := range s.limits {
 				if v.active == 0 && now.Sub(v.at) > time.Minute {
 					delete(s.limits, key)
+					continue
+				}
+				if v.active == 0 && (!hasOldest || v.at.Before(oldestAt)) {
+					oldestKey = key
+					oldestAt = v.at
+					hasOldest = true
 				}
 			}
 			if len(s.limits) >= 4096 {
-				return false
+				if !hasOldest {
+					return false
+				}
+				delete(s.limits, oldestKey)
 			}
 		}
 		b = &bucket{at: now}
@@ -248,10 +265,22 @@ func (s *Server) startTransports(l net.Listener, u packetConn) error {
 	}
 	s.listener = l
 	s.udp = u
-	s.wg.Add(2)
+	s.ovrlRegCh = make(chan ovrlRegJob, ovrlRegQueueSize)
+	s.ovrlBindCh = make(chan ovrlRegJob, ovrlBindQueueSize)
+	s.ovrlRegStop = make(chan struct{})
+	regCh := s.ovrlRegCh
+	bindCh := s.ovrlBindCh
+	regStop := s.ovrlRegStop
+	s.wg.Add(2 + ovrlRegWorkers + ovrlBindWorkers)
 	s.mu.Unlock()
 	go s.acceptLoop()
 	go s.udpLoop()
+	for i := 0; i < ovrlRegWorkers; i++ {
+		go s.ovrlRegWorker(regCh, regStop)
+	}
+	for i := 0; i < ovrlBindWorkers; i++ {
+		go s.ovrlRegWorker(bindCh, regStop)
+	}
 	return nil
 }
 func (s *Server) Addr() net.Addr {
@@ -264,12 +293,16 @@ func (s *Server) Addr() net.Addr {
 }
 func (s *Server) Close() error {
 	s.mu.Lock()
+	wasClosing := s.closing
 	s.closing = true
 	if s.listener != nil {
 		s.listener.Close()
 	}
 	if s.udp != nil {
 		s.udp.Close()
+	}
+	if !wasClosing && s.ovrlRegStop != nil {
+		close(s.ovrlRegStop)
 	}
 	for _, st := range s.streams {
 		st.abort()
@@ -302,7 +335,15 @@ func (s *Server) acceptLoop() {
 		s.mu.Unlock()
 		go func() {
 			defer s.wg.Done()
-			defer func() { c.Close(); s.mu.Lock(); delete(s.sockets, c); s.limits[k].active--; s.mu.Unlock() }()
+			defer func() {
+				c.Close()
+				s.mu.Lock()
+				delete(s.sockets, c)
+				if b := s.limits[k]; b != nil && b.active > 0 {
+					b.active--
+				}
+				s.mu.Unlock()
+			}()
 			s.serve(c, k)
 		}()
 	}

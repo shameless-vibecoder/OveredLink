@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ type Config struct {
 	BossCatalog                       []BossSpec
 	TicketVerifier                    func(ticket []byte) (onlineID string, ok bool)
 	TicketVerifierWithSession         func(ticket, sessionKey []byte) (onlineID string, ok bool)
+	MinArbitrationDuration            time.Duration
 	AllowUnverifiedTickets            bool
 	Verbose                           bool
 	Logger                            *log.Logger
@@ -38,26 +40,33 @@ type Config struct {
 
 const (
 	maxGateConnections      = 128
-	maxGateConnsPerIP       = 16
+	maxGateConnsPerIP       = 8
+	maxGateAcceptsPerMinIP  = 30
+	maxGateRateLimitEntries = 4096
 	maxSessions             = 1024
 	maxSessionsPerIP        = 32
+	maxSessionsPerIdentity  = 2
 	maxPlayers              = 4096
 	maxTeams                = 1024
 	maxSearchTeamResults    = 128
 	maxGateRecordSize       = 8192
 	maxGateTicketSize       = 4096
 	maxUDPDatagramSize      = 2048
-	maxUDPPacketsPerSecIP   = 200
-	maxUDPRateLimitEntries  = 4096
+	maxUDPPacketsPerSecSess = 200
+	maxBadCWCPerSecSess     = 100
 	maxRPCsPerSecSession    = 120
+	maxClientMessageSize    = 256 << 10
 	maxPlayerFieldBytes     = 128
 	maxACDataBytes          = 131072
 	unboundSessionTTL       = 30 * time.Second
 	idleSessionTTL          = 5 * time.Minute
-	gateHandshakeTotalLimit = 30 * time.Second
+	gateHandshakeTotalLimit = 20 * time.Second
+	gateFirstRecordLimit    = 5 * time.Second
+	gateStageLimit          = 10 * time.Second
+	gateRSAAcquireLimit     = 5 * time.Second
 )
 
-type udpRateBucket struct {
+type gateAcceptBucket struct {
 	windowStart time.Time
 	count       int
 }
@@ -70,11 +79,15 @@ type session struct {
 	conn               *FSDPConn
 	peer               *net.UDPAddr
 	lastSeen, lastSent time.Time
+	udpWindowStart     time.Time
+	udpWindowCount     int
+	badCWCWindowStart  time.Time
+	badCWCWindowCount  int
 	rpcWindowStart     time.Time
 	rpcWindowCount     int
 	noncePrefix        [3]byte
 	nonceCounter       uint64
-	seenNonces         [64][11]byte
+	seenNonces         [1024][11]byte
 	seenNonceCount     int
 	seenNonceIdx       int
 }
@@ -97,6 +110,7 @@ func (ss *session) recordClientNonce(nonce []byte) bool {
 	}
 	return true
 }
+
 type player struct {
 	info         UserInfo
 	money        uint64
@@ -111,10 +125,16 @@ type Server struct {
 	persistMu            sync.Mutex
 	stateGen             uint64
 	lastWrittenGen       uint64
+	blobGen              uint64
 	persistDirty         bool
+	pendingBlobs         map[blobKey]blobWriteOp
+	inflightBlobs        map[blobKey]blobWriteOp
+	lastPersistErr       string
+	finalPersistErr      error
 	persistWake          chan struct{}
 	persistStop          chan struct{}
 	pwFails              map[pwFailKey]*pwFailBucket
+	pwOpLimits           map[uint32]*pwFailBucket
 	mercMsgCooldown      map[mercMsgKey]time.Time
 	store                *worldStore
 	worldEpoch           string
@@ -125,6 +145,8 @@ type Server struct {
 	started, closed      bool
 	connections          map[net.Conn]string
 	gateConnsByIP        map[string]int
+	gateAcceptLimits     map[string]*gateAcceptBucket
+	gateRSASem           chan struct{}
 	sessions             map[uint64]*session
 	sessionsByIP         map[string]int
 	players              map[string]*player
@@ -141,12 +163,14 @@ type Server struct {
 	territories          map[uint32]*TerritoryBlock
 	landMemBlobs         map[uint32][]byte
 	arbitrations         map[uint64]*arbitrationSession
+	arbResults           map[uint64]*arbitrationResultCache
 	headlines            []HeadlineEvent
 	bossOverride         BossOverride
 	nextPlayer, nextTeam uint32
 	nextUGC              uint64
 	nextHeadline         uint64
-	wg                   sync.WaitGroup
+	ioWG                 sync.WaitGroup
+	persistWG            sync.WaitGroup
 }
 
 func New(cfg Config) (*Server, error) {
@@ -184,13 +208,21 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	rsaSlots := runtime.NumCPU()
+	if rsaSlots < 2 {
+		rsaSlots = 2
+	}
 	srv := &Server{
 		cfg:              cfg,
 		store:            st,
 		worldEpoch:       newWorldEpoch(),
 		season:           defaultSeason(time.Now().UTC(), cfg.SeasonDays),
+		pendingBlobs:     make(map[blobKey]blobWriteOp),
+		inflightBlobs:    make(map[blobKey]blobWriteOp),
 		connections:      make(map[net.Conn]string),
 		gateConnsByIP:    make(map[string]int),
+		gateAcceptLimits: make(map[string]*gateAcceptBucket),
+		gateRSASem:       make(chan struct{}, rsaSlots),
 		sessions:         make(map[uint64]*session),
 		sessionsByIP:     make(map[string]int),
 		players:          make(map[string]*player),
@@ -207,7 +239,9 @@ func New(cfg Config) (*Server, error) {
 		territories:      make(map[uint32]*TerritoryBlock),
 		landMemBlobs:     make(map[uint32][]byte),
 		arbitrations:     make(map[uint64]*arbitrationSession),
+		arbResults:       make(map[uint64]*arbitrationResultCache),
 		pwFails:          make(map[pwFailKey]*pwFailBucket),
+		pwOpLimits:       make(map[uint32]*pwFailBucket),
 		mercMsgCooldown:  make(map[mercMsgKey]time.Time),
 	}
 	if loaded != nil {
@@ -313,10 +347,13 @@ func (s *Server) Start() error {
 	s.started = true
 	s.persistWake = make(chan struct{}, 1)
 	s.persistStop = make(chan struct{})
-	s.wg.Add(3)
+	wakeCh := s.persistWake
+	stopCh := s.persistStop
+	s.ioWG.Add(2)
+	s.persistWG.Add(1)
 	go s.acceptLoop()
 	go s.gameLoop()
-	go s.persistLoop()
+	go s.persistLoop(wakeCh, stopCh)
 	return nil
 }
 func (s *Server) GateAddr() net.Addr {
@@ -337,6 +374,7 @@ func (s *Server) GameAddr() net.Addr {
 }
 func (s *Server) Close() error {
 	s.mu.Lock()
+	var persistStop chan struct{}
 	if !s.closed {
 		s.closed = true
 		if s.gate != nil {
@@ -348,13 +386,21 @@ func (s *Server) Close() error {
 		for c := range s.connections {
 			c.Close()
 		}
-		if s.persistStop != nil {
-			close(s.persistStop)
-		}
+		persistStop = s.persistStop
+		s.persistStop = nil
 	}
 	s.mu.Unlock()
-	s.wg.Wait()
-	return nil
+	// Wait for all Gate/Game I/O goroutines to finish before stopping persistLoop
+	// so the final flush captures every accepted mutation with zero race.
+	s.ioWG.Wait()
+	if persistStop != nil {
+		close(persistStop)
+	}
+	s.persistWG.Wait()
+	s.mu.Lock()
+	err := s.finalPersistErr
+	s.mu.Unlock()
+	return err
 }
 func remoteIP(addr net.Addr) string {
 	if addr == nil {
@@ -367,8 +413,68 @@ func remoteIP(addr net.Addr) string {
 	return host
 }
 
+func (s *Server) allowGateAcceptLocked(ip string, now time.Time) bool {
+	if ip == "" {
+		return false
+	}
+	b := s.gateAcceptLimits[ip]
+	if b == nil {
+		if len(s.gateAcceptLimits) >= maxGateRateLimitEntries {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, v := range s.gateAcceptLimits {
+				if now.Sub(v.windowStart) > 2*time.Minute {
+					delete(s.gateAcceptLimits, k)
+					continue
+				}
+				if oldestKey == "" || v.windowStart.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.windowStart
+				}
+			}
+			// Never fail closed when full: evict oldest entry.
+			if len(s.gateAcceptLimits) >= maxGateRateLimitEntries && oldestKey != "" {
+				delete(s.gateAcceptLimits, oldestKey)
+			}
+		}
+		b = &gateAcceptBucket{windowStart: now}
+		s.gateAcceptLimits[ip] = b
+	}
+	if now.Sub(b.windowStart) >= time.Minute {
+		b.windowStart = now
+		b.count = 0
+	}
+	if b.count >= maxGateAcceptsPerMinIP {
+		return false
+	}
+	b.count++
+	return true
+}
+
+func (s *Server) acquireGateRSA(deadline time.Time) bool {
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return false
+	}
+	if rem > gateRSAAcquireLimit {
+		rem = gateRSAAcquireLimit
+	}
+	timer := time.NewTimer(rem)
+	defer timer.Stop()
+	select {
+	case s.gateRSASem <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func (s *Server) releaseGateRSA() {
+	<-s.gateRSASem
+}
+
 func (s *Server) acceptLoop() {
-	defer s.wg.Done()
+	defer s.ioWG.Done()
 	for {
 		c, e := s.gate.Accept()
 		if e != nil {
@@ -382,15 +488,16 @@ func (s *Server) acceptLoop() {
 			continue
 		}
 		ip := remoteIP(c.RemoteAddr())
+		now := time.Now()
 		s.mu.Lock()
-		if s.closed || len(s.connections) >= maxGateConnections || s.gateConnsByIP[ip] >= maxGateConnsPerIP {
+		if s.closed || len(s.connections) >= maxGateConnections || s.gateConnsByIP[ip] >= maxGateConnsPerIP || !s.allowGateAcceptLocked(ip, now) {
 			s.mu.Unlock()
 			c.Close()
 			continue
 		}
 		s.connections[c] = ip
 		s.gateConnsByIP[ip]++
-		s.wg.Add(1)
+		s.ioWG.Add(1)
 		s.mu.Unlock()
 		go s.serveGate(c, ip)
 	}
@@ -527,7 +634,7 @@ func TicketOnlineID(ticket []byte) string {
 	return ""
 }
 func (s *Server) serveGate(c net.Conn, ip string) {
-	defer s.wg.Done()
+	defer s.ioWG.Done()
 	defer func() {
 		if r := recover(); r != nil {
 			s.cfg.Logger.Printf("gate handler panic recovered: %v", r)
@@ -545,13 +652,22 @@ func (s *Server) serveGate(c net.Conn, ip string) {
 	if s.cfg.Verbose {
 		s.cfg.Logger.Printf("gate connected")
 	}
-	_ = c.SetDeadline(time.Now().Add(gateHandshakeTotalLimit))
+	hardDeadline := time.Now().Add(gateHandshakeTotalLimit)
 	var identity string
 	var key []byte
 	var replyAsm uint32
 	stage := 0
 	rsaBlock := s.cfg.PrivateKey.Size()
 	for {
+		stageLimit := gateStageLimit
+		if stage == 0 {
+			stageLimit = gateFirstRecordLimit
+		}
+		dl := time.Now().Add(stageLimit)
+		if dl.After(hardDeadline) {
+			dl = hardDeadline
+		}
+		_ = c.SetDeadline(dl)
 		r, e := readGateRecordLimit(c, maxGateRecordSize)
 		if e != nil {
 			if s.cfg.Verbose && !errors.Is(e, io.EOF) {
@@ -568,27 +684,37 @@ func (s *Server) serveGate(c net.Conn, ip string) {
 			if stage != 0 || len(r.Body) == 0 || len(r.Body) > 2*rsaBlock {
 				return
 			}
-			pt, err := DecryptOAEP(s.cfg.PrivateKey, r.Body)
-			if err != nil {
-				if s.cfg.Verbose {
-					s.cfg.Logger.Printf("gate cmd=2 OAEP decrypt failed: %v", err)
-				}
-				return
-			}
 			var req GetServiceStatus
-			if req.UnmarshalBinary(pt) != nil {
-				if s.cfg.Verbose {
-					s.cfg.Logger.Printf("gate cmd=2 proto decode failed")
+			ok := func() bool {
+				if !s.acquireGateRSA(hardDeadline) {
+					return false
 				}
+				defer s.releaseGateRSA()
+				pt, err := DecryptOAEP(s.cfg.PrivateKey, r.Body)
+				if err != nil {
+					if s.cfg.Verbose {
+						s.cfg.Logger.Printf("gate cmd=2 OAEP decrypt failed: %v", err)
+					}
+					return false
+				}
+				if req.UnmarshalBinary(pt) != nil {
+					if s.cfg.Verbose {
+						s.cfg.Logger.Printf("gate cmd=2 proto decode failed")
+					}
+					return false
+				}
+				// f2 has no established meaning in the wire inventory, so it must
+				// not bind the session identity: an empty or unrelated value would
+				// otherwise reject the NP ID carried by a valid Game SYN.
+				// GetServiceStatusResponse::IsInitialized() (0x01758580) requires both
+				// F1 (status) and F2 (message string; non-nil empty slice emits tag 2).
+				encoded, _ := (GetServiceStatusResponse{F1: 2, F2: []byte{}}).MarshalBinary()
+				body, e = EncryptX931(s.cfg.PrivateKey, encoded)
+				return true
+			}()
+			if !ok {
 				return
 			}
-			// f2 has no established meaning in the wire inventory, so it must
-			// not bind the session identity: an empty or unrelated value would
-			// otherwise reject the NP ID carried by a valid Game SYN.
-			// GetServiceStatusResponse::IsInitialized() (0x01758580) requires both
-			// F1 (status) and F2 (message string; non-nil empty slice emits tag 2).
-			encoded, _ := (GetServiceStatusResponse{F1: 2, F2: []byte{}}).MarshalBinary()
-			body, e = EncryptX931(s.cfg.PrivateKey, encoded)
 			if s.cfg.Verbose && e == nil {
 				s.cfg.Logger.Printf("gate cmd=2 ok (f1=%d f2=%q f4=%d) -> status=2 (%dB)", req.F1, string(req.F2), req.F4, len(body))
 			}
@@ -597,21 +723,37 @@ func (s *Server) serveGate(c net.Conn, ip string) {
 			if stage != 1 || len(r.Body) != rsaBlock {
 				return
 			}
-			pt, err := DecryptOAEP(s.cfg.PrivateKey, r.Body)
-			if err != nil || len(pt) != 16 {
-				if s.cfg.Verbose {
-					s.cfg.Logger.Printf("gate cmd=1 OAEP decrypt failed (len=%d err=%v)", len(pt), err)
+			var hdrCopy [8]byte
+			ok := func() bool {
+				if !s.acquireGateRSA(hardDeadline) {
+					return false
 				}
+				defer s.releaseGateRSA()
+				pt, err := DecryptOAEP(s.cfg.PrivateKey, r.Body)
+				if err != nil || len(pt) != 16 {
+					if s.cfg.Verbose {
+						s.cfg.Logger.Printf("gate cmd=1 OAEP decrypt failed (len=%d err=%v)", len(pt), err)
+					}
+					return false
+				}
+				copy(hdrCopy[:], pt[:8])
+				key = make([]byte, 16)
+				copy(key, pt[8:])
+				// Reject client key-exchange halves colliding with the OVRL domain tag.
+				if bytes.HasPrefix(key, []byte(OVRLTicketCookiePrefix)) {
+					return false
+				}
+				if _, e = rand.Read(key[8:]); e != nil {
+					return false
+				}
+				body, e = EncryptX931(s.cfg.PrivateKey, key)
+				return true
+			}()
+			if !ok {
 				return
 			}
-			key = make([]byte, 16)
-			copy(key, pt[8:])
-			if _, e = rand.Read(key[8:]); e != nil {
-				return
-			}
-			body, e = EncryptX931(s.cfg.PrivateKey, key)
 			if s.cfg.Verbose && e == nil {
-				s.cfg.Logger.Printf("gate cmd=1 key-exchange ok (hdr=0x%x) -> %dB X9.31", pt[:8], len(body))
+				s.cfg.Logger.Printf("gate cmd=1 key-exchange ok (hdr=0x%x) -> %dB X9.31", hdrCopy[:], len(body))
 			}
 			stage = 2
 		case 3:
@@ -695,7 +837,33 @@ func (s *Server) deleteSessionLocked(id uint64, ss *session) {
 func (s *Server) registerSession(key []byte, identity, ip string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || len(s.sessions) >= maxSessions || (ip != "" && s.sessionsByIP[ip] >= maxSessionsPerIP) {
+	if s.closed {
+		return nil, fmt.Errorf("server closed")
+	}
+	// Cap sessions per identity to prevent one account across many IPs from exhausting
+	// global session capacity; evict the oldest session for this identity (unbound first).
+	if identity != "" {
+		for {
+			var count int
+			var oldestID uint64
+			var oldest *session
+			for id, cur := range s.sessions {
+				if cur != nil && strings.EqualFold(cur.identity, identity) {
+					count++
+					if oldest == nil || (cur.peer == nil && oldest.peer != nil) ||
+						((cur.peer == nil) == (oldest.peer == nil) && cur.lastSeen.Before(oldest.lastSeen)) {
+						oldestID = id
+						oldest = cur
+					}
+				}
+			}
+			if count < maxSessionsPerIdentity || oldest == nil {
+				break
+			}
+			s.deleteSessionLocked(oldestID, oldest)
+		}
+	}
+	if len(s.sessions) >= maxSessions || (ip != "" && s.sessionsByIP[ip] >= maxSessionsPerIP) {
 		return nil, fmt.Errorf("session capacity reached")
 	}
 	var random [13]byte
@@ -710,12 +878,14 @@ func (s *Server) registerSession(key []byte, identity, ip string) ([]byte, error
 		}
 	}
 	now := time.Now()
+	conn := NewFSDPConn(binary.BigEndian.Uint16(random[8:]) & 4095)
+	conn.SetMaxInboundSize(maxClientMessageSize)
 	ss := &session{
 		id:       id,
 		key:      bytes.Clone(key),
 		identity: identity,
 		sourceIP: ip,
-		conn:     NewFSDPConn(binary.BigEndian.Uint16(random[8:]) & 4095),
+		conn:     conn,
 		lastSeen: now,
 		lastSent: now,
 	}
@@ -734,7 +904,11 @@ func (s *Server) registerSession(key []byte, identity, ip string) ([]byte, error
 	return out, nil
 }
 func (s *Server) sendPackets(ss *session, packets []FSDPPacket) {
-	if ss.peer == nil {
+	s.sendPacketsTo(ss, ss.peer, packets, true)
+}
+
+func (s *Server) sendPacketsTo(ss *session, dst *net.UDPAddr, packets []FSDPPacket, updateLastSent bool) {
+	if dst == nil {
 		return
 	}
 	for _, p := range packets {
@@ -750,59 +924,31 @@ func (s *Server) sendPackets(ss *session, packets []FSDPPacket) {
 		if e != nil {
 			continue
 		}
-		if _, e = s.game.WriteToUDP(payload, ss.peer); e == nil {
+		if _, e = s.game.WriteToUDP(payload, dst); e == nil && updateLastSent {
 			ss.lastSent = time.Now()
 		}
 	}
 }
 func (s *Server) gameLoop() {
-	defer s.wg.Done()
+	defer s.ioWG.Done()
 	buf := make([]byte, maxUDPDatagramSize+1)
-	udpRates := make(map[string]*udpRateBucket)
-	lastRateSweep := time.Now()
 	lastSessionSweep := time.Now()
-	allowUDP := func(peer *net.UDPAddr, now time.Time) bool {
-		if peer == nil || peer.IP == nil {
-			return false
-		}
-		ipKey := peer.IP.String()
-		b := udpRates[ipKey]
-		if b == nil {
-			if len(udpRates) >= maxUDPRateLimitEntries {
-				if now.Sub(lastRateSweep) < time.Second {
-					return false
-				}
-				lastRateSweep = now
-				for k, v := range udpRates {
-					if now.Sub(v.windowStart) > time.Minute {
-						delete(udpRates, k)
-					}
-				}
-				if len(udpRates) >= maxUDPRateLimitEntries {
-					return false
-				}
-			}
-			b = &udpRateBucket{windowStart: now}
-			udpRates[ipKey] = b
-		}
-		if now.Sub(b.windowStart) >= time.Second {
-			b.windowStart = now
-			b.count = 0
-		}
-		if b.count >= maxUDPPacketsPerSecIP {
-			return false
-		}
-		b.count++
-		return true
-	}
 	for {
 		_ = s.game.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		n, peer, e := s.game.ReadFromUDP(buf)
 		now := time.Now()
 		if e == nil {
-			if n <= maxUDPDatagramSize && allowUDP(peer, now) {
+			if n >= 36 && n <= maxUDPDatagramSize && peer != nil && peer.IP != nil {
+				sid := binary.BigEndian.Uint64(buf[:8])
 				s.mu.Lock()
-				s.safeHandleDatagram(buf[:n], peer)
+				if s.closed {
+					s.mu.Unlock()
+					return
+				}
+				// Unknown session IDs drop immediately with zero per-IP map allocation.
+				if s.sessions[sid] != nil {
+					s.safeHandleDatagram(buf[:n], peer)
+				}
 				s.mu.Unlock()
 			}
 		} else if errors.Is(e, net.ErrClosed) {
@@ -876,6 +1022,15 @@ func sameUDPAddr(a, b *net.UDPAddr) bool {
 	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
 }
 
+func cloneUDPAddrWorld(a *net.UDPAddr) *net.UDPAddr {
+	if a == nil {
+		return nil
+	}
+	ip := make(net.IP, len(a.IP))
+	copy(ip, a.IP)
+	return &net.UDPAddr{IP: ip, Port: a.Port, Zone: a.Zone}
+}
+
 // Called only under s.mu; UDP work and all application mutations are serialized.
 func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 	if len(b) < 36 || len(b) > maxUDPDatagramSize {
@@ -886,13 +1041,33 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 	if ss == nil {
 		return
 	}
+	now := time.Now()
+	// Bound invalid-ciphertext CPU work separately so an observer knowing the plaintext
+	// session ID cannot exhaust the victim's authenticated UDP packet quota.
+	if ss.badCWCWindowStart.IsZero() || now.Sub(ss.badCWCWindowStart) >= time.Second {
+		ss.badCWCWindowStart = now
+		ss.badCWCWindowCount = 0
+	}
+	if ss.badCWCWindowCount >= maxBadCWCPerSecSess && (ss.peer == nil || !peer.IP.Equal(ss.peer.IP)) {
+		return
+	}
 	_, flag, np, raw, e := OpenClientPacket(ss.key, b)
 	if e != nil {
+		ss.badCWCWindowCount++
 		if s.cfg.Verbose {
 			s.cfg.Logger.Printf("game CWC open failed (len=%d): %v", len(b), e)
 		}
 		return
 	}
+	// Charge the session UDP rate quota only AFTER cryptographic CWC authentication passes.
+	if ss.udpWindowStart.IsZero() || now.Sub(ss.udpWindowStart) >= time.Second {
+		ss.udpWindowStart = now
+		ss.udpWindowCount = 0
+	}
+	if ss.udpWindowCount >= maxUDPPacketsPerSecSess {
+		return
+	}
+	ss.udpWindowCount++
 	p, e := ParseFSDP(raw)
 	if e != nil {
 		if s.cfg.Verbose {
@@ -901,6 +1076,7 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 		return
 	}
 	freshNonce := ss.recordClientNonce(b[8:19])
+	roaming := false
 	if ss.peer == nil {
 		if flag == 0 || (p.Type != SYN && p.Type != SYNACK) {
 			if s.cfg.Verbose {
@@ -920,36 +1096,51 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 		if ss.identity == "" {
 			ss.identity = identity
 		}
-		ss.peer = peer
+		ss.peer = cloneUDPAddrWorld(peer)
 		if s.cfg.Verbose {
 			s.cfg.Logger.Printf("game UDP session bound (identity=%q syn_seq=%d)", ss.identity, p.Seq)
 		}
 	} else if !sameUDPAddr(ss.peer, peer) {
-		// Allow replay-safe NAT port rebinds (same IP) or failover roaming (new IP
-		// after 3s idle) for CWC-authenticated live traffic with fresh nonces.
 		// Disallowing SYN and FIN prevents replayed handshakes or mismatched-port
 		// teardown packets from hijacking or closing an active session.
 		if !freshNonce || p.Type == SYN || p.Type == SYNACK || p.Type == FIN || p.Type == FINACK {
 			return
 		}
-		if !peer.IP.Equal(ss.peer.IP) && time.Since(ss.lastSeen) < 3*time.Second {
-			return
-		}
 		if flag != 0 && !strings.EqualFold(cleanIdentity(np), ss.identity) {
 			return
 		}
-		ss.peer = peer
+		crossIP := !peer.IP.Equal(ss.peer.IP)
+		if crossIP && now.Sub(ss.lastSeen) < 3*time.Second {
+			return
+		}
+		// Cross-IP roam requires a strictly advancing sequenced Data/Continuation packet
+		// (never a Heartbeat or ACK), eliminating historical capture replay hijack while
+		// still letting a live client roam on its next RPC after >=3s idle.
+		if !ss.conn.IsPlausibleRoamPacket(p, crossIP) {
+			return
+		}
+		roaming = true
 	}
 	if flag != 0 && !strings.EqualFold(cleanIdentity(np), ss.identity) {
 		return
 	}
 	// Handle may report a dropped record alongside ACKs and decoded requests.
+	// Same-peer verbatim retransmits pass cleanly through Handle, which is idempotent by FSDP seq.
 	out, requests, closed, e := ss.conn.Handle(p)
-	if e != nil && s.cfg.Verbose {
-		s.cfg.Logger.Printf("invalid FSDP packet, record or state (type=0x%02x seq=%d ack=%d len=%d hex=%x): %v",
-			p.Type, p.Seq, p.Ack, len(p.Payload), p.Payload[:min(len(p.Payload), 64)], e)
+	if e != nil {
+		if s.cfg.Verbose {
+			s.cfg.Logger.Printf("invalid FSDP packet, record or state (type=0x%02x seq=%d ack=%d len=%d hex=%x): %v",
+				p.Type, p.Seq, p.Ack, len(p.Payload), p.Payload[:min(len(p.Payload), 64)], e)
+		}
+		// Never migrate ss.peer on a packet that FSDP rejected.
+		if roaming {
+			return
+		}
 	}
-	ss.lastSeen = time.Now()
+	if roaming {
+		ss.peer = cloneUDPAddrWorld(peer)
+	}
+	ss.lastSeen = now
 	s.sendPackets(ss, out)
 	for _, req := range requests {
 		nowRPC := time.Now()
@@ -1262,8 +1453,29 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		p := s.getOrCreatePlayer(ss.identity)
-		if p == nil || p.info.F3 != 0 || len(s.teams) >= maxTeams {
+		if p == nil || p.info.F3 != 0 || len(s.teams) >= maxTeams || !validTeamJoinMode(q.F7) {
 			return rpcError(), false
+		}
+		joinMode := q.F7
+		var pwSalt, pwHash string
+		if len(q.F8) > 0 {
+			if joinMode == teamJoinAuto {
+				joinMode = teamJoinPassword
+			}
+			if !s.allowTeamPasswordOpLocked(p.info.F1, time.Now().UTC()) {
+				return rpcError(), false
+			}
+			rawPw := trimField(q.F8, maxPlayerFieldBytes)
+			s.mu.Unlock()
+			pwSalt, pwHash = hashTeamPassword(rawPw)
+			s.mu.Lock()
+			if s.closed {
+				return rpcError(), false
+			}
+			p = s.lookupPlayer(ss.identity)
+			if p == nil || p.info.F3 != 0 || len(s.teams) >= maxTeams {
+				return rpcError(), false
+			}
 		}
 		prevNextTeam := s.nextTeam
 		s.nextTeam++
@@ -1279,7 +1491,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			F11: q.F11,
 			F14: q.F14,
 			F15: q.F15,
-			F16: q.F7,
+			F16: joinMode,
 			F18: q.F18,
 			F20: q.F20,
 			F24: q.F22,
@@ -1288,9 +1500,8 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			F38: UpdateDateInfo{F4: now},
 		})
 		s.teams[team.F1] = team
-		if len(q.F8) > 0 {
-			salt, hash := hashTeamPassword(trimField(q.F8, maxPlayerFieldBytes))
-			s.teamExtras[team.F1] = &teamExtra{PasswordSalt: salt, PasswordHash: hash}
+		if pwHash != "" {
+			s.teamExtras[team.F1] = &teamExtra{PasswordSalt: pwSalt, PasswordHash: pwHash}
 		}
 		p.info.F3 = team.F1
 		if err := s.persistStateWhileUnlocking(); err != nil {

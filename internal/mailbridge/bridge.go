@@ -532,14 +532,30 @@ func Run(ctx context.Context) error {
 
 	fmt.Printf("overedlink mail-bridge listening on %s (from=%s)\n", cfg.ListenAddr, cfg.MailFrom)
 	var wg sync.WaitGroup
+	var acceptDelay time.Duration
+acceptLoop:
 	for {
 		conn, aerr := ln.Accept()
 		if aerr != nil {
 			if ctx.Err() != nil {
 				break
 			}
+			if acceptDelay == 0 {
+				acceptDelay = 50 * time.Millisecond
+			} else {
+				acceptDelay *= 2
+				if acceptDelay > time.Second {
+					acceptDelay = time.Second
+				}
+			}
+			select {
+			case <-ctx.Done():
+				break acceptLoop
+			case <-time.After(acceptDelay):
+			}
 			continue
 		}
+		acceptDelay = 0
 		wg.Add(1)
 		go func(c net.Conn) {
 			defer wg.Done()

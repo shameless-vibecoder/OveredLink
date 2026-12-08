@@ -126,6 +126,8 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldServiceID := fs.String("world-service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified World Mode tickets")
 	worldAllowUnverified := fs.Bool("world-allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	worldVerbose := fs.Bool("world-verbose", false, "log World Mode RPC dumps (dev only; may include pilot IDs)")
+	ovrlAllowLegacyCookie := fs.Bool("ovrl-allow-legacy-cookie", false, "temporarily accept OVRL v1 tickets without the OVRL1 cookie domain prefix (migration only)")
+	fs.BoolVar(&cfg.OVRLRequireRoomVerify, "ovrl-require-room-verify", false, "fail closed on OVRL room membership verification against loopback RPCN")
 
 	adminDisable := fs.Bool("no-admin", false, "disable local OveredLink Admin API")
 	adminSocket := fs.String("admin-socket", "", "Admin API Unix socket path (defaults to <data-dir>/admin.sock on Linux/macOS)")
@@ -170,6 +172,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			BossRotateHours:        *worldBossHours,
 			AllBossesWeekend:       *worldAllBossWeekend,
 			PublishBossMissions:    *worldPublishBosses,
+			MinArbitrationDuration: 15 * time.Second,
 			AllowUnverifiedTickets: *worldAllowUnverified,
 			Verbose:                *worldVerbose,
 			Logger:                 log.New(os.Stderr, "world: ", log.LstdFlags),
@@ -182,15 +185,28 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			if err != nil {
 				return fmt.Errorf("world ticket pubkey: %w", err)
 			}
-			verifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
-				Digest:            *worldTicketDigest,
-				ExpectedServiceID: *worldServiceID,
+			gateVerifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
+				Digest:             *worldTicketDigest,
+				ExpectedServiceID:  *worldServiceID,
+				RejectCookiePrefix: []byte(world.OVRLTicketCookiePrefix),
 			})
 			if err != nil {
-				return fmt.Errorf("world ticket verifier: %w", err)
+				return fmt.Errorf("world gate ticket verifier: %w", err)
 			}
-			wcfg.TicketVerifierWithSession = verifier
-			cfg.RPCNRelayVerifier = verifier
+			ovrlOpts := world.TicketVerifierOptions{
+				Digest:            *worldTicketDigest,
+				ExpectedServiceID: *worldServiceID,
+				MaxIssuedAge:      5 * time.Minute,
+			}
+			if !*ovrlAllowLegacyCookie {
+				ovrlOpts.RequireCookiePrefix = []byte(world.OVRLTicketCookiePrefix)
+			}
+			ovrlVerifier, err := world.NewRPCNTicketVerifier(tpub, ovrlOpts)
+			if err != nil {
+				return fmt.Errorf("ovrl ticket verifier: %w", err)
+			}
+			wcfg.TicketVerifierWithSession = gateVerifier
+			cfg.RPCNRelayVerifier = ovrlVerifier
 		} else {
 			fmt.Fprintln(os.Stderr, "WARNING: World Mode running WITHOUT cryptographic RPCN ticket verification (dev/LAN only)")
 		}
@@ -201,7 +217,11 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		if err = ws.Start(); err != nil {
 			return fmt.Errorf("world start: %w", err)
 		}
-		defer ws.Close()
+		defer func() {
+			if err := ws.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "world close error: %v\n", err)
+			}
+		}()
 
 		pub := filepath.Join(keyDir, "PublicKey.pem")
 		if abs, err := filepath.Abs(pub); err == nil {

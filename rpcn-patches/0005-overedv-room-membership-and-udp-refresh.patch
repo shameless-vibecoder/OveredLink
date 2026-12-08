@@ -1,0 +1,346 @@
+diff --git a/src/server/room_manager.rs b/src/server/room_manager.rs
+index fed72cc..79f5623 100644
+--- a/src/server/room_manager.rs
++++ b/src/server/room_manager.rs
+@@ -990,6 +990,7 @@ pub struct RoomManager {
+ 	world_rooms: HashMap<(ComId, u32), HashSet<u64>>, // (com_id, worldid)/roomids
+ 	lobby_rooms: HashMap<(ComId, u64), HashSet<u64>>, // (com_id, lobbyid)/roomids
+ 	user_rooms: HashMap<i64, HashSet<(ComId, u64)>>,  // List of user / list of rooms
++	user_sig_gen: HashMap<i64, u64>,                  // Monotonic signaling refresh generation per user
+ }
+ 
+ impl RoomManager {
+@@ -1000,6 +1001,7 @@ impl RoomManager {
+ 			world_rooms: HashMap::new(),
+ 			lobby_rooms: HashMap::new(),
+ 			user_rooms: HashMap::new(),
++			user_sig_gen: HashMap::new(),
+ 		}
+ 	}
+ 
+@@ -1132,6 +1134,44 @@ impl RoomManager {
+ 		}
+ 	}
+ 
++	pub fn update_user_signaling(&mut self, user_id: i64, sig_gen: u64, signaling_info: ClientSharedSignalingInfo) {
++		if self.user_sig_gen.get(&user_id).copied().unwrap_or(0) >= sig_gen {
++			return;
++		}
++		if let Some(room_keys) = self.user_rooms.get(&user_id) {
++			if self.user_sig_gen.len() >= 16384 {
++				self.user_sig_gen.retain(|uid, _| self.user_rooms.contains_key(uid));
++			}
++			self.user_sig_gen.insert(user_id, sig_gen);
++			for key in room_keys {
++				if let Some(room) = self.rooms.get_mut(key) {
++					for user in room.users.values_mut() {
++						if user.user_id == user_id {
++							user.signaling_info = signaling_info.clone();
++						}
++					}
++				}
++			}
++		} else {
++			self.user_sig_gen.remove(&user_id);
++		}
++	}
++
++	pub fn is_member_in_room(&self, room_id: u64, npid: &str, com_id: Option<&ComId>) -> bool {
++		if let Some(cid) = com_id {
++			return self
++				.rooms
++				.get(&(*cid, room_id))
++				.is_some_and(|room| room.users.values().any(|u| u.npid.eq_ignore_ascii_case(npid)));
++		}
++		for ((_, rid), room) in &self.rooms {
++			if *rid == room_id && room.users.values().any(|u| u.npid.eq_ignore_ascii_case(npid)) {
++				return true;
++			}
++		}
++		false
++	}
++
+ 	pub fn join_room(
+ 		&mut self,
+ 		com_id: &ComId,
+diff --git a/src/server/stat_server.rs b/src/server/stat_server.rs
+index 514ca58..5f85aee 100644
+--- a/src/server/stat_server.rs
++++ b/src/server/stat_server.rs
+@@ -18,6 +18,7 @@ use tracing::{info, warn};
+ 
+ use crate::{Client, Config};
+ use crate::server::GameTracker;
++use crate::server::RoomManager;
+ use crate::server::Server;
+ use crate::server::client::notifications::NotificationType;
+ use crate::server::client::{COMMUNICATION_ID_SIZE, ClientSharedInfo, ComId, ErrorType, TerminateWatch, com_id_to_string, is_valid_com_id_str};
+@@ -76,6 +77,7 @@ pub struct StatServer {
+ 	cache_life: u32,
+ 	config: Arc<RwLock<Config>>,
+ 	client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
++	room_manager: Arc<RwLock<RoomManager>>,
+ 	game_tracker: Arc<GameTracker>,
+ 	score_cache: Arc<ScoresCache>,
+ 	db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
+@@ -205,6 +207,7 @@ impl Server {
+ 
+ 		let config = self.config.clone();
+ 		let client_infos = self.client_infos.clone();
++		let room_manager = self.room_manager.clone();
+ 		let score_cache = self.score_cache.clone();
+ 		let db_pool = self.db_pool.clone();
+ 
+@@ -221,7 +224,7 @@ impl Server {
+ 
+ 			info!("Stat server now waiting for connections on {}", str_addr);
+ 
+-			let mut stat_server = StatServer::new(listener, term_watch, path, cache_life, config, client_infos, game_tracker, score_cache, db_pool);
++			let mut stat_server = StatServer::new(listener, term_watch, path, cache_life, config, client_infos, room_manager, game_tracker, score_cache, db_pool);
+ 
+ 			tokio::task::spawn(async move {
+ 				stat_server.server_proc().await;
+@@ -240,6 +243,7 @@ impl StatServer {
+ 		cache_life: u32,
+ 		config: Arc<RwLock<Config>>,
+ 		client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
++		room_manager: Arc<RwLock<RoomManager>>,
+ 		game_tracker: Arc<GameTracker>,
+ 		score_cache: Arc<ScoresCache>,
+ 		db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
+@@ -251,6 +255,7 @@ impl StatServer {
+ 			cache_life,
+ 			config,
+ 			client_infos,
++			room_manager,
+ 			game_tracker,
+ 			score_cache,
+ 			db_pool,
+@@ -281,13 +286,14 @@ impl StatServer {
+ 						let cache_life = self.cache_life;
+ 						let config = self.config.clone();
+ 						let client_infos = self.client_infos.clone();
++						let room_manager = self.room_manager.clone();
+ 						let game_tracker = self.game_tracker.clone();
+ 						let score_cache = self.score_cache.clone();
+ 						let db_pool = self.db_pool.clone();
+ 						let json_cache = self.json_cache.clone();
+ 
+ 						tokio::task::spawn(async move {
+-							if let Err(err) = http1::Builder::new().keep_alive(false).serve_connection(io, service_fn(|r| StatServer::handle_stat_server_req(r, is_loopback, &path, cache_life, config.clone(), client_infos.clone(), game_tracker.clone(), score_cache.clone(), db_pool.clone(), json_cache.clone()))).await {
++							if let Err(err) = http1::Builder::new().keep_alive(false).serve_connection(io, service_fn(|r| StatServer::handle_stat_server_req(r, is_loopback, &path, cache_life, config.clone(), client_infos.clone(), room_manager.clone(), game_tracker.clone(), score_cache.clone(), db_pool.clone(), json_cache.clone()))).await {
+ 								warn!("Stat: Error serving connection: {}", err);
+ 							}
+ 						});
+@@ -688,6 +694,7 @@ impl StatServer {
+ 		cache_life: u32,
+ 		config: Arc<RwLock<Config>>,
+ 		client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
++		room_manager: Arc<RwLock<RoomManager>>,
+ 		game_tracker: Arc<GameTracker>,
+ 		score_cache: Arc<ScoresCache>,
+ 		db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
+@@ -716,6 +723,50 @@ impl StatServer {
+ 		if req_path == format!("{}/map_peers", path) && (!is_loopback || has_forwarded) {
+ 			return Ok(web_json_resp(StatusCode::FORBIDDEN, "{\"error\":\"loopback only\"}".to_owned()));
+ 		}
++		if req_path == format!("{}/room_member", path) {
++			if !is_loopback || has_forwarded {
++				return Ok(web_json_resp(StatusCode::FORBIDDEN, "{\"error\":\"loopback only\"}".to_owned()));
++			}
++			if req.method() != Method::GET {
++				return Ok(web_json_resp(StatusCode::METHOD_NOT_ALLOWED, "{\"member\":false}".to_owned()));
++			}
++			let mut room_id: Option<u64> = None;
++			let mut npid: Option<&str> = None;
++			let mut com_id: Option<ComId> = None;
++			let mut bad_com_id = false;
++			if let Some(query) = req.uri().query() {
++				for pair in query.split('&') {
++					if let Some((k, v)) = pair.split_once('=') {
++						match k {
++							"room_id" => room_id = v.parse::<u64>().ok(),
++							"npid" => npid = Some(v),
++							"com_id" => {
++								if v.len() == COMMUNICATION_ID_SIZE && is_valid_com_id_str(v) {
++									let mut cid: ComId = [0u8; COMMUNICATION_ID_SIZE];
++									cid.copy_from_slice(v.as_bytes());
++									com_id = Some(cid);
++								} else {
++									bad_com_id = true;
++								}
++							}
++							_ => {}
++						}
++					}
++				}
++			}
++			let is_member = if bad_com_id {
++				false
++			} else {
++				match (room_id, npid) {
++					(Some(rid), Some(id)) if rid != 0 && !id.is_empty() && id.len() <= 16 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') => {
++						room_manager.read().is_member_in_room(rid, id, com_id.as_ref())
++					}
++					_ => false,
++				}
++			};
++			let body = if is_member { "{\"member\":true}" } else { "{\"member\":false}" };
++			return Ok(web_json_resp(StatusCode::OK, body.to_owned()));
++		}
+ 
+ 		if req.method() != Method::GET {
+ 			return Ok(Response::new("".to_owned()));
+diff --git a/src/server/udp_server.rs b/src/server/udp_server.rs
+index 79787a6..f43de8b 100644
+--- a/src/server/udp_server.rs
++++ b/src/server/udp_server.rs
+@@ -3,11 +3,13 @@ use std::convert::TryInto;
+ use std::io;
+ use std::net::IpAddr;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
+ 
+ use parking_lot::RwLock;
+ use tokio::net::UdpSocket;
+ use tracing::{error, info, warn};
+ 
++use crate::server::RoomManager;
+ use crate::server::Server;
+ use crate::server::client::{ClientSharedInfo, TerminateWatch};
+ 
+@@ -15,6 +17,8 @@ pub struct UdpServer {
+ 	host_ipv4: String,
+ 	host_ipv6: String,
+ 	client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
++	room_manager: Arc<RwLock<RoomManager>>,
++	sig_gen: AtomicU64,
+ 	term_watch: TerminateWatch,
+ 	socket: Option<UdpSocket>,
+ }
+@@ -29,7 +33,7 @@ impl Server {
+ 			addr_ipv6 = config.get_host_ipv6().clone();
+ 		}
+ 
+-		let mut udp_serv = UdpServer::new(addr_ipv4, addr_ipv6, self.client_infos.clone(), term_watch);
++		let mut udp_serv = UdpServer::new(addr_ipv4, addr_ipv6, self.client_infos.clone(), self.room_manager.clone(), term_watch);
+ 		udp_serv.start().await?;
+ 
+ 		tokio::task::spawn(async move {
+@@ -41,11 +45,19 @@ impl Server {
+ }
+ 
+ impl UdpServer {
+-	pub fn new(host_ipv4: String, host_ipv6: String, client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>, term_watch: TerminateWatch) -> UdpServer {
++	pub fn new(
++		host_ipv4: String,
++		host_ipv6: String,
++		client_infos: Arc<RwLock<HashMap<i64, ClientSharedInfo>>>,
++		room_manager: Arc<RwLock<RoomManager>>,
++		term_watch: TerminateWatch,
++	) -> UdpServer {
+ 		UdpServer {
+ 			host_ipv4,
+ 			host_ipv6,
+ 			client_infos,
++			room_manager,
++			sig_gen: AtomicU64::new(1),
+ 			term_watch,
+ 			socket: None,
+ 		}
+@@ -84,47 +96,64 @@ impl UdpServer {
+ 	}
+ 
+ 	fn update_signaling_information(&self, user_id: i64, local_addr: [u8; 4], ip_addr: IpAddr, ip_port: u16) {
+-		let client_infos = self.client_infos.read();
+-		let client_info = client_infos.get(&user_id);
+-
+-		match client_info {
+-			None => {}
+-			Some(client_info) => {
+-				let need_update = {
+-					let client_si = client_info.signaling_info.read();
+-
+-					client_si.local_addr_p2p != local_addr
+-						|| match ip_addr {
+-							IpAddr::V4(addr) => client_si.addr_p2p_ipv4.0 != addr.octets() || client_si.addr_p2p_ipv4.1 != ip_port,
++		let updated_si = {
++			let client_infos = self.client_infos.read();
++			let client_info = client_infos.get(&user_id);
++
++			match client_info {
++				None => None,
++				Some(client_info) => {
++					let need_update = {
++						let client_si = client_info.signaling_info.read();
++
++						client_si.local_addr_p2p != local_addr
++							|| match ip_addr {
++								IpAddr::V4(addr) => client_si.addr_p2p_ipv4.0 != addr.octets() || client_si.addr_p2p_ipv4.1 != ip_port,
++								IpAddr::V6(addr) => {
++									// If IPv6 is bound we can receive both IPv6 and IPv4 packets
++									if let Some(actually_ipv4) = addr.to_ipv4() {
++										client_si.addr_p2p_ipv4.0 != actually_ipv4.octets() || client_si.addr_p2p_ipv4.1 != ip_port
++									} else {
++										client_si.addr_p2p_ipv6.as_ref().is_none_or(|si_addr| si_addr.0 != addr.octets() || si_addr.1 != ip_port)
++									}
++								}
++							}
++					};
++
++					if need_update {
++						let mut client_si = client_info.signaling_info.write();
++						let prev_ipv4 = client_si.addr_p2p_ipv4.0;
++						client_si.local_addr_p2p = local_addr;
++
++						match ip_addr {
++							IpAddr::V4(addr) => {
++								client_si.addr_p2p_ipv4 = (addr.octets(), ip_port);
++							}
+ 							IpAddr::V6(addr) => {
+-								// If IPv6 is bound we can receive both IPv6 and IPv4 packets
+ 								if let Some(actually_ipv4) = addr.to_ipv4() {
+-									client_si.addr_p2p_ipv4.0 != actually_ipv4.octets() || client_si.addr_p2p_ipv4.1 != ip_port
++									client_si.addr_p2p_ipv4 = (actually_ipv4.octets(), ip_port);
+ 								} else {
+-									client_si.addr_p2p_ipv6.as_ref().is_none_or(|si_addr| si_addr.0 != addr.octets() || si_addr.1 != ip_port)
++									client_si.addr_p2p_ipv6 = Some((addr.octets(), ip_port));
+ 								}
+ 							}
+ 						}
+-				};
+-
+-				if need_update {
+-					let mut client_si = client_info.signaling_info.write();
+-					client_si.local_addr_p2p = local_addr;
+-
+-					match ip_addr {
+-						IpAddr::V4(addr) => {
+-							client_si.addr_p2p_ipv4 = (addr.octets(), ip_port);
+-						}
+-						IpAddr::V6(addr) => {
+-							if let Some(actually_ipv4) = addr.to_ipv4() {
+-								client_si.addr_p2p_ipv4 = (actually_ipv4.octets(), ip_port);
+-							} else {
+-								client_si.addr_p2p_ipv6 = Some((addr.octets(), ip_port));
+-							}
++						// Only push live room refresh for initial unprobed sessions or same-WAN
++						// NAT port/LAN updates so an off-path foreign IP cannot poison rooms.
++						if prev_ipv4 == [0, 0, 0, 0] || client_si.addr_p2p_ipv4.0 == prev_ipv4 {
++							let sig_gen = self.sig_gen.fetch_add(1, Ordering::Relaxed);
++							Some((sig_gen, client_si.clone()))
++						} else {
++							None
+ 						}
++					} else {
++						None
+ 					}
+ 				}
+ 			}
++		};
++		// Refresh live room snapshots AFTER dropping client_infos read lock (preserving lock order).
++		if let Some((sig_gen, si)) = updated_si {
++			self.room_manager.write().update_user_signaling(user_id, sig_gen, si);
+ 		}
+ 	}
+ 

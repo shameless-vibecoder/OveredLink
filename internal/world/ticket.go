@@ -22,11 +22,12 @@ import (
 )
 
 const (
-	DefaultACVServiceID   = "UP0700-BLUS30516_00"
-	maxTicketPubKeyBytes  = 8192
-	maxTicketLifetime     = 24 * time.Hour
-	ticketIssuedSkewLimit = 5 * time.Minute
-	ticketExpireSkewLimit = 30 * time.Second
+	DefaultACVServiceID    = "UP0700-BLUS30516_00"
+	OVRLTicketCookiePrefix = "OVRL1"
+	maxTicketPubKeyBytes   = 8192
+	maxTicketLifetime      = 24 * time.Hour
+	ticketIssuedSkewLimit  = 5 * time.Minute
+	ticketExpireSkewLimit  = 30 * time.Second
 )
 
 // TicketVerifierOptions configures cryptographic verification of RPCN-signed PS3 tickets.
@@ -41,6 +42,14 @@ type TicketVerifierOptions struct {
 	// DisableSessionCookieCheck skips verifying that ticket cookie[0:16] matches
 	// the Gate cmd 1 AES-128 session key. Leave false in production.
 	DisableSessionCookieCheck bool
+	// RequireCookiePrefix enforces domain separation (e.g. "OVRL1" for OVRL relay tickets).
+	RequireCookiePrefix []byte
+	// RejectCookiePrefix rejects tickets carrying another protocol's domain prefix
+	// (e.g. World Gate rejects "OVRL1" cookies so OVRL tickets cannot be reused on Gate).
+	RejectCookiePrefix []byte
+	// MaxIssuedAge, when > 0, rejects tickets whose issued timestamp is older than
+	// now - MaxIssuedAge (useful for short-lived OVRL REG replay windows).
+	MaxIssuedAge time.Duration
 	// Now overrides the clock in tests; defaults to time.Now.
 	Now func() time.Time
 }
@@ -430,6 +439,9 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 	}
 	expectedSvc := strings.TrimSpace(opts.ExpectedServiceID)
 	requireCookie := !opts.DisableSessionCookieCheck
+	requirePrefix := bytes.Clone(opts.RequireCookiePrefix)
+	rejectPrefix := bytes.Clone(opts.RejectCookiePrefix)
+	maxIssuedAge := opts.MaxIssuedAge
 
 	return func(ticket, sessionKey []byte) (string, bool) {
 		if len(ticket) < 12 || len(ticket) > maxGateTicketSize {
@@ -579,8 +591,21 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 		if issuedAt.After(now.Add(ticketIssuedSkewLimit)) || now.After(expireAt.Add(ticketExpireSkewLimit)) {
 			return "", false
 		}
+		if maxIssuedAge > 0 && now.Sub(issuedAt) > maxIssuedAge {
+			return "", false
+		}
 		if expectedSvc != "" && serviceID != expectedSvc {
 			return "", false
+		}
+		if len(requirePrefix) > 0 {
+			if len(cookie) < len(requirePrefix) || subtle.ConstantTimeCompare(cookie[:len(requirePrefix)], requirePrefix) != 1 {
+				return "", false
+			}
+		}
+		if len(rejectPrefix) > 0 {
+			if len(cookie) >= len(rejectPrefix) && subtle.ConstantTimeCompare(cookie[:len(rejectPrefix)], rejectPrefix) == 1 {
+				return "", false
+			}
 		}
 		if requireCookie {
 			if len(sessionKey) != 16 || len(cookie) < 16 || subtle.ConstantTimeCompare(cookie[:16], sessionKey) != 1 {

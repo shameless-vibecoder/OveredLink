@@ -32,7 +32,11 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
 - `0004-overedv-live-signaling.patch`:
   - Refreshes existing `RoomUser.signaling_info` from live `client_infos` during `req_join_room` (preserving existing lock ordering), fixing stale NAT/UDP endpoints captured when a long-lived room (such as an ACV Team Room) was first created before the host's UDP `3657` probe landed or before a NAT rebind.
   - Updates `udp_server.rs` `need_update` to also detect changes to `local_addr_p2p` (e.g. VPN / interface switch).
-  - Guards same-WAN local LAN matching in `room_manager.rs` and `cmd_misc.rs` so unprobed `[0,0,0,0]` WAN or LAN addresses never match as same-LAN and hand out `0.0.0.0:3658`, and still sends `SignalingHelper` for valid same-WAN double-NAT peers.
+  - Guards same-WAN local LAN matching symmetrically in `room_manager.rs` and `cmd_misc.rs` so unprobed `[0,0,0,0]` WAN or LAN addresses never match as same-LAN and hand out `0.0.0.0:3658`, and still sends `SignalingHelper` for valid same-WAN double-NAT peers.
+
+- `0005-overedv-room-membership-and-udp-refresh.patch`:
+  - Adds loopback-only `GET /<StatServerPath>/room_member?room_id=<u64>&npid=<online_id>[&com_id=<12-char>]` (rejecting non-loopback peers and requests carrying `X-Forwarded-For`, with O(1) `(com_id, room_id)` lookup when `com_id` is supplied) so OveredLink's OVRL relay can verify real RPCN room membership before admitting `BIND(JOIN)` / `REG(room_id)`.
+  - Refreshes live `RoomUser.signaling_info` across all joined rooms from `UdpServer` using a monotonic per-user generation counter (after dropping the `client_infos` lock to preserve lock ordering), gated to initial unprobed sessions or same-WAN NAT port/LAN updates so off-path foreign IPs cannot poison active rooms.
 
 ## Building From Source
 
@@ -44,5 +48,6 @@ git apply /path/to/0001-overedv-onetime-verify-and-coarse-map.patch
 git apply /path/to/0002-overedv-web-portal-coexistence.patch
 git apply /path/to/0003-overedv-title-allowlist.patch
 git apply /path/to/0004-overedv-live-signaling.patch
+git apply /path/to/0005-overedv-room-membership-and-udp-refresh.patch
 cargo build --release
 ```

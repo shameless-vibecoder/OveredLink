@@ -376,17 +376,23 @@ func (s *Server) allowHTTP(k [32]byte) bool {
 	b := s.httpLimits[k]
 	if b == nil {
 		if len(s.httpLimits) >= 4096 {
-			if now.Sub(s.lastHTTPSweep) < time.Second {
-				return false
-			}
-			s.lastHTTPSweep = now
+			var oldestKey [32]byte
+			var oldestAt time.Time
+			hasOldest := false
 			for key, v := range s.httpLimits {
 				if now.Sub(v.at) > time.Minute {
 					delete(s.httpLimits, key)
+					continue
+				}
+				if !hasOldest || v.at.Before(oldestAt) {
+					oldestKey = key
+					oldestAt = v.at
+					hasOldest = true
 				}
 			}
-			if len(s.httpLimits) >= 4096 {
-				return false
+			// Never fail closed on HTTP limit table saturation: evict oldest entry.
+			if len(s.httpLimits) >= 4096 && hasOldest {
+				delete(s.httpLimits, oldestKey)
 			}
 		}
 		b = &bucket{at: now}

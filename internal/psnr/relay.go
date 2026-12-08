@@ -31,12 +31,14 @@ func (s *Server) udpLoop() {
 		p := buf[:n]
 		k := s.key(addr.IP)
 		s.mu.Lock()
-		if !s.allow(k, 'u') {
+		// Authenticate (id, token, same IP key as TCP) BEFORE accounting rate limits
+		// so spoofed-source UDP never allocates s.limits entries or crowds out TCP accept.
+		c := s.users[u32(p[5:])]
+		if c == nil || c.token != u32(p[9:]) || k != c.key {
 			s.mu.Unlock()
 			continue
 		}
-		c := s.users[u32(p[5:])]
-		if c == nil || c.token != u32(p[9:]) || k != c.key {
+		if !s.allow(k, 'u') {
 			s.mu.Unlock()
 			continue
 		}

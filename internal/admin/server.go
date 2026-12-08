@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -106,11 +107,21 @@ func NewServer(cfg Config) (*Server, error) {
 
 func loadOrCreateToken(path string) (string, error) {
 	if path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
-			t := strings.TrimSpace(string(raw))
-			if len(t) >= 32 {
-				return t, nil
+		if fi, err := os.Lstat(path); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				return "", fmt.Errorf("refusing non-regular or symlinked admin token file %q", path)
 			}
+			if runtime.GOOS != "windows" && fi.Mode().Perm()&0077 != 0 {
+				return "", fmt.Errorf("refusing admin token file %q with overly permissive mode %04o (require 0600)", path, fi.Mode().Perm())
+			}
+			if raw, err := os.ReadFile(path); err == nil {
+				t := strings.TrimSpace(string(raw))
+				if len(t) >= 32 {
+					return t, nil
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 	}
 	var b [32]byte

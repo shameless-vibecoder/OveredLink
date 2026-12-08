@@ -74,6 +74,7 @@ type WorldStatus struct {
 	TopTeams          []TeamSummary     `json:"top_teams"`
 	HallOfFame        []SeasonRecord    `json:"hall_of_fame,omitempty"`
 	Conquest          *ConquestSnapshot `json:"conquest,omitempty"`
+	PersistDegraded   bool              `json:"persist_degraded,omitempty"`
 }
 
 // DefaultBossCatalog lists Armored Core V's iconic Extra / World Boss encounters.
@@ -326,6 +327,7 @@ func (s *Server) StatusSnapshot() WorldStatus {
 		TopTeams:          s.topTeamsLocked(10),
 		HallOfFame:        append([]SeasonRecord(nil), s.hallOfFame...),
 		Conquest:          &conq,
+		PersistDegraded:   s.lastPersistErr != "",
 	}
 	s.mu.Unlock()
 	if persistSnap != nil {

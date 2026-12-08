@@ -25,7 +25,38 @@ const (
 	teamPwPBKDF2Iters       = 60000
 	teamPwMaxFails          = 5
 	teamPwFailWindow        = 5 * time.Minute
+	teamPwOpMaxPerMin       = 10
+	teamPwOpWindow          = time.Minute
+
+	teamJoinAuto     int32 = 0
+	teamJoinApproval int32 = 1
+	teamJoinPassword int32 = 2
+	teamJoinClosed   int32 = 3
 )
+
+func validTeamJoinMode(mode int32) bool {
+	return mode >= teamJoinAuto && mode <= teamJoinClosed
+}
+
+func (s *Server) allowTeamPasswordOpLocked(playerID uint32, now time.Time) bool {
+	if len(s.pwOpLimits) > 4096 {
+		for k, b := range s.pwOpLimits {
+			if now.After(b.resetAt) {
+				delete(s.pwOpLimits, k)
+			}
+		}
+	}
+	b := s.pwOpLimits[playerID]
+	if b == nil || now.After(b.resetAt) {
+		s.pwOpLimits[playerID] = &pwFailBucket{count: 1, resetAt: now.Add(teamPwOpWindow)}
+		return true
+	}
+	if b.count >= teamPwOpMaxPerMin {
+		return false
+	}
+	b.count++
+	return true
+}
 
 type pwFailKey struct {
 	playerID uint32
@@ -275,9 +306,7 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 		if len(members) == 0 {
 			delete(s.teams, tid)
 			delete(s.teamExtras, tid)
-			if s.store != nil {
-				s.store.deleteBlob("team_emblems", tid)
-			}
+			s.queueDeleteBlobLocked("team_emblems", tid)
 		} else {
 			if wasLeader {
 				hasLeader := false
@@ -446,6 +475,31 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
 			return rpcError(), false, true
 		}
+		if !validTeamJoinMode(q.F6) {
+			return rpcError(), false, true
+		}
+		var newSalt, newHash string
+		setNewPassword := q.F7 != nil && len(q.F7) > 0
+		if setNewPassword {
+			now := time.Now().UTC()
+			if !s.allowTeamPasswordOpLocked(p.info.F1, now) {
+				return rpcError(), false, true
+			}
+			rawPw := trimField(q.F7, maxPlayerFieldBytes)
+			// Run 60k-iteration PBKDF2 outside s.mu so other goroutines (Gate/Admin/Status)
+			// are not blocked, then re-verify caller leadership under s.mu.
+			s.mu.Unlock()
+			newSalt, newHash = hashTeamPassword(rawPw)
+			s.mu.Lock()
+			if s.closed {
+				return rpcError(), false, true
+			}
+			p = s.lookupPlayer(ss.identity)
+			tm, ok = s.teams[tid]
+			if p == nil || !ok || p.info.F3 != tid || !isTeamLeader(tm, p.info.F1) {
+				return rpcError(), false, true
+			}
+		}
 		prevTeam := tm
 		prevExtra := cloneTeamExtra(s.teamExtras[tid])
 
@@ -463,7 +517,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 				ex.PasswordSalt = ""
 				ex.PasswordHash = ""
 			} else {
-				ex.PasswordSalt, ex.PasswordHash = hashTeamPassword(trimField(q.F7, maxPlayerFieldBytes))
+				ex.PasswordSalt = newSalt
+				ex.PasswordHash = newHash
+			}
+		} else if tm.F16 != teamJoinPassword {
+			if ex := s.teamExtras[tid]; ex != nil && ex.PasswordHash != "" {
+				ex.PasswordSalt = ""
+				ex.PasswordHash = ""
 			}
 		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
@@ -531,7 +591,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		tm, ok := s.teams[q.F2]
-		if !ok || len(tm.F7) >= maxTeamMembers {
+		if !ok || len(tm.F7) >= maxTeamMembers || tm.F16 == teamJoinClosed {
 			return rpcError(), false, true
 		}
 		ex := s.ensureTeamExtraLocked(q.F2)
@@ -559,7 +619,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		tm, ok := s.teams[q.F2]
-		if !ok || len(tm.F7) >= maxTeamMembers {
+		if !ok || len(tm.F7) >= maxTeamMembers || tm.F16 != teamJoinAuto {
 			return rpcError(), false, true
 		}
 		if ex := s.teamExtras[q.F2]; ex != nil && ex.PasswordHash != "" {
@@ -591,15 +651,35 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		tm, ok := s.teams[q.F2]
-		if !ok || len(tm.F7) >= maxTeamMembers {
+		if !ok || len(tm.F7) >= maxTeamMembers || tm.F16 != teamJoinPassword {
+			return rpcError(), false, true
+		}
+		exSnap := cloneTeamExtra(s.teamExtras[q.F2])
+		if exSnap == nil || exSnap.PasswordHash == "" {
 			return rpcError(), false, true
 		}
 		now := time.Now().UTC()
-		if !s.allowTeamPasswordAttemptLocked(p.info.F1, q.F2, now) {
+		if !s.allowTeamPasswordAttemptLocked(p.info.F1, q.F2, now) || !s.allowTeamPasswordOpLocked(p.info.F1, now) {
 			return rpcError(), false, true
 		}
-		if !verifyTeamPassword(s.teamExtras[q.F2], trimField(q.F3, maxPlayerFieldBytes)) {
-			s.recordTeamPasswordFailureLocked(p.info.F1, q.F2, now)
+		cand := trimField(q.F3, maxPlayerFieldBytes)
+		pid := p.info.F1
+		// Verify PBKDF2 outside s.mu, then re-verify state after re-acquiring s.mu.
+		s.mu.Unlock()
+		pwOK := verifyTeamPassword(exSnap, cand)
+		s.mu.Lock()
+		if s.closed {
+			return rpcError(), false, true
+		}
+		if !pwOK {
+			s.recordTeamPasswordFailureLocked(pid, q.F2, now)
+			return rpcError(), false, true
+		}
+		p = s.lookupPlayer(ss.identity)
+		tm, ok = s.teams[q.F2]
+		curEx := s.teamExtras[q.F2]
+		if p == nil || p.info.F3 != 0 || !ok || len(tm.F7) >= maxTeamMembers ||
+			tm.F16 != teamJoinPassword || curEx == nil || curEx.PasswordHash != exSnap.PasswordHash {
 			return rpcError(), false, true
 		}
 		delete(s.pwFails, pwFailKey{playerID: p.info.F1, teamID: q.F2})
@@ -669,7 +749,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		dstTeam, ok := s.teams[q.F2]
-		if !ok || len(dstTeam.F7) >= maxTeamMembers {
+		if !ok || len(dstTeam.F7) >= maxTeamMembers || dstTeam.F16 != teamJoinAuto {
 			return rpcError(), false, true
 		}
 		if ex := s.teamExtras[q.F2]; ex != nil && ex.PasswordHash != "" {
@@ -1031,9 +1111,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			delete(s.ugcOwners, ugcID)
 			s.nextUGC = prevNext
-			if s.store != nil {
-				s.store.deleteBlob64("ugc", ugcID)
-			}
+			s.queueDeleteBlob64Locked("ugc", ugcID)
 			return rpcError(), false, true
 		}
 		return marshalOK(RegisterdEmblemUGCID{F1: ugcID}), false, true
@@ -1090,9 +1168,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			if allocated {
 				delete(s.ugcOwners, ugcID)
 				s.nextUGC = prevNextUGC
-				if s.store != nil {
-					s.store.deleteBlob64("ugc", ugcID)
-				}
+				s.queueDeleteBlob64Locked("ugc", ugcID)
 			}
 			return rpcError(), false, true
 		}
@@ -1233,9 +1309,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			if allocated {
 				delete(s.ugcOwners, ugcID)
 				s.nextUGC = prevNextUGC
-				if s.store != nil {
-					s.store.deleteBlob64("ugc", ugcID)
-				}
+				s.queueDeleteBlob64Locked("ugc", ugcID)
 			}
 			return rpcError(), false, true
 		}
@@ -1292,9 +1366,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		ex.EmblemUGC = q.F3
 		if q.F3 == 0 && len(blob) == 0 {
 			ex.emblem = nil
-			if s.store != nil {
-				s.store.deleteBlob("team_emblems", tid)
-			}
+			s.queueDeleteBlobLocked("team_emblems", tid)
 		} else if len(blob) > 0 {
 			ex.emblem = blob
 			if err := s.persistBlobWhileUnlocking("team_emblems", tid, ex.emblem); err != nil {

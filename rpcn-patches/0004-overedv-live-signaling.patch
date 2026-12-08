@@ -2,27 +2,25 @@ diff --git a/src/server/client/cmd_misc.rs b/src/server/client/cmd_misc.rs
 index d657f61..bcdb707 100644
 --- a/src/server/client/cmd_misc.rs
 +++ b/src/server/client/cmd_misc.rs
-@@ -46,11 +46,16 @@ impl Client {
+@@ -46,11 +46,14 @@ impl Client {
  
  			op_sig_infos = client_info.signaling_info.read().clone();
  
 -			if caller_sig_infos.addr_p2p_ipv4.0 == op_sig_infos.addr_p2p_ipv4.0 {
 +			let same_wan_lan = caller_sig_infos.addr_p2p_ipv4.0 != [0, 0, 0, 0]
 +				&& caller_sig_infos.addr_p2p_ipv4.0 == op_sig_infos.addr_p2p_ipv4.0
-+				&& op_sig_infos.local_addr_p2p != [0, 0, 0, 0];
++				&& op_sig_infos.local_addr_p2p != [0, 0, 0, 0]
++				&& caller_sig_infos.local_addr_p2p != [0, 0, 0, 0];
 +
 +			if same_wan_lan {
  				Client::add_data_packet(reply, &Client::build_signaling_addr(&op_sig_infos.local_addr_p2p, 3658));
  				info!("Requesting signaling infos for {} => (local) {:?}:{}", &npid, &op_sig_infos.local_addr_p2p, 3658);
 -				// Don't send notification for local addresses as connectivity shouldn't be an issue
 -				return Ok(ErrorType::NoError);
-+				if caller_sig_infos.local_addr_p2p == [0, 0, 0, 0] {
-+					return Ok(ErrorType::NoError);
-+				}
  			} else {
  				match (caller_sig_infos.addr_p2p_ipv6, op_sig_infos.addr_p2p_ipv6) {
  					(Some(_), Some((op_ipv6, op_port_ipv6))) => {
-@@ -70,9 +75,16 @@ impl Client {
+@@ -70,9 +73,17 @@ impl Client {
  
  		// Send a notification to the target to help with connectivity
  		let npid_str = self.client_info.npid.clone();
@@ -31,6 +29,7 @@ index d657f61..bcdb707 100644
 -			_ => Client::make_signaling_addr(&caller_sig_infos.addr_p2p_ipv4.0, caller_sig_infos.addr_p2p_ipv4.1),
 +		let addr = if caller_sig_infos.addr_p2p_ipv4.0 != [0, 0, 0, 0]
 +			&& caller_sig_infos.addr_p2p_ipv4.0 == op_sig_infos.addr_p2p_ipv4.0
++			&& op_sig_infos.local_addr_p2p != [0, 0, 0, 0]
 +			&& caller_sig_infos.local_addr_p2p != [0, 0, 0, 0]
 +		{
 +			Client::make_signaling_addr(&caller_sig_infos.local_addr_p2p, 3658)

@@ -8,7 +8,8 @@ COPY web ./web
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/overedlink ./cmd/overedlink
 
 FROM alpine:3.21
-RUN addgroup -S -g 10001 overedlink && adduser -S -u 10001 -G overedlink overedlink \
+RUN apk add --no-cache sqlite \
+    && addgroup -S -g 10001 overedlink && adduser -S -u 10001 -G overedlink overedlink \
     && mkdir -p /data && chown 10001:10001 /data
 COPY --from=build /out/overedlink /usr/local/bin/overedlink
 USER 10001:10001

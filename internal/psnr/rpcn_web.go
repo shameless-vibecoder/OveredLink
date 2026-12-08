@@ -161,6 +161,7 @@ type rpcnWebStore struct {
 	sessions     map[string]rpcnWebSession
 	limits       map[[32]byte]*rpcnAuthBucket
 	userLimits   map[string]*rpcnAuthBucket
+	loginFails   map[string]*rpcnAuthBucket
 	lastIPSweep  time.Time
 	lastUsrSweep time.Time
 	dialSem      chan struct{}
@@ -171,6 +172,7 @@ func newRPCNWebStore() *rpcnWebStore {
 		sessions:   make(map[string]rpcnWebSession),
 		limits:     make(map[[32]byte]*rpcnAuthBucket),
 		userLimits: make(map[string]*rpcnAuthBucket),
+		loginFails: make(map[string]*rpcnAuthBucket),
 		dialSem:    make(chan struct{}, rpcnMaxInflightDials),
 	}
 }
@@ -182,17 +184,22 @@ func (st *rpcnWebStore) allowAuth(key [32]byte) bool {
 	b := st.limits[key]
 	if b == nil {
 		if len(st.limits) >= rpcnMaxLimitEntries {
-			if now.Sub(st.lastIPSweep) < time.Second {
-				return false
-			}
-			st.lastIPSweep = now
+			var oldestKey [32]byte
+			var oldestAt time.Time
+			hasOldest := false
 			for k, v := range st.limits {
 				if now.Sub(v.at) > 2*time.Minute {
 					delete(st.limits, k)
+					continue
+				}
+				if !hasOldest || v.at.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.at
+					hasOldest = true
 				}
 			}
-			if len(st.limits) >= rpcnMaxLimitEntries {
-				return false
+			if len(st.limits) >= rpcnMaxLimitEntries && hasOldest {
+				delete(st.limits, oldestKey)
 			}
 		}
 		b = &rpcnAuthBucket{at: now}
@@ -209,6 +216,11 @@ func (st *rpcnWebStore) allowAuth(key [32]byte) bool {
 	return true
 }
 
+const (
+	rpcnUserMaxFails   = 15
+	rpcnUserFailWindow = 5 * time.Minute
+)
+
 func (st *rpcnWebStore) allowUser(username string) bool {
 	u := strings.ToLower(strings.TrimSpace(username))
 	if u == "" {
@@ -220,17 +232,22 @@ func (st *rpcnWebStore) allowUser(username string) bool {
 	b := st.userLimits[u]
 	if b == nil {
 		if len(st.userLimits) >= rpcnMaxLimitEntries {
-			if now.Sub(st.lastUsrSweep) < time.Second {
-				return false
-			}
-			st.lastUsrSweep = now
+			var oldestKey string
+			var oldestAt time.Time
+			hasOldest := false
 			for k, v := range st.userLimits {
 				if now.Sub(v.at) > 2*time.Minute {
 					delete(st.userLimits, k)
+					continue
+				}
+				if !hasOldest || v.at.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.at
+					hasOldest = true
 				}
 			}
-			if len(st.userLimits) >= rpcnMaxLimitEntries {
-				return false
+			if len(st.userLimits) >= rpcnMaxLimitEntries && hasOldest {
+				delete(st.userLimits, oldestKey)
 			}
 		}
 		b = &rpcnAuthBucket{at: now}
@@ -245,6 +262,77 @@ func (st *rpcnWebStore) allowUser(username string) bool {
 	}
 	b.count++
 	return true
+}
+
+func (st *rpcnWebStore) isUserLocked(username string) bool {
+	u := strings.ToLower(strings.TrimSpace(username))
+	if u == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	b := st.loginFails[u]
+	if b == nil {
+		return false
+	}
+	if time.Since(b.at) >= rpcnUserFailWindow {
+		delete(st.loginFails, u)
+		return false
+	}
+	return b.count >= rpcnUserMaxFails
+}
+
+func (st *rpcnWebStore) recordUserFailure(username string) {
+	u := strings.ToLower(strings.TrimSpace(username))
+	if u == "" {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := time.Now()
+	b := st.loginFails[u]
+	if b == nil {
+		if len(st.loginFails) >= rpcnMaxLimitEntries {
+			var oldestUnlockedKey string
+			var oldestUnlockedAt time.Time
+			hasUnlocked := false
+			for k, v := range st.loginFails {
+				if now.Sub(v.at) > rpcnUserFailWindow {
+					delete(st.loginFails, k)
+					continue
+				}
+				// Never evict an actively locked callsign under table pressure.
+				if v.count < rpcnUserMaxFails && (!hasUnlocked || v.at.Before(oldestUnlockedAt)) {
+					oldestUnlockedKey = k
+					oldestUnlockedAt = v.at
+					hasUnlocked = true
+				}
+			}
+			if len(st.loginFails) >= rpcnMaxLimitEntries {
+				if !hasUnlocked {
+					return
+				}
+				delete(st.loginFails, oldestUnlockedKey)
+			}
+		}
+		b = &rpcnAuthBucket{at: now}
+		st.loginFails[u] = b
+	}
+	if now.Sub(b.at) >= rpcnUserFailWindow {
+		b.at = now
+		b.count = 0
+	}
+	b.count++
+}
+
+func (st *rpcnWebStore) clearUserFailures(username string) {
+	u := strings.ToLower(strings.TrimSpace(username))
+	if u == "" {
+		return
+	}
+	st.mu.Lock()
+	delete(st.loginFails, u)
+	st.mu.Unlock()
 }
 
 func (st *rpcnWebStore) putSession(sess rpcnWebSession, password string, replaceCookie string) (string, error) {
@@ -1008,14 +1096,9 @@ func (s *Server) clientIPForRateLimit(r *http.Request) net.IP {
 	if ip == nil || !s.isTrustedProxy(ip) {
 		return ip
 	}
-	// Prefer proxy-overwritten X-Real-IP when present from a trusted proxy.
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		if parsed := net.ParseIP(xri); parsed != nil {
-			return parsed
-		}
-	}
-	// Otherwise walk X-Forwarded-For from RIGHT to LEFT and take the rightmost untrusted IP,
-	// preventing attackers from spoofing leftmost X-Forwarded-For values.
+	// Walk X-Forwarded-For from RIGHT to LEFT first and take the rightmost untrusted IP,
+	// so reverse proxies like default Caddy (which append the true peer IP to X-Forwarded-For
+	// without stripping client-supplied X-Real-IP) cannot have their rate limits bypassed.
 	var chain []net.IP
 	for _, hdr := range r.Header.Values("X-Forwarded-For") {
 		for _, part := range strings.Split(hdr, ",") {
@@ -1027,6 +1110,14 @@ func (s *Server) clientIPForRateLimit(r *http.Request) net.IP {
 	for i := len(chain) - 1; i >= 0; i-- {
 		if !s.isTrustedProxy(chain[i]) {
 			return chain[i]
+		}
+	}
+	// Fall back to X-Real-IP only when X-Forwarded-For is absent (e.g. Nginx configs).
+	if len(chain) == 0 {
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if parsed := net.ParseIP(xri); parsed != nil {
+				return parsed
+			}
 		}
 	}
 	return ip
@@ -1173,8 +1264,8 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid username, password, or code format"})
 			return
 		}
-		if !s.rpcnWeb.allowUser(req.Username) {
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many sign-in attempts — wait a minute"})
+		if s.rpcnWeb.isUserLocked(req.Username) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many failed sign-in attempts — wait a few minutes"})
 			return
 		}
 		body, err := rpcnEncodeCStrings(req.Username, req.Password, req.Token)
@@ -1210,6 +1301,7 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		}
 		if code != 0 {
 			if code == 9 {
+				// First-time verification code prompt after valid credentials: not a password failure.
 				writeJSON(w, http.StatusUnauthorized, map[string]any{
 					"ok":         false,
 					"need_token": true,
@@ -1217,9 +1309,11 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 				})
 				return
 			}
+			s.rpcnWeb.recordUserFailure(req.Username)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": rpcnErrorText(code)})
 			return
 		}
+		s.rpcnWeb.clearUserFailures(req.Username)
 		oldTok := ""
 		if c, cerr := r.Cookie(rpcnSessionCookie); cerr == nil {
 			oldTok = c.Value
