@@ -49,6 +49,8 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
 
 ## Building From Source
 
+The container build in `deploy/rpcn/Dockerfile` does exactly the steps below (pinned commit, every `0*.patch` in this directory in order) and is what `scripts/full-stack.sh` uses; the patch set is also copied into the image under `/usr/local/share/rpcn-patches/`.
+
 ```bash
 git clone https://github.com/RipleyTom/rpcn.git
 cd rpcn

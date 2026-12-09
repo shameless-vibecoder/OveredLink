@@ -7,6 +7,7 @@ PrivateKey.pem
 .env
 .env.*
 !.env.example
+!.env.full.example
 admin.sock
 admin.token
 *.db

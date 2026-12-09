@@ -1,0 +1,119 @@
+# Full OveredLink stack: adds the patched RPCN account/matchmaking server and the
+# optional mail bridge to docker-compose.yml. Use it through scripts/full-stack.sh, or:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
+#
+# Needs Docker Compose v2.24+ (the !reset tag below). Tested with Docker-compatible
+# Compose driving rootless Podman.
+#
+# overedlink, rpcn and mail-bridge share one network namespace, exactly like the
+# single-host systemd deployment. That is deliberate: RPCN's stats, map and web-portal
+# endpoints and the mail bridge only ever accept loopback peers, and they keep doing so
+# here. The namespace belongs to the tiny "net" service, which does nothing else, so any
+# of the three can crash or be restarted without cutting the others off the network.
+services:
+  net:
+    build: .
+    entrypoint: ["sleep", "infinity"]
+    command: []
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 16m
+    pids_limit: 8
+    networks:
+      default:
+        aliases: [overedlink]
+    ports:
+      - "36100:36100/tcp"
+      - "36100:36100/udp"
+      - "127.0.0.1:36101:36101/tcp"
+      - "${WORLD_BIND_ADDR:-127.0.0.1}:50017:50017/tcp"
+      - "${WORLD_BIND_ADDR:-127.0.0.1}:50018:50018/udp"
+      - "${RPCN_BIND_ADDR:-0.0.0.0}:31313:31313/tcp"
+      - "${RPCN_BIND_ADDR:-0.0.0.0}:3657:3657/udp"
+
+  rpcn-init:
+    build:
+      context: .
+      dockerfile: deploy/rpcn/Dockerfile
+    image: overedlink-rpcn:local
+    pull_policy: build
+    command: ["init"]
+    restart: "no"
+    network_mode: none
+    volumes: &rpcn_volumes
+      - rpcn_data:/rpcn
+      - rpcn_db:/rpcn/db
+      - rpcn_pub:/rpcn-pub
+    environment: &rpcn_env
+      RPCN_CREATE_MISSING: ${RPCN_CREATE_MISSING:-true}
+      RPCN_VERBOSITY: ${RPCN_VERBOSITY:-Info}
+      RPCN_ADMINS: ${RPCN_ADMINS:-}
+      RPCN_EMAIL_URL: ${RPCN_EMAIL_URL:-}
+      RPCN_ALLOWED_COM_IDS: ${RPCN_ALLOWED_COM_IDS-NPWR03050_00}
+      RPCN_ALLOWED_SERVICE_IDS: ${RPCN_ALLOWED_SERVICE_IDS-UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  overedlink:
+    network_mode: "service:net"
+    ports: !reset []
+    depends_on:
+      net:
+        condition: service_started
+      rpcn-init:
+        condition: service_completed_successfully
+    volumes:
+      # Only what overedlink needs from RPCN: the public ticket key (read-only) and the
+      # account database folder (admin tools and snapshots). Never the private keys.
+      - rpcn_pub:/rpcn-pub:ro
+      - rpcn_db:/rpcn/db
+
+  rpcn:
+    image: overedlink-rpcn:local
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: "service:net"
+    depends_on:
+      net:
+        condition: service_started
+      rpcn-init:
+        condition: service_completed_successfully
+    volumes: *rpcn_volumes
+    environment: *rpcn_env
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 256
+
+  mail-bridge:
+    build: .
+    profiles: [mail]
+    restart: unless-stopped
+    network_mode: "service:net"
+    entrypoint: ["/usr/local/bin/overedv-mail-bridge"]
+    command: []
+    environment:
+      SMTP_LISTEN: 127.0.0.1:2525
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_BRAND: ${MAIL_BRAND:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    pids_limit: 64
+    depends_on:
+      net:
+        condition: service_started
+
+volumes:
+  rpcn_data:
+  rpcn_db:
+  rpcn_pub:

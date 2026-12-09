@@ -65,7 +65,31 @@ Open firewall ports as needed:
 - `80/tcp`, `443/tcp` — HTTPS web portal (Caddy)
 - `36100/tcp`, `36100/udp` — Independent Relay
 - `50017/tcp`, `50018/udp` — ACVSV World Mode (only if `WORLD_ENABLE=true`)
-- Keep `36101/tcp` and `2525/tcp` loopback/private only.
+- Keep `36101/tcp`, `31314/tcp` and `2525/tcp` loopback/private only.
+
+### Full Stack in One Command (Relay + World Mode + RPCN Accounts)
+
+`scripts/full-stack.sh` runs everything a complete OVERED server needs — `overedlink` (relay, World Mode, web portal), the patched RPCN account and matchmaking server (built from `RipleyTom/rpcn` at the pinned commit plus every patch in `rpcn-patches/`), and optionally the mail bridge — with Docker Compose v2.24+ (`docker compose`, or as the provider behind `podman compose`; rootless Podman works):
+
+```sh
+scripts/full-stack.sh up            # creates .env from .env.full.example if there is none, then builds and starts everything
+# edit .env: set WORLD_ADVERTISE_IP to the address players connect to, then
+scripts/full-stack.sh up            # again, to apply it
+scripts/full-stack.sh status        # also: logs [service], admin <args>, backup, down
+```
+
+The very first `up` already starts the whole stack with `WORLD_ADVERTISE_IP=127.0.0.1`, which is only usable from the same machine; the script says so. If a relay-only `.env` already exists, the missing full-stack settings are appended to it and existing lines are left alone.
+
+The first build compiles RPCN from source and takes several minutes. Open `31313/tcp` and `3657/udp` (RPCN) in addition to the relay and World Mode ports above; players then add `<your host>:31313` as their RPCN server.
+
+- **What is created for you:** RPCN's config, a ticket-signing key, and a self-signed TLS certificate are generated on first start into the `rpcn_data` volume and never overwritten afterwards. Only the public half of the ticket key is shared with `overedlink` (read-only `rpcn_pub` volume), so World Mode ticket verification is on from the start (`WORLD_ALLOW_UNVERIFIED_TICKETS=false`) while the private keys and `rpcn.cfg` stay out of the internet-facing container. The account database lives in its own `rpcn_db` volume, shared for admin tools and snapshots.
+- **TLS on 31313:** the generated certificate is self-signed, so clients that verify the server certificate need their "insecure TLS" / custom-server option enabled (OveredV: the custom server's insecure-TLS toggle). To use a real certificate, replace `cert.pem` and `key.pem` (PKCS#8) in the `rpcn_data` volume and restart.
+- **Network layout:** the three services share one network namespace, like the single-host systemd deployment. RPCN's stats, map and web-portal endpoints and the mail bridge accept loopback peers only, and still do; only the published ports are reachable from outside. A do-nothing `net` service owns that namespace, so any one service can restart without cutting off the others.
+- **E-mail verification (optional):** set `RESEND_API_KEY` (and `MAIL_FROM`) in `.env` and run `up` again. The script generates the SMTP password, starts the mail bridge and points RPCN at it; clearing the key and running `up` again turns it back off. Without a key, new accounts need no verification code.
+- **Snapshots:** the scheduled snapshots described below include the RPCN account database (`RPCN_DB=/rpcn/db/rpcn.db`). `scripts/full-stack.sh backup` takes one immediately; `scripts/pull-snapshots.sh` copies them to another machine and verifies each one (pass the `backups/auto` folder inside the `overedlink_data` volume as its `remote-dir`).
+- **Extras:** `scripts/full-stack.sh up --tls` adds Caddy with automatic HTTPS for the web portal (`OVEREDLINK_DOMAIN`), `--discord` adds the status bot.
+- **Changing RPCN later:** the first-run `RPCN_` values in `.env` (admins, verbosity, title allowlist) only seed an empty volume. After that, edit the files in the `rpcn_data` volume. The mail URL is the exception and always follows `.env`.
+- **Not pinned:** the RPCN source commit and patch set are pinned; the base images (`rust:1-bookworm`, `debian:bookworm-slim`, `golang`, `alpine`) and their packages are not, so two builds are not bit-identical.
 
 ---
 
