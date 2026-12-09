@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shameless-vibecoder/OveredLink/internal/backup"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
 )
@@ -106,6 +107,12 @@ func runCLIInternal(args []string, stdin *os.File, stdout, stderr io.Writer) err
 	if len(rest) > 0 && (rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help") {
 		printAdminUsage(stdout)
 		return nil
+	}
+
+	// Archive verification is a pure file check: it must work without a running server
+	// (for example on the machine a snapshot is being restored to).
+	if len(rest) >= 2 && (rest[0] == "backup" || rest[0] == "backups") && rest[1] == "verify" {
+		return cmdBackupVerify(rest[2:], opts)
 	}
 
 	cli, err := NewClient(opts.socket, opts.addr, opts.tokFile, opts.dataDir)
@@ -207,7 +214,10 @@ Usage:
   overedlink admin world boss list | set <auto|all|1..6> | weekend <on|off> | publish <on|off>
   overedlink admin world teams list | delete <team_id>
   overedlink admin world territories list | set <block_id> <team_id> | reset
-  overedlink admin backup list | create [dest.json]
+  overedlink admin backup list | create [dest.json]   List backups / write a World state JSON now
+  overedlink admin backup full                     Write a full verified snapshot archive now
+  overedlink admin backup status                   Show the snapshot schedule and last result
+  overedlink admin backup verify <file.tar.gz>     Check a snapshot archive (no server needed)
   overedlink admin rpcn stats | list [query] | ban <user> | unban <user> | delete <user>
   overedlink admin logs [limit] [service]
 
@@ -677,7 +687,117 @@ func cmdBackup(cli *Client, args []string, opts cliOpts) error {
 		}
 		return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Created backup: %s\n", out.Path) })
 	}
-	return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin backup list | create [dest.json]"}
+	if args[0] == "full" || args[0] == "snapshot" {
+		var out struct {
+			Snapshot backup.Result `json:"snapshot"`
+		}
+		raw, err := cli.WithTimeout(snapshotCallTimeout).DoJSON("POST", "/admin/v1/backup/full", map[string]any{}, &out)
+		if err != nil {
+			return err
+		}
+		return emitResult(opts, raw, func() {
+			r := out.Snapshot
+			fmt.Fprintf(opts.stdout, "Created snapshot: %s (%d files, %d bytes, world=%v rpcn_db=%v keys=%v)\n",
+				r.Path, r.Files, r.SizeBytes, r.World, r.RPCNDB, r.Keys)
+			for _, w := range r.Warnings {
+				fmt.Fprintf(opts.stdout, "WARNING: %s\n", w)
+			}
+			if len(r.Pruned) > 0 {
+				fmt.Fprintf(opts.stdout, "Pruned %d old snapshot(s).\n", len(r.Pruned))
+			}
+		})
+	}
+	if args[0] == "status" {
+		var resp struct {
+			Snapshots *backup.Status `json:"snapshots"`
+		}
+		raw, err := cli.DoJSON("GET", "/admin/v1/backups", nil, &resp)
+		if err != nil {
+			return err
+		}
+		return emitResult(opts, raw, func() {
+			st := resp.Snapshots
+			if st == nil {
+				fmt.Fprintln(opts.stdout, "Full snapshots are not available on this server.")
+				return
+			}
+			if st.Scheduled {
+				fmt.Fprintf(opts.stdout, "Schedule:   every %s, keep %d recent + %d weekly\n",
+					time.Duration(st.IntervalSec)*time.Second, st.KeepRecent, st.KeepWeekly)
+			} else {
+				fmt.Fprintln(opts.stdout, "Schedule:   OFF (-backup-interval 0); on-demand only")
+			}
+			fmt.Fprintf(opts.stdout, "Directory:  %s\n", st.Dir)
+			fmt.Fprintf(opts.stdout, "Contents:   world + relay data, rpcn_db=%v, keys=%v\n", st.RPCNDB, st.Keys)
+			fmt.Fprintf(opts.stdout, "On disk:    %d snapshot(s), %d bytes\n", st.Count, st.TotalBytes)
+			if st.LastSuccessUnix > 0 {
+				fmt.Fprintf(opts.stdout, "Last good:  %s (%s)\n", st.LastName, time.Unix(st.LastSuccessUnix, 0).UTC().Format("2006-01-02 15:04:05 UTC"))
+			} else {
+				fmt.Fprintln(opts.stdout, "Last good:  none yet")
+			}
+			for _, w := range st.LastWarnings {
+				fmt.Fprintf(opts.stdout, "WARNING:    %s\n", w)
+			}
+			if st.LastError != "" {
+				fmt.Fprintf(opts.stdout, "LAST ERROR: %s (%s)\n", st.LastError, time.Unix(st.LastErrorUnix, 0).UTC().Format("2006-01-02 15:04:05 UTC"))
+			}
+			if st.NextRunUnix > 0 {
+				fmt.Fprintf(opts.stdout, "Next run:   %s\n", time.Unix(st.NextRunUnix, 0).UTC().Format("2006-01-02 15:04:05 UTC"))
+			}
+		})
+	}
+	return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin backup list | create [dest.json] | full | status | verify <file.tar.gz>"}
+}
+
+// snapshotCallTimeout bounds `admin backup full`: compression plus an online sqlite
+// backup of a large database can take minutes.
+const snapshotCallTimeout = 10 * time.Minute
+
+// cmdBackupVerify checks one or more snapshot archives locally against their manifests.
+func cmdBackupVerify(args []string, opts cliOpts) error {
+	if len(args) == 0 {
+		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin backup verify <file.tar.gz>..."}
+	}
+	type verdict struct {
+		Path     string           `json:"path"`
+		OK       bool             `json:"ok"`
+		Error    string           `json:"error,omitempty"`
+		Manifest *backup.Manifest `json:"manifest,omitempty"`
+	}
+	var results []verdict
+	failed := 0
+	for _, p := range args {
+		man, err := backup.Verify(p)
+		v := verdict{Path: p, OK: err == nil, Manifest: man}
+		if err != nil {
+			v.Error = err.Error()
+			failed++
+		}
+		results = append(results, v)
+	}
+	if opts.asJSON {
+		b, _ := json.Marshal(map[string]any{"ok": failed == 0, "results": results})
+		fmt.Fprintln(opts.stdout, string(b))
+	} else {
+		for _, v := range results {
+			if !v.OK {
+				fmt.Fprintf(opts.stdout, "FAILED  %s: %s\n", v.Path, v.Error)
+				continue
+			}
+			if !opts.quiet {
+				m := v.Manifest
+				fmt.Fprintf(opts.stdout, "OK      %s: %d files, created %s, world=%v rpcn_db=%v keys=%v\n",
+					v.Path, len(m.Files), m.Created, m.World, m.RPCNDB, m.Keys)
+				for _, w := range m.Warnings {
+					fmt.Fprintf(opts.stdout, "        WARNING (recorded at backup time): %s\n", w)
+				}
+			}
+		}
+	}
+	if failed > 0 {
+		return &CLIError{Code: ExitError}
+	}
+	return nil
 }
 
 func cmdRPCN(cli *Client, args []string, opts cliOpts) error {

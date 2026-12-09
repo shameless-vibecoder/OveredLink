@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/shameless-vibecoder/OveredLink/internal/admin"
+	"github.com/shameless-vibecoder/OveredLink/internal/backup"
 	"github.com/shameless-vibecoder/OveredLink/internal/mailbridge"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
@@ -134,7 +135,13 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	adminSocket := fs.String("admin-socket", "", "Admin API Unix socket path (defaults to <data-dir>/admin.sock on Linux/macOS)")
 	adminListen := fs.String("admin-listen", "", "optional loopback TCP Admin API address (e.g. 127.0.0.1:36102; default on Windows)")
 	adminTokenFile := fs.String("admin-token-file", "", "Admin TCP bearer token file path (defaults to <data-dir>/admin.token)")
-	rpcnDB := fs.String("rpcn-db", "", "optional path to self-hosted RPCN rpcn.db for admin account management")
+	rpcnDB := fs.String("rpcn-db", "", "optional path to self-hosted RPCN rpcn.db for admin account management and snapshots")
+
+	backupInterval := fs.Duration("backup-interval", 24*time.Hour, "time between automatic verified snapshots of world/relay data (and -rpcn-db); 0 disables the schedule")
+	backupDir := fs.String("backup-dir", "", "snapshot archive directory (defaults to <data-dir>/backups/auto)")
+	backupKeep := fs.Int("backup-keep", 14, "number of most recent snapshots always kept")
+	backupKeepWeekly := fs.Int("backup-keep-weekly", 8, "additionally keep the newest snapshot of this many ISO weeks")
+	backupIncludeKeys := fs.Bool("backup-include-keys", false, "also archive the World Gate RSA key directory (snapshots then contain a private key)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -153,12 +160,12 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		cfg.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
 
+	keyDir := *worldKeyDir
+	if keyDir == "" {
+		keyDir = filepath.Join(cfg.DataDir, "world-keys")
+	}
 	var ws *world.Server
 	if *worldEnable && !relayOnlySubcmd {
-		keyDir := *worldKeyDir
-		if keyDir == "" {
-			keyDir = filepath.Join(cfg.DataDir, "world-keys")
-		}
 		priv, err := world.LoadOrGenerateKey(keyDir)
 		if err != nil {
 			return fmt.Errorf("world key init: %w", err)
@@ -274,6 +281,37 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		defer s.Close()
 	}
 
+	// Snapshot manager: scheduled when -backup-interval > 0, always available on demand
+	// through `overedlink admin backup full`. Deferred Close runs before the World server
+	// closes, so an in-flight snapshot always finishes against a live store. A server
+	// run without a data directory has nothing on disk to snapshot.
+	var bak *backup.Manager
+	if cfg.DataDir != "" {
+		bcfg := backup.Config{
+			DataDir:     cfg.DataDir,
+			KeyDir:      keyDir,
+			Dir:         *backupDir,
+			RPCNDBPath:  *rpcnDB,
+			Interval:    *backupInterval,
+			KeepRecent:  *backupKeep,
+			KeepWeekly:  *backupKeepWeekly,
+			IncludeKeys: *backupIncludeKeys,
+			Log: func(level, msg string) {
+				log.Printf("backup: [%s] %s", level, msg)
+				s.RecordEvent("backup", level, msg)
+			},
+		}
+		if ws != nil {
+			bcfg.Quiesce = ws.QuiesceStore
+		}
+		bak, err = backup.New(bcfg)
+		if err != nil {
+			return err
+		}
+		bak.Start()
+		defer bak.Close()
+	}
+
 	var admSrv *admin.Server
 	if !*adminDisable {
 		sockPath := *adminSocket
@@ -299,6 +337,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			RPCNDBPath: *rpcnDB,
 			Relay:      s,
 			World:      ws,
+			Backups:    bak,
 		})
 		if err != nil {
 			return fmt.Errorf("admin init: %w", err)

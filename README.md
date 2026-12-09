@@ -86,7 +86,10 @@ Every running `overedlink serve` / `overedlink world` instance exposes a local-o
 ./overedlink admin world season advance --yes
 ./overedlink admin world boss set all          # auto | all | 1..6
 ./overedlink admin world territories list
-./overedlink admin backup create
+./overedlink admin backup create                # World state JSON only
+./overedlink admin backup full                  # full verified snapshot archive now
+./overedlink admin backup status                # schedule, last result, next run
+./overedlink admin backup verify <file.tar.gz>  # check an archive (no server needed)
 ./overedlink admin logs 40 world
 
 # Optional RPCN account management (pass -rpcn-db /var/lib/rpcn/db/rpcn.db to serve):
@@ -128,7 +131,36 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
 - World state persists atomically (`fsync` + rename, coalesced off the UDP game loop with monotonic generation ordering and synchronous shutdown flush) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`, `land/<id>.bin`) with a unique `world_epoch` per instance.
 - Corrupt `state.json` fails closed at startup rather than silently serving empty profiles.
 - Automated Season rotation records winners into `hall_of_fame`, and World Boss rotations run automatically (`-world-boss-hours 48`, Weekend All-Bosses Surge enabled by default).
-- **Backup:** Back up `<data-dir>/` regularly (contains `scores.json`, `bans.json`, `world/state.json`, `world/acdata/`, `world/emblems/`, `world/team_emblems/`, `world/ugc/`, `world/land/`, and `world-keys/`).
+
+### Automatic Snapshots
+
+`overedlink serve` writes a verified snapshot archive every 24 hours by default, with no cron job or extra tooling:
+
+- **Location:** `<data-dir>/backups/auto/overedlink-<UTC timestamp>.tar.gz` (archives `0600`; the directory is created `0700`). Change it with `-backup-dir`; an existing directory, including a symlink to another volume, is used with its permissions unchanged.
+- **Consistency:** pending World writes are flushed and World disk writes are held for the moment the World files are read, so `state.json` and its blobs always match each other.
+- **Contents:** `world/state.json` and every World blob (`acdata/`, `emblems/`, `team_emblems/`, `ugc/`, `land/`), `scores.json`, `bans.json`, and — when `-rpcn-db` is set — a consistent online copy of the RPCN accounts database (`rpcn/rpcn.db`, taken with `sqlite3 .backup` and checked with `PRAGMA integrity_check`; needs the `sqlite3` CLI on `PATH`).
+- **Integrity:** every archive ends with a `MANIFEST.json` listing each file's size and SHA-256. The server reads each new archive back and checks it against the manifest before publishing it; an archive that fails is discarded. Re-check any archive at any time, on any machine, with `overedlink admin backup verify <file.tar.gz>`.
+- **Retention:** the newest 14 snapshots are always kept, plus the newest snapshot of each of the 8 most recent ISO weeks that have one (`-backup-keep`, `-backup-keep-weekly`). Pruning runs only after a new snapshot has been published and only touches files named `overedlink-<timestamp>.tar.gz`.
+- **Schedule:** `-backup-interval 24h` (minimum `1m`, `0` disables the schedule). After a restart the next run is due one interval after the newest existing snapshot; a failed run is retried within the hour.
+- **Monitoring:** `overedlink admin backup status`, the admin TUI Backups tab, `overedlink admin logs 20 backup`, and the `snapshots` object in `overedlink admin status --json` show the last good snapshot, the last error, and the next run. A snapshot that could not include the RPCN database is still published, flagged `INCOMPLETE` with the reason.
+- **Not included by default:** `world-keys/` (the World Gate private key) and admin credentials. Pass `-backup-include-keys` to add the key directory — archives then contain a private key, so treat them accordingly — or keep one separate offline copy of `world-keys/`. RPCN's own keys and `rpcn.cfg` live outside OveredLink and need their own backup.
+- **Off-host copies:** snapshots sit on the same disk as the live data. They protect against corruption and bad changes, not against losing the disk or the host; copy `backups/auto/` elsewhere on a schedule (`rsync`, `rclone`, or a provider volume via `-backup-dir`).
+
+**Restore** (server stopped):
+
+```bash
+overedlink admin backup verify overedlink-<timestamp>.tar.gz
+mkdir -m 0700 /tmp/restore
+tar -xzf overedlink-<timestamp>.tar.gz -C /tmp/restore
+mv <data-dir>/world <data-dir>/world.before-restore   # keep the old state; never merge into it
+mkdir -m 0700 <data-dir>/world
+cp -a /tmp/restore/world/. <data-dir>/world/          # World state + blobs
+cp -a /tmp/restore/scores.json /tmp/restore/bans.json <data-dir>/ 2>/dev/null
+cp /tmp/restore/rpcn/rpcn.db /var/lib/rpcn/db/rpcn.db   # with RPCN stopped; remove stale rpcn.db-wal / rpcn.db-shm first
+cp -a /tmp/restore/world-keys/. <key-dir>/            # only present with -backup-include-keys
+```
+
+Restore file ownership and modes (`0600` files, `0700` directories) to match the service user before starting the server again.
 
 ---
 

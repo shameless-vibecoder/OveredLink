@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shameless-vibecoder/OveredLink/internal/backup"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
 )
@@ -59,6 +60,11 @@ func setupTestStack(t *testing.T) (string, *psnr.Server, *world.Server, *Server)
 	if runtime.GOOS == "windows" {
 		sockPath = ""
 	}
+	bak, err := backup.New(backup.Config{DataDir: dir, KeyDir: keyDir, Quiesce: ws.QuiesceStore})
+	if err != nil {
+		t.Fatalf("backup new: %v", err)
+	}
+	t.Cleanup(bak.Close)
 	adm, err := NewServer(Config{
 		SocketPath: sockPath,
 		TCPAddr:    "127.0.0.1:0",
@@ -67,6 +73,7 @@ func setupTestStack(t *testing.T) (string, *psnr.Server, *world.Server, *Server)
 		HTTPAddr:   "127.0.0.1:36101",
 		Relay:      relay,
 		World:      ws,
+		Backups:    bak,
 	})
 	if err != nil {
 		t.Fatalf("admin new: %v", err)
@@ -258,6 +265,64 @@ func TestAdminCLIFlowsAndExitCodes(t *testing.T) {
 	code, _, errOut = runCLI(t, adm, "logs", "--json")
 	if code != ExitOK {
 		t.Fatalf("logs failed (%d): %s", code, errOut)
+	}
+
+	// 9. Full snapshot archive: create, list, status, offline verify, tamper detection.
+	code, out, errOut = runCLI(t, adm, "backup", "full", "--json")
+	if code != ExitOK {
+		t.Fatalf("backup full failed (%d): out=%q err=%q", code, out, errOut)
+	}
+	var full struct {
+		OK       bool          `json:"ok"`
+		Snapshot backup.Result `json:"snapshot"`
+	}
+	if err := json.Unmarshal([]byte(out), &full); err != nil || !full.OK {
+		t.Fatalf("backup full json: %v %q", err, out)
+	}
+	if !full.Snapshot.World || full.Snapshot.Keys || full.Snapshot.Files == 0 || len(full.Snapshot.Warnings) != 0 {
+		t.Fatalf("unexpected snapshot result: %+v", full.Snapshot)
+	}
+	code, out, _ = runCLI(t, adm, "backup", "list")
+	if code != ExitOK || !strings.Contains(out, full.Snapshot.Name) || !strings.Contains(out, "world_state_") {
+		t.Fatalf("backup list must show both snapshot kinds (%d): %q", code, out)
+	}
+	code, out, _ = runCLI(t, adm, "backup", "status")
+	if code != ExitOK || !strings.Contains(out, full.Snapshot.Name) || !strings.Contains(out, "on-demand only") {
+		t.Fatalf("backup status unexpected (%d): %q", code, out)
+	}
+	code, out, _ = runCLI(t, adm, "status", "--json")
+	var health2 HealthResponse
+	if err := json.Unmarshal([]byte(out), &health2); code != ExitOK || err != nil || health2.Snapshots == nil || health2.Snapshots.Count != 1 {
+		t.Fatalf("health must report snapshots (%d, %v): %q", code, err, out)
+	}
+	code, out, errOut = runCLI(t, adm, "backup", "verify", full.Snapshot.Path)
+	if code != ExitOK || !strings.HasPrefix(out, "OK ") {
+		t.Fatalf("backup verify failed (%d): out=%q err=%q", code, out, errOut)
+	}
+	raw, err := os.ReadFile(full.Snapshot.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.tar.gz")
+	if err := os.WriteFile(bad, raw[:len(raw)-40], 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = runCLI(t, adm, "backup", "verify", bad, "--json")
+	if code != ExitError || !strings.Contains(out, `"ok":false`) {
+		t.Fatalf("truncated snapshot must fail verification (%d): %q", code, out)
+	}
+}
+
+// Archive verification must not need a reachable server.
+func TestBackupVerifyWorksOffline(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := RunCLIWithIO([]string{"--socket", filepath.Join(t.TempDir(), "absent.sock"), "backup", "verify", filepath.Join(t.TempDir(), "missing.tar.gz")}, nil, &stdout, &stderr)
+	if code != ExitError || !strings.Contains(stdout.String(), "FAILED") {
+		t.Fatalf("offline verify of a missing file: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
+	}
+	code = RunCLIWithIO([]string{"backup", "verify"}, nil, &stdout, &stderr)
+	if code != ExitUsage {
+		t.Fatalf("verify without a path must be a usage error, got %d", code)
 	}
 }
 

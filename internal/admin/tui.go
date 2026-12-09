@@ -776,6 +776,19 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 	case 5: // BACKUPS & LOGS
 		out = append(out, fmt.Sprintf("%s  [c] Create Backup  [f] Service Filter (%s)",
 			st.c("1;36", "BACKUPS & EVENT LOG"), nonEmptyStr(st.logFilter, "ALL")))
+		if sn := st.health.Snapshots; sn != nil {
+			sched := "on-demand only"
+			if sn.Scheduled {
+				sched = fmt.Sprintf("every %s, next %s", time.Duration(sn.IntervalSec)*time.Second, fmtUntilUnix(sn.NextRunUnix))
+			}
+			line := fmt.Sprintf("  Full snapshots: %s  |  last good %s  |  rpcn_db=%v", sched, fmtAgeUnix(sn.LastSuccessUnix), sn.RPCNDB)
+			out = append(out, line)
+			if sn.LastError != "" {
+				out = append(out, st.c("1;31", "  SNAPSHOT FAILED: "+sn.LastError))
+			} else if len(sn.LastWarnings) > 0 {
+				out = append(out, st.c("1;33", "  SNAPSHOT INCOMPLETE: "+sn.LastWarnings[0]))
+			}
+		}
 		out = append(out, fmt.Sprintf("  Snapshots (%d):", len(st.backups)))
 		for i, bk := range st.backups {
 			if i >= 4 {
@@ -790,6 +803,17 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 		}
 	}
 	return out
+}
+
+func fmtUntilUnix(sec int64) string {
+	if sec <= 0 {
+		return "pending"
+	}
+	d := time.Until(time.Unix(sec, 0)).Round(time.Minute)
+	if d <= 0 {
+		return "now"
+	}
+	return "in " + strings.TrimSuffix(d.String(), "0s")
 }
 
 func (st *tuiState) badge(ok bool, up, down string) string {

@@ -527,6 +527,14 @@ func (s *Server) flushDirtyState() error {
 }
 
 func (s *Server) flushAllPending() error {
+	// One flush pass at a time: two interleaved passes could write an older blob
+	// batch after a newer one.
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	return s.flushAllPendingLocked()
+}
+
+func (s *Server) flushAllPendingLocked() error {
 	blobErr := s.flushPendingBlobs()
 	if blobErr != nil {
 		// Never commit state.json ahead of failed blob writes so metadata cannot
@@ -545,6 +553,19 @@ func (s *Server) flushAllPending() error {
 	}
 	s.mu.Unlock()
 	return err
+}
+
+// QuiesceStore writes all pending blob and state changes to disk, then runs read while
+// no store write can happen, so read sees state.json and the blobs it references as one
+// consistent set. flushErr reports a failed flush (the files on disk are then the last
+// good state). read must be quick: store writers wait for it. Safe while running.
+func (s *Server) QuiesceStore(read func(flushErr error) error) error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	flushErr := s.flushAllPendingLocked()
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	return read(flushErr)
 }
 
 func (s *Server) persistLoop(wakeCh <-chan struct{}, stopCh <-chan struct{}) {

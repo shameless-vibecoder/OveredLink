@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shameless-vibecoder/OveredLink/internal/backup"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
 )
@@ -36,6 +37,7 @@ type Config struct {
 	RPCNDBPath string
 	Relay      *psnr.Server
 	World      *world.Server
+	Backups    *backup.Manager // optional full-snapshot manager (scheduled + on-demand)
 }
 
 // BackupEntry describes a saved backup file on disk.
@@ -58,6 +60,7 @@ type HealthResponse struct {
 	Disk           DiskInfo                `json:"disk"`
 	LastBackupUnix int64                   `json:"last_backup_unix,omitempty"`
 	BackupCount    int                     `json:"backup_count"`
+	Snapshots      *backup.Status          `json:"snapshots,omitempty"`
 	Relay          *psnr.AdminRelaySummary `json:"relay,omitempty"`
 	World          *world.WorldStatus      `json:"world,omitempty"`
 	RPCN           RPCNStats               `json:"rpcn"`
@@ -298,8 +301,25 @@ func (s *Server) listBackups() []BackupEntry {
 			}
 		}
 	}
+	if s.cfg.Backups != nil {
+		for _, e := range s.cfg.Backups.List() {
+			if seen[e.Path] {
+				continue
+			}
+			seen[e.Path] = true
+			out = append(out, BackupEntry{Name: e.Name, Path: e.Path, SizeBytes: e.SizeBytes, ModifiedSec: e.CreatedUnix})
+		}
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ModifiedSec > out[j].ModifiedSec })
 	return out
+}
+
+func (s *Server) snapshotStatus() *backup.Status {
+	if s.cfg.Backups == nil {
+		return nil
+	}
+	st := s.cfg.Backups.Status()
+	return &st
 }
 
 func writeAdminJSON(w http.ResponseWriter, code int, v any) {
@@ -353,6 +373,7 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 			Disk:           queryDiskInfo(s.cfg.DataDir),
 			LastBackupUnix: lastBak,
 			BackupCount:    len(backups),
+			Snapshots:      s.snapshotStatus(),
 			RPCN:           s.rpcn.Stats(r.Context()),
 		}
 		if s.cfg.Relay != nil {
@@ -610,7 +631,26 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 
 	// ---- Backups ----
 	mux.HandleFunc("/admin/v1/backups", func(w http.ResponseWriter, r *http.Request) {
-		writeAdminJSON(w, http.StatusOK, map[string]any{"backups": s.listBackups()})
+		writeAdminJSON(w, http.StatusOK, map[string]any{"backups": s.listBackups(), "snapshots": s.snapshotStatus()})
+	})
+	mux.HandleFunc("/admin/v1/backup/full", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.Backups == nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "full snapshots are not available on this server"})
+			return
+		}
+		// A snapshot can outlast the server's default write timeout.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(snapshotCallTimeout))
+		// Detached from the request so a dropped admin connection cannot abort a half-written archive.
+		res, err := s.cfg.Backups.Snapshot(context.Background())
+		if err != nil {
+			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "snapshot": res})
 	})
 	mux.HandleFunc("/admin/v1/backup", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

@@ -101,6 +101,16 @@ func NewClient(socketPath, tcpAddr, tokenFile, dataDir string) (*Client, error) 
 
 func (c *Client) Target() string { return c.target }
 
+// WithTimeout returns a copy of the client with a different whole-request timeout
+// (for calls such as a full snapshot that legitimately take longer than the default).
+func (c *Client) WithTimeout(d time.Duration) *Client {
+	cp := *c
+	hc := *c.http
+	hc.Timeout = d
+	cp.http = &hc
+	return &cp
+}
+
 type APIError struct {
 	Status int
 	Msg    string

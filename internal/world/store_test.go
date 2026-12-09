@@ -215,3 +215,44 @@ func TestWorldDuplicatePlayerIDStateFailsClosed(t *testing.T) {
 		t.Fatal("expected duplicate player IDs / inconsistent next_player to fail closed")
 	}
 }
+
+func TestQuiesceStoreFlushesAndSerializesWithFlushers(t *testing.T) {
+	srv, err := New(Config{
+		GateAddr:      "127.0.0.1:0",
+		GameAddr:      "127.0.0.1:0",
+		AdvertiseIPv4: "127.0.0.1",
+		PrivateKey:    rsaKey(t),
+		DataDir:       t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ran := false
+	err = srv.QuiesceStore(func(flushErr error) error {
+		ran = true
+		if flushErr != nil {
+			return flushErr
+		}
+		// No flush pass or store write may run while the callback holds the store.
+		if srv.flushMu.TryLock() {
+			srv.flushMu.Unlock()
+			t.Error("flushMu not held during quiesced read")
+		}
+		if srv.persistMu.TryLock() {
+			srv.persistMu.Unlock()
+			t.Error("persistMu not held during quiesced read")
+		}
+		return nil
+	})
+	if err != nil || !ran {
+		t.Fatalf("QuiesceStore: ran=%v err=%v", ran, err)
+	}
+	// Locks are released afterwards.
+	if err := srv.flushAllPending(); err != nil {
+		t.Fatal(err)
+	}
+}

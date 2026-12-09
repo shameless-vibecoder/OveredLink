@@ -123,6 +123,7 @@ type Server struct {
 	cfg                  Config
 	mu                   sync.Mutex
 	persistMu            sync.Mutex
+	flushMu              sync.Mutex // serializes whole flush passes (persist loop vs snapshot quiesce)
 	stateGen             uint64
 	lastWrittenGen       uint64
 	blobGen              uint64
