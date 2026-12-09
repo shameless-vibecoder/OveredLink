@@ -44,6 +44,9 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
 - `0007-overedv-unified-rpcs3-password.patch`:
   - Unifies password storage across RPCS3 GUI (`PBKDF2-HMAC-SHA3-256`, 200,000 iterations, salt `"No matter where you go, everybody's connected."`, 64-char uppercase hex), OveredV, and `overed.link`: normalizes non-derived passwords during `add_user` / `update_user_password`, uses constant-time hash comparison in `check_user`, transparently upgrades legacy pre-unification plaintext account hashes in SQLite upon successful verification, and retains raw-password fallback for older `OveredV <= v0.2.6-beta` clients.
 
+- `0008-overedv-fast-dead-peer-detection.patch`:
+  - Detects vanished clients (sleep, Wi-Fi roam, NAT rebind) in about 30 s instead of upstream's 150 s: TCP keepalive `10 s idle + 4 x 5 s` and `TCP_USER_TIMEOUT = 30 s` on accepted sockets (`src/server.rs`). Until the dead session is reaped the account counts as signed in, so every reconnect from the same player was refused with `LoginAlreadyLoggedIn`.
+
 ## Building From Source
 
 ```bash
@@ -57,5 +60,6 @@ git apply /path/to/0004-overedv-live-signaling.patch
 git apply /path/to/0005-overedv-room-membership-and-udp-refresh.patch
 git apply /path/to/0006-overedv-score-cache-no-panic.patch
 git apply /path/to/0007-overedv-unified-rpcs3-password.patch
+git apply /path/to/0008-overedv-fast-dead-peer-detection.patch
 cargo build --release
 ```

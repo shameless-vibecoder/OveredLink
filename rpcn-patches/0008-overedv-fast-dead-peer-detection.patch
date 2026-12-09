@@ -1,0 +1,30 @@
+diff --git a/src/server.rs b/src/server.rs
+index e3d7e27..14e7a21 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -182,13 +182,22 @@ impl Server {
+ 		target_vendor = "apple",
+ 	))]
+ 	fn set_socket_keepalive(stream: &tokio::net::TcpStream) -> Result<(), std::io::Error> {
++		// OveredV: a session whose peer vanished (sleep, Wi-Fi roam, NAT rebind) keeps its
++		// account "logged in" until the kernel gives up on the socket, and every reconnect
++		// in that window is refused with LoginAlreadyLoggedIn. Upstream's 30 s + 4 x 30 s
++		// held it for 150 s; give up after about 30 s instead.
+ 		let socket_ref = SockRef::from(stream);
+ 		socket_ref.set_tcp_keepalive(
+ 			&TcpKeepalive::new()
+-				.with_time(std::time::Duration::new(30, 0))
+-				.with_interval(std::time::Duration::new(30, 0))
++				.with_time(std::time::Duration::new(10, 0))
++				.with_interval(std::time::Duration::new(5, 0))
+ 				.with_retries(4),
+-		)
++		)?;
++		// Keepalive only probes an idle socket. With data already queued for a dead peer the
++		// retransmission timer decides instead (minutes by default), so bound that as well.
++		#[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
++		socket_ref.set_tcp_user_timeout(Some(std::time::Duration::new(30, 0)))?;
++		Ok(())
+ 	}
+ 
+ 	#[cfg(target_os = "windows")]
