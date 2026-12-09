@@ -19,7 +19,7 @@ jobs:
             echo "ERROR: Hardcoded workstation path found" >&2
             exit 1
           fi
-          if git ls-files | grep -E "(\.pem$|\.key$|world-keys/|admin\.(sock|token)$|^data/|^\.env$|^\.env\..+)" | grep -v '^\.env\.example$'; then
+          if git ls-files | grep -E "(\.pem$|\.key$|world-keys/|admin\.(sock|token)$|^data/|^\.env$|^\.env\..+)" | grep -v -E '^\.env\.(full\.)?example$'; then
             echo "ERROR: Key, secret, or runtime data file tracked in git" >&2
             exit 1
           fi
