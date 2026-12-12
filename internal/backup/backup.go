@@ -40,6 +40,7 @@ const (
 	nameStamp       = "20060102T150405Z"
 	tmpPrefix       = ".tmp-snapshot-"
 	maxMemberBytes  = 64 << 20 // per small file (state.json, blobs, keys)
+	maxVerifyBytes  = 1 << 30  // hard upper cap per tar member during Verify (blocks gzip bombs)
 	maxArchiveFiles = 1 << 20
 	staleTmpAge     = time.Hour
 	sqliteTimeout   = 2 * time.Minute
@@ -875,6 +876,9 @@ func Verify(archivePath string) (*Manifest, error) {
 			}
 			continue
 		}
+		if name == "world/state.json" && hdr.Size > maxMemberBytes {
+			return nil, fmt.Errorf("%s exceeds maximum size (%d bytes)", name, hdr.Size)
+		}
 		h := sha256.New()
 		var w io.Writer = h
 		var jbuf *bytes.Buffer
@@ -882,9 +886,12 @@ func Verify(archivePath string) (*Manifest, error) {
 			jbuf = &bytes.Buffer{}
 			w = io.MultiWriter(h, jbuf)
 		}
-		n, err := io.Copy(w, tr)
+		n, err := io.Copy(w, io.LimitReader(tr, maxVerifyBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("corrupt archive at %q: %w", name, err)
+		}
+		if n > maxVerifyBytes {
+			return nil, fmt.Errorf("member %q exceeds maximum allowed size", name)
 		}
 		if jbuf != nil && name == "world/state.json" && !json.Valid(jbuf.Bytes()) {
 			jsonBad = name

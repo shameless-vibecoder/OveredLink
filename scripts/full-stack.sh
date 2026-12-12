@@ -28,8 +28,8 @@ fi
 FILES=(-f docker-compose.yml -f docker-compose.full.yml)
 
 env_get() {
-    # Last assignment of KEY in .env, without surrounding quotes.
-    sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+    # Last assignment of KEY in .env, without trailing CR, inline comments, or surrounding quotes.
+    sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d '\r' | sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
 }
 
 env_set() {
