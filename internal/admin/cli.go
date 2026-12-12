@@ -148,6 +148,8 @@ func runCLIInternal(args []string, stdin *os.File, stdout, stderr io.Writer) err
 		return cmdBackup(cli, rest[1:], opts)
 	case "rpcn":
 		return cmdRPCN(cli, rest[1:], opts)
+	case "motd", "announce", "announcement":
+		return cmdMotd(cli, rest[1:], opts)
 	case "logs":
 		return cmdLogs(cli, rest[1:], opts)
 	default:
@@ -219,6 +221,7 @@ Usage:
   overedlink admin backup status                   Show the snapshot schedule and last result
   overedlink admin backup verify <file.tar.gz>     Check a snapshot archive (no server needed)
   overedlink admin rpcn stats | list [query] | ban <user> | unban <user> | delete <user>
+  overedlink admin motd [show] | set [--level info|event|warn|maint] [--title ...] [--ttl 24h] [--url https://...] <msg> | clear
   overedlink admin logs [limit] [service]
 
 Global Flags:
@@ -300,6 +303,18 @@ func cmdStatus(cli *Client, opts cliOpts) error {
 		if h.RPCN.Configured {
 			fmt.Fprintf(opts.stdout, "  RPCN Database     : %d accounts (%d verified, %d banned)\n",
 				h.RPCN.Users, h.RPCN.Verified, h.RPCN.Banned)
+		}
+		if h.Announcement != nil {
+			label := h.Announcement.Message
+			if h.Announcement.Title != "" {
+				label = h.Announcement.Title + " — " + label
+			}
+			exp := "no expiry"
+			if h.Announcement.ExpiresUnix > 0 {
+				exp = "expires " + time.Unix(h.Announcement.ExpiresUnix, 0).UTC().Format(time.RFC3339)
+			}
+			fmt.Fprintf(opts.stdout, "  MOTD Banner       : [%s] %s (%s)\n",
+				strings.ToUpper(h.Announcement.Level), label, exp)
 		}
 	})
 }
@@ -893,6 +908,135 @@ func cmdLogs(cli *Client, args []string, opts cliOpts) error {
 			fmt.Fprintf(opts.stdout, "%s [%-5s] %-5s %s\n", ts, strings.ToUpper(e.Service), strings.ToUpper(e.Level), e.Message)
 		}
 	})
+}
+
+func cmdMotd(cli *Client, args []string, opts cliOpts) error {
+	if len(args) == 0 || args[0] == "show" || args[0] == "get" || args[0] == "status" {
+		var resp struct {
+			OK           bool               `json:"ok"`
+			Active       bool               `json:"active"`
+			Announcement *psnr.Announcement `json:"announcement"`
+		}
+		raw, err := cli.DoJSON("GET", "/admin/v1/motd", nil, &resp)
+		if err != nil {
+			return err
+		}
+		return emitResult(opts, raw, func() {
+			if resp.Announcement == nil {
+				fmt.Fprintln(opts.stdout, "No server MOTD banner set.")
+				return
+			}
+			a := resp.Announcement
+			state := "ACTIVE"
+			if !resp.Active {
+				state = "EXPIRED"
+			}
+			fmt.Fprintf(opts.stdout, "MOTD [%s] (%s, id=%s)\n", strings.ToUpper(a.Level), state, a.ID)
+			if a.Title != "" {
+				fmt.Fprintf(opts.stdout, "  Title  : %s\n", a.Title)
+			}
+			fmt.Fprintf(opts.stdout, "  Message: %s\n", a.Message)
+			if a.URL != "" {
+				fmt.Fprintf(opts.stdout, "  URL    : %s\n", a.URL)
+			}
+			if a.ExpiresUnix > 0 {
+				fmt.Fprintf(opts.stdout, "  Expires: %s\n", time.Unix(a.ExpiresUnix, 0).UTC().Format(time.RFC3339))
+			} else {
+				fmt.Fprintln(opts.stdout, "  Expires: never")
+			}
+		})
+	}
+
+	sub := strings.ToLower(args[0])
+	switch sub {
+	case "set":
+		fs := flag.NewFlagSet("motd set", flag.ContinueOnError)
+		fs.SetOutput(opts.stderr)
+		level := fs.String("level", "info", "Banner severity: info, event, warn, or maint")
+		title := fs.String("title", "", "Optional short title (<=64 chars)")
+		link := fs.String("url", "", "Optional http(s) link URL")
+		ttlStr := fs.String("ttl", "", "Optional duration until expiry (e.g. 6h, 48h, 7d)")
+		expiresStr := fs.String("expires", "", "Optional UTC expiry timestamp (RFC3339 or unix seconds)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return &CLIError{Code: ExitUsage, Msg: err.Error()}
+		}
+		msg := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		if msg == "" {
+			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin motd set [--level info|event|warn|maint] [--title ...] [--ttl 24h] [--url https://...] <message>"}
+		}
+		var ttlSec, expUnix int64
+		if strings.TrimSpace(*ttlStr) != "" && strings.TrimSpace(*expiresStr) != "" {
+			return &CLIError{Code: ExitUsage, Msg: "specify either --ttl or --expires, not both"}
+		}
+		if s := strings.TrimSpace(*ttlStr); s != "" {
+			d, err := parseOperatorDuration(s)
+			if err != nil || d <= 0 {
+				return &CLIError{Code: ExitUsage, Msg: fmt.Sprintf("invalid --ttl %q (use e.g. 2h, 48h, 7d)", s)}
+			}
+			ttlSec = int64(d.Seconds())
+		}
+		if s := strings.TrimSpace(*expiresStr); s != "" {
+			if u, err := strconv.ParseInt(s, 10, 64); err == nil && u > 0 {
+				expUnix = u
+			} else if t, err := time.Parse(time.RFC3339, s); err == nil {
+				expUnix = t.UTC().Unix()
+			} else {
+				return &CLIError{Code: ExitUsage, Msg: fmt.Sprintf("invalid --expires %q (use RFC3339 or unix seconds)", s)}
+			}
+		}
+		if opts.dryRun {
+			fmt.Fprintf(opts.stdout, "[dry-run] Would set MOTD [%s]: %s\n", strings.ToUpper(*level), msg)
+			return nil
+		}
+		var resp struct {
+			OK           bool              `json:"ok"`
+			Active       bool              `json:"active"`
+			Announcement psnr.Announcement `json:"announcement"`
+		}
+		raw, err := cli.DoJSON("POST", "/admin/v1/motd", map[string]any{
+			"level":        *level,
+			"title":        *title,
+			"message":      msg,
+			"url":          *link,
+			"ttl_sec":      ttlSec,
+			"expires_unix": expUnix,
+		}, &resp)
+		if err != nil {
+			return err
+		}
+		return emitResult(opts, raw, func() {
+			a := resp.Announcement
+			head := a.Message
+			if a.Title != "" {
+				head = a.Title + " — " + head
+			}
+			fmt.Fprintf(opts.stdout, "Published MOTD [%s] (id=%s): %s\n", strings.ToUpper(a.Level), a.ID, head)
+		})
+
+	case "clear", "delete", "off":
+		if opts.dryRun {
+			fmt.Fprintln(opts.stdout, "[dry-run] Would clear server MOTD banner.")
+			return nil
+		}
+		raw, err := cli.DoJSON("POST", "/admin/v1/motd/clear", map[string]any{}, nil)
+		if err != nil {
+			return err
+		}
+		return emitResult(opts, raw, func() { fmt.Fprintln(opts.stdout, "Cleared server MOTD banner.") })
+	}
+	return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin motd [show] | set [--level info|event|warn|maint] [--title ...] [--ttl 24h] [--url https://...] <message> | clear"}
+}
+
+func parseOperatorDuration(s string) (time.Duration, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if strings.HasSuffix(s, "d") {
+		n, err := strconv.ParseFloat(strings.TrimSuffix(s, "d"), 64)
+		if err != nil || n <= 0 {
+			return 0, errors.New("bad day duration")
+		}
+		return time.Duration(n * float64(24*time.Hour)), nil
+	}
+	return time.ParseDuration(s)
 }
 
 func boolLabel(b bool, t, f string) string {

@@ -19,6 +19,7 @@ func TestEmbeddedPortalBugReportingAndSaveWarning(t *testing.T) {
 		`id="btn-report-bug"`, `id="bug-modal"`, `id="btn-copy-diagnostics"`, `aria-labelledby="bug-modal-title"`,
 		"https://github.com/shameless-vibecoder/OveredV/issues/new?template=bug_report.yml",
 		"https://github.com/shameless-vibecoder/OveredLink/issues/new?template=bug_report.yml",
+		`id="motd-bar"`, `id="motd-badge"`, `id="motd-msg"`, `id="btn-motd-dismiss"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("missing %q", want)

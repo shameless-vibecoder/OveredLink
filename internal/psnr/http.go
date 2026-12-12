@@ -600,7 +600,7 @@ func validPilotName(s string) bool {
 
 const (
 	DefaultClientReleaseAPI  = "https://api.github.com/repos/shameless-vibecoder/OveredV/releases/latest"
-	defaultClientReleaseTag  = "v0.3.1-beta"
+	defaultClientReleaseTag  = "v0.3.3-beta"
 	defaultClientReleaseURL  = "https://github.com/shameless-vibecoder/OveredV/releases/latest"
 	clientReleaseURLPrefix   = "https://github.com/shameless-vibecoder/OveredV/releases/tag/"
 	clientReleaseCacheTTL    = 15 * time.Minute
@@ -800,11 +800,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("/api/stats", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, r, s.snapshotStats()) })
 	mux.HandleFunc("/api/world/status", func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.WorldStatusFn == nil {
-			jsonReply(w, r, map[string]any{"enabled": false})
-			return
-		}
-		jsonReply(w, r, s.cfg.WorldStatusFn())
+		jsonReply(w, r, s.worldStatusPayload())
 	})
 	mux.HandleFunc("/api/world/territories", func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.WorldTerritoriesFn == nil {

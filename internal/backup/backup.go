@@ -570,7 +570,7 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 
 	// Relay data.
 	if cfg.DataDir != "" {
-		for _, name := range []string{"scores.json", "bans.json"} {
+		for _, name := range []string{"scores.json", "bans.json", "announcement.json"} {
 			data, ok, rerr := readSmallFile(filepath.Join(cfg.DataDir, name))
 			if rerr != nil {
 				return res, rerr

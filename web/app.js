@@ -1220,6 +1220,10 @@ async function refresh() {
     telemetryLost: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !lastSyncAt
   };
 
+  if (rWorld.status === 'fulfilled') {
+    renderAnnouncement(rWorld.value && rWorld.value.announcement ? rWorld.value.announcement : null);
+  }
+
   if (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') {
     if (lastSyncAt) {
       $('dot').className = 'dot warn';
@@ -1305,6 +1309,71 @@ async function refresh() {
   renderConquestMap(terr);
   renderWorldOps(w);
   renderLeaderboards(lb);
+}
+
+let activeMotdId = '';
+function getDismissedMotdId() {
+  try { return sessionStorage.getItem('overedlink_motd_dismissed_id') || ''; } catch { return ''; }
+}
+function setDismissedMotdId(id) {
+  try { sessionStorage.setItem('overedlink_motd_dismissed_id', id); } catch {}
+}
+function fmtMotdRemaining(expUnix) {
+  if (!expUnix || expUnix <= 0) return '';
+  const rem = Math.floor(expUnix - Date.now() / 1000);
+  if (rem <= 0) return '';
+  if (rem >= 86400) return `ENDS IN ${Math.floor(rem / 86400)}D ${Math.floor((rem % 86400) / 3600)}H`;
+  if (rem >= 3600) return `ENDS IN ${Math.floor(rem / 3600)}H ${Math.floor((rem % 3600) / 60)}M`;
+  return `ENDS IN ${Math.max(1, Math.floor(rem / 60))}M`;
+}
+function renderAnnouncement(ann) {
+  const bar = $('motd-bar');
+  if (!bar) return;
+  if (!ann || typeof ann.message !== 'string' || !ann.message.trim()) {
+    activeMotdId = '';
+    bar.className = 'motd-bar';
+    return;
+  }
+  if (ann.expires_unix && ann.expires_unix > 0 && Math.floor(Date.now() / 1000) >= ann.expires_unix) {
+    activeMotdId = '';
+    bar.className = 'motd-bar';
+    return;
+  }
+  const id = typeof ann.id === 'string' ? ann.id : ann.message;
+  activeMotdId = id;
+  if (id && getDismissedMotdId() === id) {
+    bar.className = 'motd-bar';
+    return;
+  }
+  const lvl = (ann.level === 'event' || ann.level === 'warn' || ann.level === 'maint') ? ann.level : 'info';
+  const labels = { info: 'NOTICE', event: 'EVENT', warn: 'ALERT', maint: 'MAINTENANCE' };
+  bar.className = `motd-bar show motd-${lvl}`;
+  $('motd-badge').textContent = labels[lvl];
+  const titleEl = $('motd-title');
+  const title = typeof ann.title === 'string' ? ann.title.trim() : '';
+  titleEl.textContent = title;
+  titleEl.style.display = title ? '' : 'none';
+  $('motd-msg').textContent = ann.message.trim();
+  const expEl = $('motd-exp');
+  const rem = fmtMotdRemaining(ann.expires_unix);
+  expEl.textContent = rem;
+  expEl.style.display = rem ? '' : 'none';
+  const linkEl = $('motd-link');
+  const rawUrl = typeof ann.url === 'string' ? ann.url.trim() : '';
+  if (rawUrl && /^https?:\/\/[^\s]+$/i.test(rawUrl)) {
+    linkEl.href = rawUrl;
+    linkEl.className = 'btn motd-link show';
+  } else {
+    linkEl.removeAttribute('href');
+    linkEl.className = 'btn motd-link';
+  }
+}
+if ($('btn-motd-dismiss')) {
+  $('btn-motd-dismiss').addEventListener('click', () => {
+    if (activeMotdId) setDismissedMotdId(activeMotdId);
+    const bar = $('motd-bar');
+    if (bar) bar.className = 'motd-bar';
+  });
 }
 
 async function loadClientRelease() {

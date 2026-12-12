@@ -128,6 +128,7 @@ type Server struct {
 	httpMu          sync.Mutex
 	httpLimits      map[[32]byte]*bucket
 	lastHTTPSweep   time.Time
+	announcement    *Announcement
 	nextUser        uint32
 	nextRoom        uint64
 	nextStream      uint32
@@ -178,6 +179,9 @@ func New(cfg Config) (*Server, error) {
 		}
 		if err = s.loadBans(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("cannot load bans.json")
+		}
+		if err = s.loadAnnouncement(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("cannot load announcement.json")
 		}
 	}
 	s.RecordEvent("relay", "info", "OveredLink relay initialized")

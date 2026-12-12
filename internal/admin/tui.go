@@ -636,6 +636,22 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 				st.health.Disk.FreeMB, st.health.Disk.UsedPct, st.health.BackupCount, fmtAgeUnix(st.health.LastBackupUnix)))
 		}
 		out = append(out, fmt.Sprintf("  Data Directory     %s", nonEmptyStr(st.health.DataDir, "(memory)")))
+		if a := st.health.Announcement; a != nil {
+			col := "1;36"
+			switch a.Level {
+			case "event":
+				col = "1;38;5;208"
+			case "warn":
+				col = "1;33"
+			case "maint":
+				col = "1;31"
+			}
+			body := a.Message
+			if a.Title != "" {
+				body = a.Title + ": " + body
+			}
+			out = append(out, fmt.Sprintf("  MOTD Banner        %s %s", st.c(col, "["+strings.ToUpper(a.Level)+"]"), body))
+		}
 		out = append(out, "")
 		out = append(out, st.c("1;36", "RECENT EVENTS"))
 		if len(st.health.RecentEvents) == 0 {

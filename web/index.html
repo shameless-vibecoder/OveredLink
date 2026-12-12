@@ -74,6 +74,51 @@
   .inv-sub{color:var(--muted);margin-left:6px}
   .invite-actions{display:flex;gap:8px;align-items:center}
 
+  /* Operator Server Announcement / MOTD Banner — hidden unless active */
+  .motd-bar{
+    display:none;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
+    padding:9px 14px;
+    border:1.5px solid var(--cy);
+    background:linear-gradient(90deg,rgba(82,216,232,.14),rgba(10,16,22,.96));
+    font:12px/1.4 var(--mono);
+  }
+  .motd-bar.show{display:flex}
+  .motd-bar.motd-event{
+    border-color:var(--or);
+    background:linear-gradient(90deg,rgba(255,138,42,.17),rgba(10,16,22,.96));
+  }
+  .motd-bar.motd-warn{
+    border-color:#f5b841;
+    background:linear-gradient(90deg,rgba(245,184,65,.16),rgba(10,16,22,.96));
+  }
+  .motd-bar.motd-maint{
+    border-color:var(--err);
+    background:linear-gradient(90deg,rgba(255,90,82,.18),rgba(10,16,22,.96));
+  }
+  .motd-body{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;flex:1}
+  .motd-tag{
+    padding:2px 7px;
+    font:700 10px/1.2 var(--mono);
+    letter-spacing:.11em;
+    text-transform:uppercase;
+    border:1px solid currentColor;
+    color:var(--cy);
+    flex-shrink:0;
+  }
+  .motd-bar.motd-event .motd-tag{color:var(--or)}
+  .motd-bar.motd-warn .motd-tag{color:#f5b841}
+  .motd-bar.motd-maint .motd-tag{color:var(--err)}
+  .motd-title{color:var(--fg);font-weight:700}
+  .motd-msg{color:#d7e3ee;word-break:break-word}
+  .motd-exp{color:var(--muted);font-size:11px;white-space:nowrap}
+  .motd-actions{display:flex;gap:8px;align-items:center;flex-shrink:0}
+  .motd-link{display:none}
+  .motd-link.show{display:inline-flex}
+
   /* 2-Panel Console Row (Left ~65% | Right ~35%) */
   .console-grid{
     display:grid;
@@ -1221,6 +1266,20 @@
 </head>
 <body>
 <main class="shell">
+  <!-- Operator Server Announcement / MOTD Banner (driven by /api/world/status) -->
+  <div id="motd-bar" class="motd-bar" role="status" aria-live="polite" aria-label="Server Announcement">
+    <div class="motd-body">
+      <span id="motd-badge" class="motd-tag">NOTICE</span>
+      <b id="motd-title" class="motd-title"></b>
+      <span id="motd-msg" class="motd-msg"></span>
+      <span id="motd-exp" class="motd-exp"></span>
+    </div>
+    <div class="motd-actions">
+      <a id="motd-link" class="btn motd-link" href="#" target="_blank" rel="noopener noreferrer">DETAILS</a>
+      <button id="btn-motd-dismiss" class="btn-ghost" type="button">DISMISS</button>
+    </div>
+  </div>
+
   <!-- Shareable Friend Invite Banner (?add=PilotName) -->
   <div id="invite-bar" class="invite-bar" role="region" aria-label="Friend Invite">
     <div>

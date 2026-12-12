@@ -63,6 +63,7 @@ type HealthResponse struct {
 	Snapshots      *backup.Status          `json:"snapshots,omitempty"`
 	Relay          *psnr.AdminRelaySummary `json:"relay,omitempty"`
 	World          *world.WorldStatus      `json:"world,omitempty"`
+	Announcement   *psnr.Announcement      `json:"announcement,omitempty"`
 	RPCN           RPCNStats               `json:"rpcn"`
 	RecentEvents   []psnr.AdminLogEntry    `json:"recent_events,omitempty"`
 }
@@ -379,6 +380,7 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 		if s.cfg.Relay != nil {
 			rs := s.cfg.Relay.AdminRelayStatus()
 			resp.Relay = &rs
+			resp.Announcement = s.cfg.Relay.ActiveAnnouncement()
 			resp.RecentEvents = s.cfg.Relay.AdminEventLog(10, "", "")
 		} else {
 			s.mu.Lock()
@@ -730,6 +732,66 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 		}
 		s.logEvent("rpcn", "warn", fmt.Sprintf("Deleted RPCN user %q", req.Username))
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "username": req.Username, "deleted": true, "backup": bak})
+	})
+
+	// ---- Server Announcement / MOTD ----
+	mux.HandleFunc("/admin/v1/motd", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "relay server not active"})
+			return
+		}
+		if r.Method == http.MethodGet {
+			stored := s.cfg.Relay.StoredAnnouncement()
+			active := stored != nil && !stored.IsExpiredAt(time.Now().UTC())
+			writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "active": active, "announcement": stored})
+			return
+		}
+		var req struct {
+			Level       string `json:"level"`
+			Title       string `json:"title"`
+			Message     string `json:"message"`
+			URL         string `json:"url"`
+			TTLSec      int64  `json:"ttl_sec"`
+			ExpiresUnix int64  `json:"expires_unix"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		exp := req.ExpiresUnix
+		if req.TTLSec < 0 {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "ttl_sec must be >= 0"})
+			return
+		}
+		if req.TTLSec > 0 {
+			exp = time.Now().UTC().Unix() + req.TTLSec
+		}
+		ann, err := s.cfg.Relay.AdminSetAnnouncement(psnr.Announcement{
+			Level:       req.Level,
+			Title:       req.Title,
+			Message:     req.Message,
+			URL:         req.URL,
+			ExpiresUnix: exp,
+		})
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "active": !ann.IsExpiredAt(time.Now().UTC()), "announcement": ann})
+	})
+	mux.HandleFunc("/admin/v1/motd/clear", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.Relay == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "relay server not active"})
+			return
+		}
+		if err := s.cfg.Relay.AdminClearAnnouncement(); err != nil {
+			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": true})
 	})
 
 	// ---- Logs ----

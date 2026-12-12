@@ -352,3 +352,55 @@ func TestTUIRenderAllTabsAndSmallTerminal(t *testing.T) {
 		t.Fatalf("expected small terminal warning, got %q", small)
 	}
 }
+
+func TestAdminMotdCLIAndTUI(t *testing.T) {
+	_, _, _, adm := setupTestStack(t)
+
+	// Initially empty
+	code, out, errOut := runCLI(t, adm, "motd", "show")
+	if code != ExitOK || !strings.Contains(out, "No server MOTD") {
+		t.Fatalf("motd show initial: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Dry-run does not modify state
+	code, out, _ = runCLI(t, adm, "--dry-run", "motd", "set", "--level", "event", "Weekend Bosses")
+	if code != ExitOK || !strings.Contains(out, "[dry-run]") {
+		t.Fatalf("motd dry-run: code=%d out=%q", code, out)
+	}
+	code, out, _ = runCLI(t, adm, "motd", "show")
+	if !strings.Contains(out, "No server MOTD") {
+		t.Fatalf("dry-run should not have saved MOTD: %q", out)
+	}
+
+	// Publish MOTD with title, TTL, and URL
+	code, out, errOut = runCLI(t, adm, "motd", "set", "--level", "event", "--title", "ALL-BOSS SURGE", "--ttl", "48h", "--url", "https://overed.link/", "All", "6", "World", "Bosses", "active!")
+	if code != ExitOK || !strings.Contains(out, "Published MOTD [EVENT]") || !strings.Contains(out, "ALL-BOSS SURGE") {
+		t.Fatalf("motd set failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Status & TUI overview show the live banner
+	code, out, _ = runCLI(t, adm, "status")
+	if code != ExitOK || !strings.Contains(out, "MOTD Banner") || !strings.Contains(out, "ALL-BOSS SURGE") {
+		t.Fatalf("status missing MOTD: code=%d out=%q", code, out)
+	}
+	cli, err := NewClient(adm.SocketPath(), adm.TCPAddr(), filepath.Join(adm.cfg.DataDir, "admin.token"), adm.cfg.DataDir)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	st := &tuiState{cli: cli, noColor: true}
+	st.refresh()
+	frame := st.renderFrame(110, 30)
+	if !strings.Contains(frame, "MOTD Banner") || !strings.Contains(frame, "ALL-BOSS SURGE") {
+		t.Fatalf("TUI overview missing MOTD banner:\n%s", frame)
+	}
+
+	// Clear MOTD
+	code, out, errOut = runCLI(t, adm, "motd", "clear")
+	if code != ExitOK || !strings.Contains(out, "Cleared server MOTD") {
+		t.Fatalf("motd clear failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, _ = runCLI(t, adm, "motd", "show", "--json")
+	if code != ExitOK || !strings.Contains(out, `"active":false`) {
+		t.Fatalf("motd show after clear: code=%d out=%q", code, out)
+	}
+}
