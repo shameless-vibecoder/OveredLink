@@ -145,9 +145,19 @@ type GetOwnTeamVoteStatus struct {
 	Unknown []Field
 }
 
-// OwnTeamVoteStatus::IsInitialized (0x0175FE70) requires F2; F1 is repeated entries.
+// OneVoteStatus (0x01B9C868, IsInitialized 0x0175864C mask 0x7):
+// F1=applicantPlayerID, F2=callerVote (0=none,1=permit,2=reject), F3=overallResult (0=open,1=approved,2=rejected).
+type OneVoteStatus struct {
+	F1      uint32 `pb:"1"`
+	F2      int32  `pb:"2"`
+	F3      int32  `pb:"3"`
+	Unknown []Field
+}
+
+// OwnTeamVoteStatus::IsInitialized (0x0175FE70) requires F2 (0=join, 1=kick); F1 is repeated entries.
 type OwnTeamVoteStatus struct {
-	F2      int32 `pb:"2"`
+	F1      []OneVoteStatus `pb:"1"`
+	F2      int32           `pb:"2"`
 	Unknown []Field
 }
 
@@ -158,8 +168,17 @@ type GetJoiningTeamStatus struct {
 	Unknown []Field
 }
 
+// JoiningTeamStatus.TeamStatus (0x01B9C790, IsInitialized 0x017585EC mask 0x3):
+// F1=teamID, F2=status (0=pending, 1=approved/joinable, 2=rejected).
+type TeamStatus struct {
+	F1      uint32 `pb:"1"`
+	F2      int32  `pb:"2"`
+	Unknown []Field
+}
+
 // JoiningTeamStatus::IsInitialized (0x0175BEA8) accepts an empty list.
 type JoiningTeamStatus struct {
+	F1      []TeamStatus `pb:"1"`
 	Unknown []Field
 }
 

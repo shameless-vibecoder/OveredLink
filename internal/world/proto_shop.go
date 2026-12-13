@@ -49,7 +49,7 @@ type ACVSmallItemInfo struct {
 	F2      uint32 `pb:"2"` // unread, required (0)
 	F3      uint32 `pb:"3"` // partsID
 	F4      int32  `pb:"4"` // category (0..13)
-	F5      bool   `pb:"5"` // isCustom/tuned flag
+	F5      bool   `pb:"5"` // unavailable/locked flag (must be false for active garage parts so client runs RPC 1029)
 	Unknown []Field
 }
 

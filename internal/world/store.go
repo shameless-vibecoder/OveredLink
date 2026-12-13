@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -27,6 +28,35 @@ type persistedPlayer struct {
 	GarageThemeID       uint32         `json:"garage_theme_id,omitempty"`
 	GaragePropsMask     uint64         `json:"garage_props_mask,omitempty"`
 	BonusInventorySlots uint32         `json:"bonus_inventory_slots,omitempty"`
+	ClaimedRewards      []string       `json:"claimed_rewards,omitempty"`
+	Notices             []PlayerNotice `json:"notices,omitempty"`
+}
+
+func stringSetToSortedSlice(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		if v && k != "" {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sliceToStringSet(xs []string) map[string]bool {
+	if len(xs) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(xs))
+	for _, s := range xs {
+		if s != "" && len(out) < maxClaimedRewardsPlayer {
+			out[s] = true
+		}
+	}
+	return out
 }
 
 type persistedState struct {
@@ -39,6 +69,7 @@ type persistedState struct {
 	NextItemID        uint64                      `json:"next_item_id,omitempty"`
 	NextKeyItemSerial uint64                      `json:"next_key_item_serial,omitempty"`
 	NextJunkLineupID  uint32                      `json:"next_junk_lineup_id,omitempty"`
+	NextNoticeID      uint32                      `json:"next_notice_id,omitempty"`
 	Season            SeasonState                 `json:"season"`
 	HallOfFame        []SeasonRecord              `json:"hall_of_fame,omitempty"`
 	BossOverride      BossOverride                `json:"boss_override,omitempty"`
@@ -182,6 +213,7 @@ func (st *worldStore) load() (*persistedState, error) {
 		return nil, fmt.Errorf("corrupt world state.json: next_ugc %d < max UGC ID %d", ps.NextUGC, maxUGC)
 	}
 	var maxItemID, maxKeySerial uint64
+	var maxNoticeID uint32
 	for _, pp := range ps.Players {
 		for _, it := range pp.Items {
 			if it.ItemID > maxItemID {
@@ -193,12 +225,20 @@ func (st *worldStore) load() (*persistedState, error) {
 				maxKeySerial = ki.Serial
 			}
 		}
+		for _, n := range pp.Notices {
+			if n.ID > maxNoticeID {
+				maxNoticeID = n.ID
+			}
+		}
 	}
 	if ps.NextItemID < maxItemID {
 		ps.NextItemID = maxItemID
 	}
 	if ps.NextKeyItemSerial < maxKeySerial {
 		ps.NextKeyItemSerial = maxKeySerial
+	}
+	if ps.NextNoticeID < maxNoticeID {
+		ps.NextNoticeID = maxNoticeID
 	}
 	var maxJunk uint32
 	for _, jl := range ps.JunkPool {
@@ -347,6 +387,7 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 		NextItemID:        s.nextItemID,
 		NextKeyItemSerial: s.nextKeyItemSerial,
 		NextJunkLineupID:  s.nextJunkLineupID,
+		NextNoticeID:      s.nextNoticeID,
 		Season:            s.season,
 		HallOfFame:        append([]SeasonRecord(nil), s.hallOfFame...),
 		BossOverride:      s.bossOverride,
@@ -373,6 +414,8 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 			GarageThemeID:       p.garageThemeID,
 			GaragePropsMask:     p.garagePropsMask,
 			BonusInventorySlots: p.bonusInventorySlots,
+			ClaimedRewards:      stringSetToSortedSlice(p.claimedRewards),
+			Notices:             clonePlayerNotices(p.notices),
 		}
 	}
 	for id, tm := range s.teams {

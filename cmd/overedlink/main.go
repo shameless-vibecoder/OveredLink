@@ -276,6 +276,23 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	if err != nil {
 		return err
 	}
+	if ws != nil {
+		ws.SetAnnouncementProvider(func() *world.AnnouncementBanner {
+			ann := s.ActiveAnnouncement()
+			if ann == nil {
+				return nil
+			}
+			return &world.AnnouncementBanner{
+				ID:          ann.ID,
+				Level:       ann.Level,
+				Title:       ann.Title,
+				Message:     ann.Message,
+				URL:         ann.URL,
+				UpdatedUnix: ann.UpdatedUnix,
+				ExpiresUnix: ann.ExpiresUnix,
+			}
+		})
+	}
 	if *addr != "" {
 		if err = s.Start(*addr); err != nil {
 			return err

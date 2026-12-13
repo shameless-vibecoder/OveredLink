@@ -396,9 +396,11 @@ type RewardInfo struct {
 	Unknown []Field
 }
 
+// IntegratedRewardInfo (0x01B9A8D8, IsInitialized 0x017697E8 mask 0x1):
+// F1 is the singular required check trigger; F2 is the repeated list of granted rewards.
 type IntegratedRewardInfo struct {
-	F1      RewardInfo                    `pb:"1"`
-	F2      []BattleNormalRewardCheckInfo `pb:"2"`
+	F1      BattleNormalRewardCheckInfo `pb:"1"`
+	F2      []RewardInfo                `pb:"2"`
 	Unknown []Field
 }
 

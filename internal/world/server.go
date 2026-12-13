@@ -34,6 +34,7 @@ type Config struct {
 	BossCatalog                       []BossSpec
 	ShopCatalogPath                   string
 	ShopCatalog                       *ShopCatalog
+	AnnouncementProvider              func() *AnnouncementBanner
 	TicketVerifier                    func(ticket []byte) (onlineID string, ok bool)
 	TicketVerifierWithSession         func(ticket, sessionKey []byte) (onlineID string, ok bool)
 	MinArbitrationDuration            time.Duration
@@ -133,6 +134,8 @@ type player struct {
 	garageThemeID       uint32
 	garagePropsMask     uint64
 	bonusInventorySlots uint32
+	claimedRewards      map[string]bool
+	notices             []PlayerNotice
 }
 type Server struct {
 	cfg                  Config
@@ -190,6 +193,7 @@ type Server struct {
 	nextItemID           uint64
 	nextKeyItemSerial    uint64
 	nextJunkLineupID     uint32
+	nextNoticeID         uint32
 	ioWG                 sync.WaitGroup
 	persistWG            sync.WaitGroup
 }
@@ -245,9 +249,11 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid world shop catalog: %w", err)
 	}
-	if compiledCatalog.totalParts > 0 || compiledCatalog.totalKeyItems > 0 {
-		cfg.Logger.Printf("shop catalog loaded: %d parts, %d key items, %d expansion tiers",
-			compiledCatalog.totalParts, compiledCatalog.totalKeyItems, len(compiledCatalog.expTiers))
+	if compiledCatalog.totalParts > 0 || compiledCatalog.totalKeyItems > 0 || compiledCatalog.totalRewardParts > 0 {
+		cfg.Logger.Printf("shop catalog loaded: %d parts, %d reward parts, %d key items, %d expansion tiers, %d meta achievements, %d mission clears, %d subquests, %d NPC mercs, %d cannons",
+			compiledCatalog.totalParts, compiledCatalog.totalRewardParts, compiledCatalog.totalKeyItems,
+			len(compiledCatalog.expTiers), len(compiledCatalog.metaByID), len(compiledCatalog.missionClearRew),
+			len(compiledCatalog.subQuestRew), len(compiledCatalog.usableNPCMercs), len(compiledCatalog.availableCannons))
 	} else if cfg.DataDir != "" {
 		cfg.Logger.Printf("shop catalog not found in %s (shop will be empty until shop_catalog.json is generated)", cfg.DataDir)
 	}
@@ -305,6 +311,7 @@ func New(cfg Config) (*Server, error) {
 		srv.nextItemID = loaded.NextItemID
 		srv.nextKeyItemSerial = loaded.NextKeyItemSerial
 		srv.nextJunkLineupID = loaded.NextJunkLineupID
+		srv.nextNoticeID = loaded.NextNoticeID
 		srv.season = loaded.Season
 		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
 		srv.bossOverride = loaded.BossOverride
@@ -331,6 +338,8 @@ func New(cfg Config) (*Server, error) {
 				garageThemeID:       pp.GarageThemeID,
 				garagePropsMask:     pp.GaragePropsMask,
 				bonusInventorySlots: pp.BonusInventorySlots,
+				claimedRewards:      sliceToStringSet(pp.ClaimedRewards),
+				notices:             clonePlayerNotices(pp.Notices),
 				acData:              st.loadBlob("acdata", pp.Info.F1, maxACDataBytes),
 				emblem:              st.loadBlob("emblems", pp.Info.F1, maxEmblemBytes),
 			}
@@ -1743,10 +1752,8 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		return OKResponse(nil), false
-	case 1064, 1093, 1147:
-		// Repeated-list responses whose IsInitialized accepts an empty body
-		// (0x0175BEA8 or 0x014A0A10):
-		// 1064 NoticeList, 1093 WelcomeMessageInfoList, 1147 DLCStatusList.
+	case 1147:
+		// DLCStatusList (IsInitialized 0x0175BEA8 accepts empty body; 0 PSN Store tickets).
 		return OKResponse(nil), false
 	case 1146:
 		var q RequestGetDLCStatus
@@ -1771,6 +1778,9 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 	case 1162:
 		return OKResponse(nil), true
 	default:
+		if resp, disc, handled := s.dispatchNotices(ss, r, time.Now().UTC()); handled {
+			return resp, disc
+		}
 		if resp, disc, handled := s.dispatchShop(ss, r); handled {
 			return resp, disc
 		}

@@ -1119,12 +1119,58 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		grossShare := totalGross / uint64(len(participants))
 
-		type moneyBackup struct {
-			member    *player
-			prevMoney uint64
-			prevF11   uint64
+		type participantBackup struct {
+			member      *player
+			prevMoney   uint64
+			prevF11     uint64
+			prevItems   []OwnedPart
+			prevKeys    []OwnedKeyItem
+			prevClaimed map[string]bool
+			prevNotices []PlayerNotice
 		}
-		backups := make([]moneyBackup, 0, len(participants))
+		backups := make([]participantBackup, 0, len(participants))
+		backedUp := make(map[uint32]bool, len(participants))
+		prevTeams := make(map[uint32]TeamInfo)
+		prevNextItem := s.nextItemID
+		prevNextSerial := s.nextKeyItemSerial
+		prevNextNotice := s.nextNoticeID
+		dirty := false
+
+		// Snapshot every participating player (and their team) up front so persist failure rolls back cleanly.
+		memberList := make([]*player, 0, len(participants))
+		for _, pp := range participants {
+			member := s.playersByID[pp.F1]
+			if member == nil && pp.F1 == p.info.F1 {
+				member = p
+			}
+			if member != nil && !backedUp[member.info.F1] {
+				backedUp[member.info.F1] = true
+				memberList = append(memberList, member)
+				backups = append(backups, participantBackup{
+					member:      member,
+					prevMoney:   member.money,
+					prevF11:     member.info.F11,
+					prevItems:   cloneOwnedParts(member.items),
+					prevKeys:    cloneOwnedKeyItems(member.keyItems),
+					prevClaimed: cloneStringSet(member.claimedRewards),
+					prevNotices: clonePlayerNotices(member.notices),
+				})
+				if member.info.F3 != 0 {
+					if tm, ok := s.teams[member.info.F3]; ok {
+						if _, saved := prevTeams[member.info.F3]; !saved {
+							prevTeams[member.info.F3] = tm
+						}
+					}
+				}
+			}
+		}
+
+		// Grow equipped server Arm Units reported in BattleNormalInfo.F12 (client immediately
+		// refetches them via RPC 1029 right after 1089).
+		if s.growEquippedArmUnitsLocked(memberList, q.F2.F12) {
+			dirty = true
+		}
+
 		rewards := make([]BattleRewardInfo, 0, len(participants))
 		for _, pp := range participants {
 			member := s.playersByID[pp.F1]
@@ -1145,12 +1191,20 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			}
 			teamID := p.info.F3
 			var money uint64
+			var integrated []IntegratedRewardInfo
 			if member != nil {
 				teamID = member.info.F3
 				prevMoney, prevF11 := member.money, member.info.F11
 				money = addPlayerMoneyLocked(member, netDelta)
 				if member.money != prevMoney || member.info.F11 != prevF11 {
-					backups = append(backups, moneyBackup{member: member, prevMoney: prevMoney, prevF11: prevF11})
+					dirty = true
+				}
+				if q.F2.F3 == 1 {
+					if got, changed := s.grantMissionAndSubQuestRewardsLocked(member, q.F2.F5, q.F2.F11, now); changed {
+						dirty = true
+						integrated = got
+						money = member.money
+					}
 				}
 			}
 			rewards = append(rewards, BattleRewardInfo{
@@ -1161,25 +1215,59 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				F5:  totalGross,
 				F6:  int32(netDelta),
 				F11: money,
+				F15: integrated,
 			})
 		}
-		if len(backups) > 0 {
+		if dirty {
 			if err := s.persistStateWhileUnlocking(); err != nil {
 				for _, b := range backups {
 					b.member.money = b.prevMoney
 					b.member.info.F11 = b.prevF11
+					b.member.items = b.prevItems
+					b.member.keyItems = b.prevKeys
+					b.member.claimedRewards = b.prevClaimed
+					b.member.notices = b.prevNotices
 				}
+				for tid, tm := range prevTeams {
+					s.teams[tid] = tm
+				}
+				s.nextItemID = prevNextItem
+				s.nextKeyItemSerial = prevNextSerial
+				s.nextNoticeID = prevNextNotice
 				return rpcError(), false, true
 			}
 		}
 		return marshalOK(BattleNormalResult{F1: rewards}), false, true
 
-	case 1137: // RequestRegisterAchievementSubQuest -> AchievementSubQuestReward
+	case 1137: // RequestRegisterAchievementSubQuest -> AchievementSubQuestReward (meta-achievements 901..904)
 		var q RequestRegisterAchievementSubQuest
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		return marshalOK(AchievementSubQuestReward{}), false, true
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			return marshalOK(AchievementSubQuestReward{}), false, true
+		}
+		prevMoney, prevF11 := p.money, p.info.F11
+		prevItems := cloneOwnedParts(p.items)
+		prevKeys := cloneOwnedKeyItems(p.keyItems)
+		prevClaimed := cloneStringSet(p.claimedRewards)
+		prevNextItem := s.nextItemID
+		prevNextSerial := s.nextKeyItemSerial
+
+		granted, mutated := s.grantMetaAchievementRewardsLocked(p, q.F2, now)
+		if mutated {
+			if err := s.persistStateWhileUnlocking(); err != nil {
+				p.money, p.info.F11 = prevMoney, prevF11
+				p.items = prevItems
+				p.keyItems = prevKeys
+				p.claimedRewards = prevClaimed
+				s.nextItemID = prevNextItem
+				s.nextKeyItemSerial = prevNextSerial
+				return rpcError(), false, true
+			}
+		}
+		return marshalOK(AchievementSubQuestReward{F1: granted}), false, true
 
 	case 1119: // RequestGetAreaRanking -> AreaRankingSimpleInfoList
 		var q RequestGetAreaRanking
@@ -1282,12 +1370,16 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		return marshalOK(HeadlineNewsArticleList{F1: out}), false, true
 
-	case 1130: // RequestGetAvailableCannonList -> AvailableCannonList
+	case 1130: // RequestGetAvailableCannonList -> AvailableCannonList (customlayoutenemyparam.bin 3110..3572)
 		var q RequestGetAvailableCannonList
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		return marshalOK(AvailableCannonList{}), false, true
+		var ids []uint32
+		if s.shopCatalog != nil && len(s.shopCatalog.availableCannons) > 0 {
+			ids = append([]uint32(nil), s.shopCatalog.availableCannons...)
+		}
+		return marshalOK(AvailableCannonList{F1: ids}), false, true
 	}
 
 	return nil, false, false
@@ -1385,6 +1477,10 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 					CreatedUnix: now.Unix(),
 				})
 			}
+			s.pushTeamNoticeLocked(attackerTeam, noticeTypeTerritoryObtained, now)
+			if prevOwner != 0 {
+				s.pushTeamNoticeLocked(prevOwner, noticeTypeTerritoryLost, now)
+			}
 		} else {
 			b.Durability -= dmg
 			b.BattlesLost++
@@ -1425,6 +1521,16 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 			s.ensureTeamExtraLocked(attackerTeam).Losses++
 		}
 	}
+	// Grow equipped server Arm Units reported in RequestRegisterArbitrationBattleResult.F16
+	// once per arbitration session (cached in arbResults so 1090+1086 never double-grow).
+	arbPlayers := []*player{p}
+	for _, pp := range q.F15 {
+		if mp := s.playersByID[pp.F1]; mp != nil && mp != p {
+			arbPlayers = append(arbPlayers, mp)
+		}
+	}
+	s.growEquippedArmUnitsLocked(arbPlayers, q.F16)
+
 	newMoney := addPlayerMoneyLocked(p, int64(creditReward))
 	reward := BattleRewardInfo{
 		F1:  p.info.F1,

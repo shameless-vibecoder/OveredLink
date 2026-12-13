@@ -162,9 +162,13 @@ func (s *Server) lookupCatalogPartLocked(cat, partsID uint32) (*ShopPartEntry, [
 	if s.shopCatalog == nil {
 		return nil, nil
 	}
-	e := s.shopCatalog.partByCatID[partCatID{cat: cat, partsID: partsID}]
+	ck := partCatID{cat: cat, partsID: partsID}
+	e := s.shopCatalog.partByCatID[ck]
 	if e == nil {
 		return nil, nil
+	}
+	if raw := s.shopCatalog.rawParamsByCatID[ck]; len(raw) > 0 {
+		return e, raw
 	}
 	raw := s.shopCatalog.rawParams[shopPartKey{shopID: e.ShopID, lineupID: e.LineupID}]
 	return e, raw
@@ -291,7 +295,11 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 					F2: 0,
 					F3: it.PartsID,
 					F4: int32(it.Category),
-					F5: it.IsCustom,
+					// Live OveredV verification showed F5=true sets bit 0x40 in GPROG's
+					// synced inventory table, causing the client to skip RPC 1029 and
+					// hide the part from Assembly (unavailable/locked/traded flag).
+					// Always send false for active owned garage items!
+					F5: false,
 				})
 			}
 		}
@@ -488,11 +496,14 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			var maxGrow uint32
 			var customName string
 			isCustom := false
+			rawParam := s.shopCatalog.rawParams[shopPartKey{shopID: e.ShopID, lineupID: e.LineupID}]
 			if e.Category == 10 {
-				if q.F7 <= 3 {
-					growType = int32(q.F7)
+				if isPartGrowable(e.Category, rawParam) {
+					if q.F7 >= 1 && q.F7 <= maxGrowTypeID {
+						growType = int32(q.F7)
+					}
+					maxGrow = defaultArmUnitMaxGrow
 				}
-				maxGrow = defaultArmUnitMaxGrow
 				if len(q.F6) > 0 {
 					customName = string(sanitizeUTF8Bytes(q.F6, maxCustomPartNameBytes))
 				}
@@ -875,7 +886,40 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		// ACV seeds defaults 1 and 7 client-side (0x00FF8120) and appends any
 		// additional 0x50000 team key items returned here.
-		return marshalOK(KeyItemList{}), false, true
+		tid := q.F2
+		if tid == 0 {
+			if p := s.lookupPlayer(ss.identity); p != nil {
+				tid = p.info.F3
+			}
+		}
+		ex := s.teamExtras[tid]
+		if ex == nil || len(ex.KeyItems) == 0 {
+			return marshalOK(KeyItemList{}), false, true
+		}
+		want := make(map[uint32]bool, len(q.F3))
+		for _, id := range q.F3 {
+			want[id] = true
+		}
+		var matched []KeyItem
+		for _, ki := range ex.KeyItems {
+			if len(want) == 0 || want[ki.KeyID] {
+				matched = append(matched, KeyItem{F1: ki.Serial, F2: ki.KeyID, F3: ki.Value})
+			}
+		}
+		limit := uint64(q.F6)
+		if limit == 0 || limit > maxInventoryPageLimit {
+			limit = maxInventoryPageLimit
+		}
+		offset := q.F5
+		var page []KeyItem
+		if offset < uint64(len(matched)) {
+			end := offset + limit
+			if end > uint64(len(matched)) {
+				end = uint64(len(matched))
+			}
+			page = matched[offset:end]
+		}
+		return marshalOK(KeyItemList{F1: page}), false, true
 
 	case 1109: // RequestRegisterGarageCustomInfo -> EMPTY
 		var q RequestRegisterGarageCustomInfo
@@ -978,11 +1022,13 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 				continue
 			}
 			var price uint32
-			if ce, _ := s.lookupCatalogPartLocked(cat, fp.F2); ce != nil {
+			var craw []byte
+			if ce, raw := s.lookupCatalogPartLocked(cat, fp.F2); ce != nil {
 				price = ce.Price
+				craw = raw
 			}
 			var maxGrow uint32
-			if cat == 10 {
+			if isPartGrowable(cat, craw) {
 				maxGrow = defaultArmUnitMaxGrow
 			}
 			p.items = append(p.items, OwnedPart{
@@ -1050,13 +1096,18 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		prevSrc, prevSrcF11 := src.money, src.info.F11
 		prevDst, prevDstF11 := dst.money, dst.info.F11
+		prevDstNotices := clonePlayerNotices(dst.notices)
+		prevNoticeID := s.nextNoticeID
 
 		setPlayerMoneyLocked(src, src.money-amt)
 		setPlayerMoneyLocked(dst, dst.money+amt)
+		s.pushPlayerNoticeLocked(dst, noticeTypeMoneyReceived, time.Now().UTC())
 
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			src.money, src.info.F11 = prevSrc, prevSrcF11
 			dst.money, dst.info.F11 = prevDst, prevDstF11
+			dst.notices = prevDstNotices
+			s.nextNoticeID = prevNoticeID
 			return rpcError(), false, true
 		}
 		return OKResponse(nil), false, true
@@ -1097,13 +1148,18 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 
 		prevSrcItems := cloneOwnedParts(src.items)
 		prevDstItems := cloneOwnedParts(dst.items)
+		prevDstNotices := clonePlayerNotices(dst.notices)
+		prevNoticeID := s.nextNoticeID
 
 		src.items = append(src.items[:idx], src.items[idx+1:]...)
 		dst.items = append(dst.items, it)
+		s.pushPlayerNoticeLocked(dst, noticeTypePartsReceived, time.Now().UTC())
 
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			src.items = prevSrcItems
 			dst.items = prevDstItems
+			dst.notices = prevDstNotices
+			s.nextNoticeID = prevNoticeID
 			return rpcError(), false, true
 		}
 		return OKResponse(nil), false, true

@@ -69,14 +69,18 @@ type pwFailBucket struct {
 }
 
 type teamExtra struct {
-	PasswordSalt string            `json:"password_salt,omitempty"`
-	PasswordHash string            `json:"password_hash,omitempty"`
-	EmblemUGC    uint64            `json:"emblem_ugc,omitempty"`
-	Comments     map[uint32]string `json:"comments,omitempty"`
-	JoinRequests []uint32          `json:"join_requests,omitempty"`
-	Wins         uint32            `json:"wins,omitempty"`
-	Losses       uint32            `json:"losses,omitempty"`
-	emblem       []byte            // stored on disk in team_emblems/<teamID>.bin
+	PasswordSalt       string                      `json:"password_salt,omitempty"`
+	PasswordHash       string                      `json:"password_hash,omitempty"`
+	EmblemUGC          uint64                      `json:"emblem_ugc,omitempty"`
+	Comments           map[uint32]string           `json:"comments,omitempty"`
+	JoinRequests       []uint32                    `json:"join_requests,omitempty"`
+	JoinVotes          map[uint32]map[uint32]int32 `json:"join_votes,omitempty"` // applicantID -> voterID -> 1(permit)|2(reject)
+	ApprovedApplicants []uint32                    `json:"approved_applicants,omitempty"`
+	KickVoteTarget     uint32                      `json:"kick_vote_target,omitempty"`
+	KeyItems           []OwnedKeyItem              `json:"key_items,omitempty"`
+	Wins               uint32                      `json:"wins,omitempty"`
+	Losses             uint32                      `json:"losses,omitempty"`
+	emblem             []byte                      // stored on disk in team_emblems/<teamID>.bin
 }
 
 func cloneTeamExtra(src *teamExtra) *teamExtra {
@@ -84,12 +88,13 @@ func cloneTeamExtra(src *teamExtra) *teamExtra {
 		return nil
 	}
 	cp := &teamExtra{
-		PasswordSalt: src.PasswordSalt,
-		PasswordHash: src.PasswordHash,
-		EmblemUGC:    src.EmblemUGC,
-		Wins:         src.Wins,
-		Losses:       src.Losses,
-		emblem:       bytes.Clone(src.emblem),
+		PasswordSalt:   src.PasswordSalt,
+		PasswordHash:   src.PasswordHash,
+		EmblemUGC:      src.EmblemUGC,
+		KickVoteTarget: src.KickVoteTarget,
+		Wins:           src.Wins,
+		Losses:         src.Losses,
+		emblem:         bytes.Clone(src.emblem),
 	}
 	if len(src.Comments) > 0 {
 		cp.Comments = make(map[uint32]string, len(src.Comments))
@@ -99,6 +104,22 @@ func cloneTeamExtra(src *teamExtra) *teamExtra {
 	}
 	if len(src.JoinRequests) > 0 {
 		cp.JoinRequests = append([]uint32(nil), src.JoinRequests...)
+	}
+	if len(src.JoinVotes) > 0 {
+		cp.JoinVotes = make(map[uint32]map[uint32]int32, len(src.JoinVotes))
+		for appID, votes := range src.JoinVotes {
+			vm := make(map[uint32]int32, len(votes))
+			for voterID, v := range votes {
+				vm[voterID] = v
+			}
+			cp.JoinVotes[appID] = vm
+		}
+	}
+	if len(src.ApprovedApplicants) > 0 {
+		cp.ApprovedApplicants = append([]uint32(nil), src.ApprovedApplicants...)
+	}
+	if len(src.KeyItems) > 0 {
+		cp.KeyItems = cloneOwnedKeyItems(src.KeyItems)
 	}
 	return cp
 }
@@ -268,10 +289,19 @@ func (s *Server) addPlayerToTeamLocked(teamID uint32, p *player) bool {
 	tm.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
 	s.teams[teamID] = normalizeTeamInfo(tm)
 	p.info.F3 = teamID
-	// Purge this player's pending join requests across all teams once joined.
+	// Purge this player's pending join requests & votes across all teams once joined.
 	for _, ex := range s.teamExtras {
-		if ex != nil && len(ex.JoinRequests) > 0 {
+		if ex == nil {
+			continue
+		}
+		if len(ex.JoinRequests) > 0 {
 			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, p.info.F1)
+		}
+		if len(ex.ApprovedApplicants) > 0 {
+			ex.ApprovedApplicants = removeUint32Slice(ex.ApprovedApplicants, p.info.F1)
+		}
+		if ex.JoinVotes != nil {
+			delete(ex.JoinVotes, p.info.F1)
 		}
 	}
 	return true
@@ -603,6 +633,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		prevReqs := append([]uint32(nil), ex.JoinRequests...)
 		ex.JoinRequests = append(ex.JoinRequests, p.info.F1)
+		s.pushTeamLeaderNoticeLocked(q.F2, noticeTypeEnlistmentRequest, time.Now().UTC())
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			ex.JoinRequests = prevReqs
 			return rpcError(), false, true
@@ -708,11 +739,15 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if p == nil {
 			return OKResponse(nil), false, true
 		}
-		if ex := s.teamExtras[q.F2]; ex != nil && containsUint32(ex.JoinRequests, p.info.F1) {
-			prev := append([]uint32(nil), ex.JoinRequests...)
+		if ex := s.teamExtras[q.F2]; ex != nil && (containsUint32(ex.JoinRequests, p.info.F1) || containsUint32(ex.ApprovedApplicants, p.info.F1)) {
+			prev := cloneTeamExtra(ex)
 			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, p.info.F1)
+			ex.ApprovedApplicants = removeUint32Slice(ex.ApprovedApplicants, p.info.F1)
+			if ex.JoinVotes != nil {
+				delete(ex.JoinVotes, p.info.F1)
+			}
 			if err := s.persistStateWhileUnlocking(); err != nil {
-				ex.JoinRequests = prev
+				s.teamExtras[q.F2] = prev
 				return rpcError(), false, true
 			}
 		}
@@ -906,12 +941,22 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if applicant != nil {
 			prevApplicantTeam = applicant.info.F3
 		}
+		now := time.Now().UTC()
 		if q.F4 == 1 && applicant != nil && applicant.info.F3 == 0 {
 			if !s.addPlayerToTeamLocked(tid, applicant) {
 				return rpcError(), false, true
 			}
+			s.pushPlayerNoticeLocked(applicant, noticeTypeEnlistmentAccepted, now)
+			s.pushTeamNoticeLocked(tid, noticeTypeNewTeamMember, now)
 		} else {
 			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, q.F3)
+			ex.ApprovedApplicants = removeUint32Slice(ex.ApprovedApplicants, q.F3)
+			if ex.JoinVotes != nil {
+				delete(ex.JoinVotes, q.F3)
+			}
+			if applicant != nil && q.F4 == 2 {
+				s.pushPlayerNoticeLocked(applicant, noticeTypeEnlistmentRejected, now)
+			}
 		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			s.teams[tid] = prevTeam
@@ -923,19 +968,77 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		return OKResponse(nil), false, true
 
-	case 1017: // GetOwnTeamVoteStatus
+	case 1017: // GetOwnTeamVoteStatus -> OwnTeamVoteStatus (F2 in {0=join, 1=kick})
 		var q GetOwnTeamVoteStatus
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		return marshalOK(OwnTeamVoteStatus{F2: 0}), false, true
+		voteCat := q.F4
+		if voteCat != 0 && voteCat != 1 {
+			voteCat = 0
+		}
+		p := s.lookupPlayer(ss.identity)
+		if p == nil || p.info.F3 == 0 {
+			return marshalOK(OwnTeamVoteStatus{F2: voteCat}), false, true
+		}
+		ex := s.teamExtras[p.info.F3]
+		if ex == nil || voteCat != 0 {
+			return marshalOK(OwnTeamVoteStatus{F2: voteCat}), false, true
+		}
+		entries := make([]OneVoteStatus, 0, len(ex.JoinRequests)+len(ex.ApprovedApplicants))
+		seenApp := make(map[uint32]bool)
+		for _, appID := range ex.JoinRequests {
+			if appID == 0 || seenApp[appID] {
+				continue
+			}
+			seenApp[appID] = true
+			var callerVote int32
+			if vm := ex.JoinVotes[appID]; vm != nil {
+				if v := vm[p.info.F1]; v == 1 || v == 2 {
+					callerVote = v
+				}
+			}
+			entries = append(entries, OneVoteStatus{F1: appID, F2: callerVote, F3: 0})
+		}
+		for _, appID := range ex.ApprovedApplicants {
+			if appID == 0 || seenApp[appID] {
+				continue
+			}
+			seenApp[appID] = true
+			entries = append(entries, OneVoteStatus{F1: appID, F2: 1, F3: 1})
+		}
+		return marshalOK(OwnTeamVoteStatus{F1: entries, F2: voteCat}), false, true
 
-	case 1018: // GetJoiningTeamStatus
+	case 1018: // GetJoiningTeamStatus -> JoiningTeamStatus (F2: 0=pending, 1=approved/joinable)
 		var q GetJoiningTeamStatus
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		return marshalOK(JoiningTeamStatus{}), false, true
+		p := s.lookupPlayer(ss.identity)
+		if p == nil {
+			return marshalOK(JoiningTeamStatus{}), false, true
+		}
+		tids := make([]uint32, 0, len(s.teamExtras))
+		for tid := range s.teamExtras {
+			tids = append(tids, tid)
+		}
+		sort.Slice(tids, func(i, j int) bool { return tids[i] < tids[j] })
+		var statuses []TeamStatus
+		for _, tid := range tids {
+			ex := s.teamExtras[tid]
+			if ex == nil {
+				continue
+			}
+			if _, ok := s.teams[tid]; !ok {
+				continue
+			}
+			if containsUint32(ex.ApprovedApplicants, p.info.F1) {
+				statuses = append(statuses, TeamStatus{F1: tid, F2: 1})
+			} else if containsUint32(ex.JoinRequests, p.info.F1) {
+				statuses = append(statuses, TeamStatus{F1: tid, F2: 0})
+			}
+		}
+		return marshalOK(JoiningTeamStatus{F1: statuses}), false, true
 
 	case 1022, 1038: // RequestVoteKickTeamRequest/VoteKickMember (func_01757478/func_017561FC: F1=caller, F2=team, F3=target, F4=1 approve / 2 reject)
 		var q RequestVoteKickTeamRequest
@@ -965,10 +1068,18 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		if q.F4 == 2 {
-			// Leader rejected the kick vote; member remains on the team.
+			// Leader rejected the kick vote; clear active kick target and keep member.
+			if ex := s.teamExtras[tid]; ex != nil && ex.KickVoteTarget == q.F3 {
+				ex.KickVoteTarget = 0
+				_ = s.persistStateWhileUnlocking()
+			}
 			return OKResponse(nil), false, true
 		}
+		if ex := s.teamExtras[tid]; ex != nil && ex.KickVoteTarget == q.F3 {
+			ex.KickVoteTarget = 0
+		}
 		_, rollback := s.removePlayerFromTeamLocked(target)
+		s.pushPlayerNoticeLocked(target, noticeTypeTeamDischarged, time.Now().UTC())
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			if rollback != nil {
 				rollback()
@@ -982,7 +1093,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		return marshalOK(VoteKickMember{F1: 0}), false, true
+		var target uint32
+		if p := s.lookupPlayer(ss.identity); p != nil && p.info.F3 != 0 {
+			if ex := s.teamExtras[p.info.F3]; ex != nil {
+				target = ex.KickVoteTarget
+			}
+		}
+		return marshalOK(VoteKickMember{F1: target}), false, true
 
 	case 1125: // RequestGetTeamRecord
 		var q RequestGetTeamRecord

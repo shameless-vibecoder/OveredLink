@@ -504,7 +504,12 @@ func TestWorldEndToEnd(t *testing.T) {
 	if len(smallInv.F1) != 1 || smallInv.F1[0].F1 < minServerItemID || smallInv.F1[0].F3 != 110 {
 		t.Fatalf("SmallItemInfoList after 1144 sync: %+v", smallInv.F1)
 	}
-	for _, emptyID := range []uint32{1061, 1064, 1093, 1097, 1109, 1147} {
+	var welcome WelcomeMessageInfoList
+	decodeOK(t, 1093, g.call(0, 1093, RequestGetWelcomeMessageInfoList{F1: 1}), &welcome)
+	if len(welcome.F1) == 0 || len(welcome.F1[0].F2) == 0 || len(welcome.F1[0].F3) == 0 {
+		t.Fatalf("WelcomeMessageInfoList unexpected: %+v", welcome.F1)
+	}
+	for _, emptyID := range []uint32{1061, 1064, 1071, 1072, 1094, 1097, 1109, 1147, 1151} {
 		decodeOK(t, emptyID, g.callRaw(0, emptyID, nil), nil)
 	}
 	// Querying a nonexistent other player via 1001 must stay read-only and return

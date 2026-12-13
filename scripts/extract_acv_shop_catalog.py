@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+import glob
 import json
 import os
+import re
 import struct
 import sys
 import zlib
@@ -99,6 +101,18 @@ def load_acvparts_bytes(usrdir: str, patch_usrdir: str | None) -> tuple[bytes, s
     return open(acvparts_path, "rb").read(), acvparts_path
 
 
+def load_patch_bnd_member(patch_usrdir: str | None, basename_lower: str) -> bytes | None:
+    if not patch_usrdir:
+        return None
+    patch_bnd = os.path.join(patch_usrdir, "bind", "patch.bnd")
+    if not os.path.isfile(patch_bnd):
+        return None
+    for name, payload in parse_bnd3(open(patch_bnd, "rb").read()):
+        if os.path.basename(name.replace("\\", "/")).lower() == basename_lower:
+            return payload
+    return None
+
+
 def parse_fmg(path: str) -> dict[int, bytes]:
     data = open(path, "rb").read()
     be = data[1] != 0
@@ -116,14 +130,18 @@ def parse_fmg(path: str) -> dict[int, bytes]:
     return out
 
 
-def parse_param(path: str) -> tuple[bytes, list[tuple[int, int, int]]]:
-    data = open(path, "rb").read()
+def parse_param_bytes(data: bytes) -> list[tuple[int, int, int]]:
     _str_off, _short_off, _unk, _ver, row_cnt = struct.unpack(">IHHHH", data[:12])
     rows = []
     for i in range(row_cnt):
         rid, doff, noff = struct.unpack(">III", data[48 + i * 12 : 48 + (i + 1) * 12])
         rows.append((rid, doff, noff))
-    return data, rows
+    return rows
+
+
+def parse_param(path: str) -> tuple[bytes, list[tuple[int, int, int]]]:
+    data = open(path, "rb").read()
+    return data, parse_param_bytes(data)
 
 
 def is_placeholder_name(raw: bytes | None) -> bool:
@@ -150,13 +168,18 @@ def find_partsname_fmg(usrdir: str) -> str:
     raise FileNotFoundError(f"could not locate partsname_*.fmg under {usrdir}/lang/")
 
 
-def extract_parts(usrdir: str, patch_usrdir: str | None = None, include_damaged: bool = False) -> tuple[list[dict], str]:
+def extract_parts(
+    usrdir: str,
+    patch_usrdir: str | None = None,
+    include_damaged: bool = False,
+) -> tuple[list[dict], dict[tuple[int, int], dict], str]:
     data, source = load_acvparts_bytes(usrdir, patch_usrdir)
     hdr = struct.unpack(">26H", data[:52])
     counts = hdr[2:16]
     names = parse_fmg(find_partsname_fmg(usrdir))
 
     parts: list[dict] = []
+    all_parts_by_key: dict[tuple[int, int], dict] = {}
     pos = 0x34
     next_lineup = 1
     for cat in range(14):
@@ -171,6 +194,16 @@ def extract_parts(usrdir: str, patch_usrdir: str | None = None, include_damaged:
             if len(rec) != stride:
                 raise ValueError(f"truncated acvparts.bin at cat={cat} idx={i}")
             pid, mid, price, weight, en_drain = struct.unpack(">HHIHH", rec[:12])
+            if pid < 9000 and (cat, pid) not in all_parts_by_key:
+                all_parts_by_key[(cat, pid)] = {
+                    "category": cat,
+                    "parts_id": pid,
+                    "model_id": mid,
+                    "price": price,
+                    "weight": weight,
+                    "en_drain": en_drain,
+                    "raw_param_b64": base64.b64encode(rec).decode("ascii"),
+                }
             if pid >= 9000 or price == 0:
                 continue
             raw_name = names.get(cat * 10000 + pid)
@@ -196,7 +229,7 @@ def extract_parts(usrdir: str, patch_usrdir: str | None = None, include_damaged:
         pos += cnt * stride
     if pos != len(data):
         raise ValueError(f"acvparts.bin trailing bytes: parsed {pos} != {len(data)}")
-    return parts, source
+    return parts, all_parts_by_key, source
 
 
 def extract_key_items(usrdir: str) -> list[dict]:
@@ -261,21 +294,219 @@ def extract_key_items(usrdir: str) -> list[dict]:
     return items
 
 
+def extract_rewards_and_unlocks(
+    usrdir: str,
+    patch_usrdir: str | None,
+    shop_parts: list[dict],
+    all_parts_by_key: dict[tuple[int, int], dict],
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[int], list[int]]:
+    param_dir = os.path.join(usrdir, "param")
+
+    # Map emblem row_id -> prefixed key_id (0x20000 | cat_id).
+    emblem_key_id: dict[int, int] = {}
+    ep_path = os.path.join(param_dir, "emblempieceparam.bin")
+    if os.path.isfile(ep_path):
+        ep_data, ep_rows = parse_param(ep_path)
+        for rid, doff, _ in ep_rows:
+            cat_id = ep_data[doff]
+            emblem_key_id[rid] = KEYITEM_PREFIX_DECAL | cat_id
+
+    shop_part_keys = {(p["category"], p["parts_id"]) for p in shop_parts}
+    reward_parts_map: dict[tuple[int, int], dict] = {}
+    meta_achievements: list[dict] = []
+    mission_clear_map: dict[int, list[dict]] = {}
+    subquest_item_map: dict[tuple[int, int], list[dict]] = {}
+
+    def add_reward_part(cat: int, pid: int) -> None:
+        if (cat, pid) not in shop_part_keys and (cat, pid) in all_parts_by_key:
+            reward_parts_map[(cat, pid)] = all_parts_by_key[(cat, pid)]
+
+    # 1. Parse param/achievementreward.bin (custom big-endian binary format).
+    ar_path = os.path.join(param_dir, "achievementreward.bin")
+    if os.path.isfile(ar_path):
+        ar = open(ar_path, "rb").read()
+        rule_cnt, cond_cnt, rew_cnt, _reloc = struct.unpack(">IIII", ar[:16])
+        rules_off = 0x10
+        conds_off = rules_off + rule_cnt * 16
+        rews_off = conds_off + cond_cnt * 8
+
+        for r_idx in range(rule_cnt):
+            c_cnt, c_start, r_cnt, r_start = struct.unpack(
+                ">IIII", ar[rules_off + r_idx * 16 : rules_off + (r_idx + 1) * 16]
+            )
+            conds = [
+                struct.unpack(">HhhH", ar[conds_off + (c_start + j) * 8 : conds_off + (c_start + j + 1) * 8])[:3]
+                for j in range(c_cnt)
+            ]
+            rews = [
+                struct.unpack(">HhhH", ar[rews_off + (r_start + j) * 8 : rews_off + (r_start + j + 1) * 8])[:3]
+                for j in range(r_cnt)
+            ]
+
+            meta_ids = [p1 for rt, p1, _p2 in rews if rt == 998 and p1 > 0]
+            grants: list[dict] = []
+            for rt, p1, p2 in rews:
+                if rt == 1 and p1 >= 0 and p2 > 0:
+                    add_reward_part(p1, p2)
+                    grants.append({"type": "part", "category": p1, "parts_id": p2})
+                elif rt == 2 and p1 > 0:
+                    grants.append({"type": "money", "money": p1})
+                elif rt == 100 and p1 > 0:
+                    grants.append(
+                        {
+                            "type": "key_item",
+                            "category_id": emblem_key_id.get(p1, KEYITEM_PREFIX_DECAL | 50),
+                            "param_row_id": p1,
+                        }
+                    )
+            if not grants:
+                continue
+
+            if meta_ids:
+                for mid in meta_ids:
+                    meta_achievements.append({"meta_id": mid, "rewards": grants})
+            elif len(conds) == 1 and conds[0][0] == 100 and conds[0][1] >= 0:
+                mission_id = conds[0][1]
+                mission_clear_map.setdefault(mission_id, []).extend(grants)
+            elif len(conds) == 1 and conds[0][0] == 1000 and conds[0][1] >= 0 and conds[0][2] > 0:
+                key = (conds[0][1], conds[0][2])
+                subquest_item_map.setdefault(key, []).extend(grants)
+
+    # 2. Parse mission/*_<4-digit-missionID>.xml -> mission/submission/*.bin (debug_exclude == 0).
+    subquest_rows: dict[tuple[int, int], dict] = {}
+    mission_dir = os.path.join(usrdir, "mission")
+    if os.path.isdir(mission_dir):
+        xml_re = re.compile(r"_(\d{4})\.xml$", re.IGNORECASE)
+        sub_tag_re = re.compile(rb"<Submission>\s*([^<]+?)\s*</Submission>", re.IGNORECASE)
+        sub_cache: dict[str, list[tuple[int, int, int, int]]] = {}
+        for xml_path in sorted(glob.glob(os.path.join(mission_dir, "*.xml"))):
+            m = xml_re.search(os.path.basename(xml_path))
+            if not m:
+                continue
+            mission_id = int(m.group(1))
+            raw_xml = open(xml_path, "rb").read()
+            for sub_raw in sub_tag_re.findall(raw_xml):
+                sub_text = sub_raw.decode("shift_jis", errors="ignore").strip()
+                sub_name = os.path.basename(sub_text.replace("\\", "/")).lower()
+                if not sub_name:
+                    continue
+                if sub_name not in sub_cache:
+                    sub_path = os.path.join(mission_dir, "submission", sub_name)
+                    parsed: list[tuple[int, int, int, int]] = []
+                    if os.path.isfile(sub_path):
+                        sdata, srows = parse_param(sub_path)
+                        for rid, doff, _ in srows:
+                            if doff + 20 > len(sdata):
+                                continue
+                            rank, _unlock, debug_excl, _pad, rew_money, rew_tp = struct.unpack(
+                                ">BBBBII", sdata[doff + 8 : doff + 20]
+                            )
+                            if debug_excl == 0:
+                                parsed.append((rid, rank, rew_money, rew_tp))
+                    sub_cache[sub_name] = parsed
+                for rid, rank, rew_money, rew_tp in sub_cache[sub_name]:
+                    key = (mission_id, rid)
+                    entry = subquest_rows.get(key)
+                    if entry is None:
+                        entry = {
+                            "mission_id": mission_id,
+                            "subquest_id": rid,
+                            "rank": rank,
+                            "money": rew_money,
+                            "team_points": rew_tp,
+                        }
+                        subquest_rows[key] = entry
+                    else:
+                        if rew_money > entry["money"]:
+                            entry["money"] = rew_money
+                        if rew_tp > entry["team_points"]:
+                            entry["team_points"] = rew_tp
+
+    # Merge achievementreward.bin single-subquest item/emblem grants into subquest_rows.
+    for key, grants in sorted(subquest_item_map.items()):
+        entry = subquest_rows.get(key)
+        if entry is None:
+            entry = {
+                "mission_id": key[0],
+                "subquest_id": key[1],
+                "rank": 1,
+                "money": 0,
+                "team_points": 0,
+            }
+            subquest_rows[key] = entry
+        entry["rewards"] = grants
+
+    mission_clear_rewards = [
+        {"mission_id": mid, "rewards": grants}
+        for mid, grants in sorted(mission_clear_map.items())
+    ]
+    subquest_rewards = [entry for _k, entry in sorted(subquest_rows.items())]
+    meta_achievements.sort(key=lambda x: x["meta_id"])
+    reward_parts = [reward_parts_map[k] for k in sorted(reward_parts_map)]
+
+    # 3. Usable Support AI NPC Mercenaries (RPC 1161) from patch.bnd::dlcaiparamset.bin (row_id > 0, max 80).
+    usable_npc_mercs: list[int] = []
+    dlc_ai_bytes = load_patch_bnd_member(patch_usrdir, "dlcaiparamset.bin")
+    if dlc_ai_bytes is None:
+        local_ai = os.path.join(param_dir, "dlcaiparamset.bin")
+        if os.path.isfile(local_ai):
+            dlc_ai_bytes = open(local_ai, "rb").read()
+    if dlc_ai_bytes is not None:
+        for rid, _doff, _ in parse_param_bytes(dlc_ai_bytes):
+            if rid > 0 and len(usable_npc_mercs) < 80:
+                usable_npc_mercs.append(rid)
+
+    # 4. Available Conquest Defense Cannons (RPC 1130) from param/customlayoutenemyparam.bin (max 255).
+    available_cannons: list[int] = []
+    cannon_path = os.path.join(param_dir, "customlayoutenemyparam.bin")
+    if os.path.isfile(cannon_path):
+        _cdata, crows = parse_param(cannon_path)
+        for rid, _doff, _ in crows:
+            if rid > 0 and len(available_cannons) < 255:
+                available_cannons.append(rid)
+
+    return (
+        reward_parts,
+        meta_achievements,
+        mission_clear_rewards,
+        subquest_rewards,
+        usable_npc_mercs,
+        available_cannons,
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate OveredLink shop_catalog.json from local BLUS30516 files")
     ap.add_argument("--usrdir", required=True, help="Path to BLUS30516 PS3_GAME/USRDIR directory")
-    ap.add_argument("--patch-usrdir", default=None, help="Optional path to v01.03 dev_hdd0/game/BLUS30516/USRDIR (loads rebalanced regulation acvparts.bin from bind/patch.bnd)")
+    ap.add_argument("--patch-usrdir", default=None, help="Optional path to v01.03 dev_hdd0/game/BLUS30516/USRDIR (loads rebalanced regulation acvparts.bin and Support AI params from bind/patch.bnd)")
     ap.add_argument("--out", required=True, help="Output path for shop_catalog.json")
     ap.add_argument("--include-damaged", action="store_true", help="Also include D/ damaged starter parts")
     args = ap.parse_args()
 
-    parts, parts_src = extract_parts(args.usrdir, patch_usrdir=args.patch_usrdir, include_damaged=args.include_damaged)
+    parts, all_parts_by_key, parts_src = extract_parts(
+        args.usrdir, patch_usrdir=args.patch_usrdir, include_damaged=args.include_damaged
+    )
     key_items = extract_key_items(args.usrdir)
+    (
+        reward_parts,
+        meta_achievements,
+        mission_clear_rewards,
+        subquest_rewards,
+        usable_npc_mercs,
+        available_cannons,
+    ) = extract_rewards_and_unlocks(args.usrdir, args.patch_usrdir, parts, all_parts_by_key)
+
     catalog = {
         "version": 1,
         "parts": parts,
+        "reward_parts": reward_parts,
         "key_items": key_items,
         "expansion_tiers": DEFAULT_EXPANSION_TIERS,
+        "meta_achievements": meta_achievements,
+        "mission_clear_rewards": mission_clear_rewards,
+        "subquest_rewards": subquest_rewards,
+        "usable_npc_mercenaries": usable_npc_mercs,
+        "available_cannons": available_cannons,
     }
 
     out_dir = os.path.dirname(os.path.abspath(args.out))
@@ -293,7 +524,13 @@ def main() -> int:
         cats[p["category"]] = cats.get(p["category"], 0) + 1
     decal_cnt = sum(1 for k in key_items if (k["category_id"] & 0xFFFF0000) == KEYITEM_PREFIX_DECAL)
     ws_cnt = sum(1 for k in key_items if (k["category_id"] & 0xFFFF0000) == KEYITEM_PREFIX_WORKSHOP)
-    print(f"Wrote {args.out}: {len(parts)} parts ({dict(sorted(cats.items()))}) from {parts_src}, {decal_cnt} decals, {ws_cnt} workshop items, {len(DEFAULT_EXPANSION_TIERS)} expansion tiers")
+    print(
+        f"Wrote {args.out}: {len(parts)} parts ({dict(sorted(cats.items()))}) from {parts_src}, "
+        f"{len(reward_parts)} reward parts, {decal_cnt} decals, {ws_cnt} workshop items, "
+        f"{len(DEFAULT_EXPANSION_TIERS)} expansion tiers, {len(meta_achievements)} meta achievements, "
+        f"{len(mission_clear_rewards)} mission clear rewards, {len(subquest_rewards)} subquest rewards, "
+        f"{len(usable_npc_mercs)} Support AI mercs, {len(available_cannons)} defense cannons"
+    )
     return 0
 
 

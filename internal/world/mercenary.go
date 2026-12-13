@@ -408,12 +408,16 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 			F7: nonNilBytes(comment),
 		}), false, true
 
-	case 1161: // RequestGetUsableNpcMercenaryList
+	case 1161: // RequestGetUsableNpcMercenaryList -> UsableNpcMercenaryList (DLCAIParamset.bin 1..73)
 		var q RequestGetUsableNpcMercenaryList
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		return marshalOK(UsableNpcMercenaryList{}), false, true
+		var ids []uint32
+		if s.shopCatalog != nil && len(s.shopCatalog.usableNPCMercs) > 0 {
+			ids = append([]uint32(nil), s.shopCatalog.usableNPCMercs...)
+		}
+		return marshalOK(UsableNpcMercenaryList{F1: ids}), false, true
 	}
 	return nil, false, false
 }

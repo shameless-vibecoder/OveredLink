@@ -16,8 +16,14 @@ const (
 	shopCatalogVersion  = 1
 	maxShopCatalogBytes = 16 << 20
 	maxShopParts        = 4096
+	maxRewardParts      = 256
 	maxShopKeyItems     = 8192
 	maxWorkshopTiers    = 32
+	maxMetaAchievements = 64
+	maxMissionRewards   = 512
+	maxSubQuestRewards  = 2048
+	maxUsableNPCMercs   = 80  // ACV SupportAiDoc cap (func_0099BC88)
+	maxAvailableCannons = 255 // ACV AvailableCannonList cap (func_0187A434 rejects > 0xFF)
 
 	shopIDNormal uint32 = 1
 	shopIDJunk   uint32 = 2
@@ -46,10 +52,50 @@ const (
 // scripts/extract_acv_shop_catalog.py. No copyrighted game data is shipped in
 // OveredLink.
 type ShopCatalog struct {
-	Version        int                     `json:"version"`
-	Parts          []ShopPartEntry         `json:"parts"`
-	KeyItems       []ShopKeyItemEntry      `json:"key_items,omitempty"`
-	ExpansionTiers []WorkshopExpansionTier `json:"expansion_tiers,omitempty"`
+	Version              int                       `json:"version"`
+	Parts                []ShopPartEntry           `json:"parts"`
+	RewardParts          []ShopPartEntry           `json:"reward_parts,omitempty"`
+	KeyItems             []ShopKeyItemEntry        `json:"key_items,omitempty"`
+	ExpansionTiers       []WorkshopExpansionTier   `json:"expansion_tiers,omitempty"`
+	MetaAchievements     []MetaAchievementEntry    `json:"meta_achievements,omitempty"`
+	MissionClearRewards  []MissionClearRewardEntry `json:"mission_clear_rewards,omitempty"`
+	SubQuestRewards      []SubQuestRewardEntry     `json:"subquest_rewards,omitempty"`
+	UsableNPCMercenaries []uint32                  `json:"usable_npc_mercenaries,omitempty"`
+	AvailableCannons     []uint32                  `json:"available_cannons,omitempty"`
+}
+
+// RewardGrantEntry describes one reward item granted by a mission clear,
+// sub-quest, or cross-mission meta-achievement (RPC 1089 F15 / RPC 1137).
+type RewardGrantEntry struct {
+	Type       string `json:"type"` // "part", "key_item", "money", "team_points"
+	Category   uint32 `json:"category,omitempty"`
+	PartsID    uint32 `json:"parts_id,omitempty"`
+	CategoryID uint32 `json:"category_id,omitempty"`
+	ParamRowID uint32 `json:"param_row_id,omitempty"`
+	Money      uint64 `json:"money,omitempty"`
+	TeamPoints uint32 `json:"team_points,omitempty"`
+}
+
+// MetaAchievementEntry defines one RPC 1137 cross-mission meta-achievement (901..904).
+type MetaAchievementEntry struct {
+	MetaID  uint32             `json:"meta_id"`
+	Rewards []RewardGrantEntry `json:"rewards"`
+}
+
+// MissionClearRewardEntry defines first-time rewards granted on clearing a Story/Order mission.
+type MissionClearRewardEntry struct {
+	MissionID uint32             `json:"mission_id"`
+	Rewards   []RewardGrantEntry `json:"rewards"`
+}
+
+// SubQuestRewardEntry defines rewards granted for achieving a (mission_id, subquest_id) sub-quest.
+type SubQuestRewardEntry struct {
+	MissionID  uint32             `json:"mission_id"`
+	SubQuestID uint32             `json:"subquest_id"`
+	Rank       uint32             `json:"rank,omitempty"`
+	Money      uint64             `json:"money,omitempty"`
+	TeamPoints uint32             `json:"team_points,omitempty"`
+	Rewards    []RewardGrantEntry `json:"rewards,omitempty"`
 }
 
 // ShopPartEntry defines one buyable part in the normal Parts Shop (RPC 1076/1077/1078).
@@ -100,19 +146,31 @@ type partCatID struct {
 	partsID uint32
 }
 
+type subQuestKey struct {
+	missionID  uint32
+	subQuestID uint32
+}
+
 type compiledShopCatalog struct {
-	partsByCat    map[uint32][]*ShopPartEntry
-	partByLineup  map[shopPartKey]*ShopPartEntry
-	partByCatID   map[partCatID]*ShopPartEntry
-	rawParams     map[shopPartKey][]byte
-	keyByCat      map[uint32][]*ShopKeyItemEntry
-	keyByShopKey  map[shopKeyItemKey]*ShopKeyItemEntry
-	decalCats     []uint32
-	decalCatSet   map[uint32]bool
-	expTiers      []WorkshopExpansionTier
-	expByShopKey  map[shopKeyItemKey]WorkshopExpansionTier
-	totalParts    int
-	totalKeyItems int
+	partsByCat       map[uint32][]*ShopPartEntry
+	partByLineup     map[shopPartKey]*ShopPartEntry
+	partByCatID      map[partCatID]*ShopPartEntry
+	rawParams        map[shopPartKey][]byte
+	rawParamsByCatID map[partCatID][]byte
+	keyByCat         map[uint32][]*ShopKeyItemEntry
+	keyByShopKey     map[shopKeyItemKey]*ShopKeyItemEntry
+	decalCats        []uint32
+	decalCatSet      map[uint32]bool
+	expTiers         []WorkshopExpansionTier
+	expByShopKey     map[shopKeyItemKey]WorkshopExpansionTier
+	metaByID         map[uint32][]RewardGrantEntry
+	missionClearRew  map[uint32][]RewardGrantEntry
+	subQuestRew      map[subQuestKey]SubQuestRewardEntry
+	usableNPCMercs   []uint32
+	availableCannons []uint32
+	totalParts       int
+	totalRewardParts int
+	totalKeyItems    int
 }
 
 func defaultExpansionTiers() []WorkshopExpansionTier {
@@ -193,14 +251,18 @@ func LoadShopCatalogFile(path string) (*ShopCatalog, error) {
 
 func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 	cc := &compiledShopCatalog{
-		partsByCat:   make(map[uint32][]*ShopPartEntry),
-		partByLineup: make(map[shopPartKey]*ShopPartEntry),
-		partByCatID:  make(map[partCatID]*ShopPartEntry),
-		rawParams:    make(map[shopPartKey][]byte),
-		keyByCat:     make(map[uint32][]*ShopKeyItemEntry),
-		keyByShopKey: make(map[shopKeyItemKey]*ShopKeyItemEntry),
-		decalCatSet:  make(map[uint32]bool),
-		expByShopKey: make(map[shopKeyItemKey]WorkshopExpansionTier),
+		partsByCat:       make(map[uint32][]*ShopPartEntry),
+		partByLineup:     make(map[shopPartKey]*ShopPartEntry),
+		partByCatID:      make(map[partCatID]*ShopPartEntry),
+		rawParams:        make(map[shopPartKey][]byte),
+		rawParamsByCatID: make(map[partCatID][]byte),
+		keyByCat:         make(map[uint32][]*ShopKeyItemEntry),
+		keyByShopKey:     make(map[shopKeyItemKey]*ShopKeyItemEntry),
+		decalCatSet:      make(map[uint32]bool),
+		expByShopKey:     make(map[shopKeyItemKey]WorkshopExpansionTier),
+		metaByID:         make(map[uint32][]RewardGrantEntry),
+		missionClearRew:  make(map[uint32][]RewardGrantEntry),
+		subQuestRew:      make(map[subQuestKey]SubQuestRewardEntry),
 	}
 	if cat == nil {
 		cc.setExpansionTiers(defaultExpansionTiers())
@@ -209,11 +271,29 @@ func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 	if len(cat.Parts) > maxShopParts {
 		return nil, fmt.Errorf("shop catalog parts count %d exceeds %d", len(cat.Parts), maxShopParts)
 	}
+	if len(cat.RewardParts) > maxRewardParts {
+		return nil, fmt.Errorf("shop catalog reward_parts count %d exceeds %d", len(cat.RewardParts), maxRewardParts)
+	}
 	if len(cat.KeyItems) > maxShopKeyItems {
 		return nil, fmt.Errorf("shop catalog key_items count %d exceeds %d", len(cat.KeyItems), maxShopKeyItems)
 	}
 	if len(cat.ExpansionTiers) > maxWorkshopTiers {
 		return nil, fmt.Errorf("shop catalog expansion_tiers count %d exceeds %d", len(cat.ExpansionTiers), maxWorkshopTiers)
+	}
+	if len(cat.MetaAchievements) > maxMetaAchievements {
+		return nil, fmt.Errorf("shop catalog meta_achievements count %d exceeds %d", len(cat.MetaAchievements), maxMetaAchievements)
+	}
+	if len(cat.MissionClearRewards) > maxMissionRewards {
+		return nil, fmt.Errorf("shop catalog mission_clear_rewards count %d exceeds %d", len(cat.MissionClearRewards), maxMissionRewards)
+	}
+	if len(cat.SubQuestRewards) > maxSubQuestRewards {
+		return nil, fmt.Errorf("shop catalog subquest_rewards count %d exceeds %d", len(cat.SubQuestRewards), maxSubQuestRewards)
+	}
+	if len(cat.UsableNPCMercenaries) > maxUsableNPCMercs {
+		return nil, fmt.Errorf("shop catalog usable_npc_mercenaries count %d exceeds %d", len(cat.UsableNPCMercenaries), maxUsableNPCMercs)
+	}
+	if len(cat.AvailableCannons) > maxAvailableCannons {
+		return nil, fmt.Errorf("shop catalog available_cannons count %d exceeds %d", len(cat.AvailableCannons), maxAvailableCannons)
 	}
 
 	for i := range cat.Parts {
@@ -254,8 +334,46 @@ func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 		}
 		if len(rawBytes) > 0 {
 			cc.rawParams[k] = rawBytes
+			if _, exists := cc.rawParamsByCatID[partCatID{cat: e.Category, partsID: e.PartsID}]; !exists {
+				cc.rawParamsByCatID[partCatID{cat: e.Category, partsID: e.PartsID}] = rawBytes
+			}
 		}
 		cc.totalParts++
+	}
+
+	// Non-shop reward-only parts (e.g. Overed Weapons cat=11, price==0): indexed for
+	// RPC 1029 / 1137 stat decoding only, never exposed in the buyable Parts Shop.
+	for i := range cat.RewardParts {
+		e := cat.RewardParts[i]
+		if e.PartsID == 0 || !validPartCategory(e.Category) {
+			return nil, fmt.Errorf("shop catalog reward_part %d has invalid part/category (%d/%d)", i, e.PartsID, e.Category)
+		}
+		if e.ModelID == 0 {
+			e.ModelID = e.PartsID
+		}
+		var rawBytes []byte
+		if e.RawParamB64 != "" {
+			dec, err := base64.StdEncoding.DecodeString(e.RawParamB64)
+			if err != nil {
+				return nil, fmt.Errorf("reward_part (%d,%d) invalid raw_param_b64: %w", e.Category, e.PartsID, err)
+			}
+			want := expectedPartRecordSize(e.Category)
+			if len(dec) != want {
+				return nil, fmt.Errorf("reward_part (%d,%d) raw_param_b64 length %d != expected %d", e.Category, e.PartsID, len(dec), want)
+			}
+			rawBytes = dec
+		}
+		cp := e
+		ck := partCatID{cat: e.Category, partsID: e.PartsID}
+		if _, exists := cc.partByCatID[ck]; !exists {
+			cc.partByCatID[ck] = &cp
+		}
+		if len(rawBytes) > 0 {
+			if _, exists := cc.rawParamsByCatID[ck]; !exists {
+				cc.rawParamsByCatID[ck] = rawBytes
+			}
+		}
+		cc.totalRewardParts++
 	}
 
 	for i := range cat.KeyItems {
@@ -288,6 +406,45 @@ func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 	}
 	if err := cc.setExpansionTiers(tiers); err != nil {
 		return nil, err
+	}
+
+	for _, ma := range cat.MetaAchievements {
+		if ma.MetaID == 0 || len(ma.Rewards) == 0 {
+			continue
+		}
+		cc.metaByID[ma.MetaID] = append([]RewardGrantEntry(nil), ma.Rewards...)
+	}
+	for _, mc := range cat.MissionClearRewards {
+		if len(mc.Rewards) == 0 {
+			continue
+		}
+		cc.missionClearRew[mc.MissionID] = append([]RewardGrantEntry(nil), mc.Rewards...)
+	}
+	for _, sq := range cat.SubQuestRewards {
+		if sq.SubQuestID == 0 {
+			continue
+		}
+		cp := sq
+		if len(sq.Rewards) > 0 {
+			cp.Rewards = append([]RewardGrantEntry(nil), sq.Rewards...)
+		}
+		cc.subQuestRew[subQuestKey{missionID: sq.MissionID, subQuestID: sq.SubQuestID}] = cp
+	}
+	seenMerc := make(map[uint32]bool, len(cat.UsableNPCMercenaries))
+	for _, id := range cat.UsableNPCMercenaries {
+		if id == 0 || seenMerc[id] {
+			continue
+		}
+		seenMerc[id] = true
+		cc.usableNPCMercs = append(cc.usableNPCMercs, id)
+	}
+	seenCannon := make(map[uint32]bool, len(cat.AvailableCannons))
+	for _, id := range cat.AvailableCannons {
+		if id == 0 || id > 0xFFFF || seenCannon[id] {
+			continue
+		}
+		seenCannon[id] = true
+		cc.availableCannons = append(cc.availableCannons, id)
 	}
 	return cc, nil
 }

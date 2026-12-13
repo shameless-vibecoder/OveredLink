@@ -19,6 +19,7 @@ func makeSyntheticArmUnitRecord(partsID, price uint32) []byte {
 	binary.BigEndian.PutUint32(b[0x04:], price)
 	binary.BigEndian.PutUint16(b[0x08:], 245) // weight
 	binary.BigEndian.PutUint16(b[0x0A:], 190) // enDrain
+	b[0x0D] = 1                               // BASIC.F7 (bGrowEnable = 1)
 	b[0x13] = 7                               // BASIC.F13[0]
 	// Weapon block starts at 0x134
 	w := b[0x134:]
@@ -282,7 +283,10 @@ func TestShopPartsBuySellAndJunkLifecycle(t *testing.T) {
 	}
 	var smallList SmallItemInfoList
 	_ = UnmarshalProto(b1033, &smallList)
-	if len(smallList.F1) != 2 || smallList.F1[1].F3 != 420 || smallList.F1[1].F4 != 10 || !smallList.F1[1].F5 {
+	// Live OveredV verification showed ACVSmallItemInfo.F5=true sets bit 0x40
+	// in GPROG.DAT and causes the client to skip RPC 1029 (hiding custom/grown
+	// parts). Active garage parts must always send F5=false.
+	if len(smallList.F1) != 2 || smallList.F1[0].F5 || smallList.F1[1].F3 != 420 || smallList.F1[1].F4 != 10 || smallList.F1[1].F5 {
 		t.Fatalf("1033 small = %+v", smallList.F1)
 	}
 
