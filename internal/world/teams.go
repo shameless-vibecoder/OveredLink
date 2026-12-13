@@ -365,7 +365,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 				continue
 			}
 			if p := s.lookupPlayer(id); p != nil {
-				out = append(out, normalizeUserInfo(p.info))
+				out = append(out, playerUserInfoLocked(p))
 			}
 		}
 		return marshalOK(UserInfoList{F1: out}), false, true
@@ -379,7 +379,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		out := make([]UserInfo, 0, limit)
 		for i := 0; i < limit; i++ {
 			if p := s.playersByID[q.F1[i]]; p != nil {
-				out = append(out, normalizeUserInfo(p.info))
+				out = append(out, playerUserInfoLocked(p))
 			}
 		}
 		return marshalOK(UserInfoList{F1: out}), false, true

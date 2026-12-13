@@ -1076,7 +1076,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		p := s.getOrCreatePlayer(ss.identity)
-		if p == nil {
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
 			return rpcError(), false, true
 		}
 		// In co-op sorties, only the host calls RPC 1089 (func_008E1FD4 -> func_0174DE9C)
@@ -1085,45 +1085,92 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		// while guests wait for packets tagged with their own playerID (func_008E21B4 /
 		// func_008E2528). Emit one BattleRewardInfo per unique participant in q.F2.F10
 		// (capped at maxSessionParticipants), falling back to the caller when F10 is empty.
+		//
+		// Binary-verified BLUS30516 accounting (func_007A2698 / func_00260E70 / func_00269078 /
+		// func_00759014):
+		//   BattleNormalInfo.F6  = base gross mission reward (0 on failed/aborted sortie)
+		//   PerPlayer.F2         = repair cost, PerPlayer.F3 = ammo cost
+		//   BattleRewardInfo.F5  = total gross mission reward (acct+0x2208)
+		//   BattleRewardInfo.F6  = signed net payout = grossShare - (repair + ammo) (acct+0x2210,
+		//                          applied to local Au by func_00759014; gross share is reconstructed
+		//                          as F6 + ammo + repair at acct+0x220C)
+		totalGross := q.F2.F6
+		if totalGross > maxMissionGrossReward {
+			totalGross = maxMissionGrossReward
+		}
+		if totalGross == 0 && q.F2.F3 == 1 {
+			totalGross = defaultNormalReward
+		}
 		inputLimit := min(len(q.F2.F10), maxSessionParticipants*2)
-		rewards := make([]BattleRewardInfo, 0, min(max(1, inputLimit), maxSessionParticipants))
+		participants := make([]BattleNormalInfoPerPlayer, 0, min(max(1, inputLimit), maxSessionParticipants))
 		seen := make(map[uint32]bool, min(inputLimit, maxSessionParticipants))
 		for _, pp := range q.F2.F10[:inputLimit] {
 			if pp.F1 == 0 || seen[pp.F1] {
 				continue
 			}
-			if len(rewards) >= maxSessionParticipants {
+			if len(participants) >= maxSessionParticipants {
 				break
 			}
 			seen[pp.F1] = true
+			participants = append(participants, pp)
+		}
+		if len(participants) == 0 {
+			participants = append(participants, BattleNormalInfoPerPlayer{F1: p.info.F1})
+		}
+		grossShare := totalGross / uint64(len(participants))
+
+		type moneyBackup struct {
+			member    *player
+			prevMoney uint64
+			prevF11   uint64
+		}
+		backups := make([]moneyBackup, 0, len(participants))
+		rewards := make([]BattleRewardInfo, 0, len(participants))
+		for _, pp := range participants {
 			member := s.playersByID[pp.F1]
 			if member == nil && pp.F1 == p.info.F1 {
 				member = p
+			}
+			repair := min(uint64(pp.F2), maxMissionExpense)
+			ammo := min(pp.F3, maxMissionExpense)
+			netDelta := int64(grossShare) - int64(repair+ammo)
+			if netDelta > int64(maxPlayerMoney) {
+				netDelta = int64(maxPlayerMoney)
+			} else if netDelta < -int64(maxPlayerMoney) {
+				netDelta = -int64(maxPlayerMoney)
+			}
+			// Never allow another sortie host to drain a non-caller's balance via spoofed expenses.
+			if member != nil && member != p && netDelta < 0 {
+				netDelta = 0
 			}
 			teamID := p.info.F3
 			var money uint64
 			if member != nil {
 				teamID = member.info.F3
-				money = member.money
+				prevMoney, prevF11 := member.money, member.info.F11
+				money = addPlayerMoneyLocked(member, netDelta)
+				if member.money != prevMoney || member.info.F11 != prevF11 {
+					backups = append(backups, moneyBackup{member: member, prevMoney: prevMoney, prevF11: prevF11})
+				}
 			}
 			rewards = append(rewards, BattleRewardInfo{
 				F1:  pp.F1,
 				F2:  teamID,
 				F3:  q.F2.F1,
 				F4:  q.F2.F2,
-				F5:  5000,
+				F5:  totalGross,
+				F6:  int32(netDelta),
 				F11: money,
 			})
 		}
-		if len(rewards) == 0 {
-			rewards = append(rewards, BattleRewardInfo{
-				F1:  p.info.F1,
-				F2:  p.info.F3,
-				F3:  q.F2.F1,
-				F4:  q.F2.F2,
-				F5:  5000,
-				F11: p.money,
-			})
+		if len(backups) > 0 {
+			if err := s.persistStateWhileUnlocking(); err != nil {
+				for _, b := range backups {
+					b.member.money = b.prevMoney
+					b.member.info.F11 = b.prevF11
+				}
+				return rpcError(), false, true
+			}
 		}
 		return marshalOK(BattleNormalResult{F1: rewards}), false, true
 
@@ -1378,13 +1425,15 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 			s.ensureTeamExtraLocked(attackerTeam).Losses++
 		}
 	}
+	newMoney := addPlayerMoneyLocked(p, int64(creditReward))
 	reward := BattleRewardInfo{
 		F1:  p.info.F1,
 		F2:  attackerTeam,
 		F3:  areaID,
 		F4:  blockID,
 		F5:  creditReward,
-		F11: p.money + creditReward,
+		F6:  int32(creditReward),
+		F11: newMoney,
 		F22: won,
 	}
 	if len(s.arbResults) >= maxArbitrationSessions {

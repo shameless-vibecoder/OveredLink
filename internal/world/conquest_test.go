@@ -442,18 +442,23 @@ func TestRegisterBattleNormalResultMultiMember(t *testing.T) {
 	call(sMerc, 1145, RequestSyncMoney{F1: uMerc.F1, F4: 25000})
 
 	// Host submits RPC 1089 with all 3 participants (plus a duplicate and zero ID to test hygiene).
+	// Gross mission reward F6=30000 splits 10000 each across the 3 unique participants:
+	//   Host:  10000 - (1200 + 4200) = +4600  -> 104600
+	//   Guest: 10000 - ( 800 + 3100) = +6100  ->   6100
+	//   Merc:  10000 - (1500 + 5500) = +3000  ->  28000
 	req := RegisterBattleNormalResult{
 		F1: uHost.F1,
 		F2: BattleNormalInfo{
 			F1: 101,
 			F2: 7,
 			F3: 1,
+			F6: 30000,
 			F10: []BattleNormalInfoPerPlayer{
-				{F1: uHost.F1, F2: 1, F3: 4200, F4: 0},
-				{F1: uGuest.F1, F2: 1, F3: 3100, F4: 0},
-				{F1: uGuest.F1, F2: 1, F3: 3100, F4: 0}, // duplicate
-				{F1: 0, F2: 1},                          // invalid zero ID
-				{F1: uMerc.F1, F2: 2, F3: 5500, F4: 2},  // cross-team mercenary
+				{F1: uHost.F1, F2: 1200, F3: 4200, F4: 0},
+				{F1: uGuest.F1, F2: 800, F3: 3100, F4: 0},
+				{F1: uGuest.F1, F2: 800, F3: 3100, F4: 0}, // duplicate
+				{F1: 0, F2: 1}, // invalid zero ID
+				{F1: uMerc.F1, F2: 1500, F3: 5500, F4: 2}, // cross-team mercenary
 			},
 		},
 	}
@@ -468,16 +473,24 @@ func TestRegisterBattleNormalResultMultiMember(t *testing.T) {
 	}
 	want := []struct {
 		pid, tid uint32
+		net      int32
 		money    uint64
 	}{
-		{uHost.F1, uHost.F3, 100000},
-		{uGuest.F1, uHost.F3, 0},
-		{uMerc.F1, uMerc.F3, 25000},
+		{uHost.F1, uHost.F3, 4600, 104600},
+		{uGuest.F1, uHost.F3, 6100, 6100},
+		{uMerc.F1, uMerc.F3, 3000, 28000},
 	}
 	for i, w := range want {
 		got := res.F1[i]
-		if got.F1 != w.pid || got.F2 != w.tid || got.F3 != 101 || got.F4 != 7 || got.F5 != 5000 || got.F11 != w.money {
-			t.Fatalf("reward[%d] mismatch: got %+v, want pid=%d tid=%d money=%d", i, got, w.pid, w.tid, w.money)
+		if got.F1 != w.pid || got.F2 != w.tid || got.F3 != 101 || got.F4 != 7 || got.F5 != 30000 || got.F6 != w.net || got.F11 != w.money {
+			t.Fatalf("reward[%d] mismatch: got %+v, want pid=%d tid=%d net=%d money=%d", i, got, w.pid, w.tid, w.net, w.money)
+		}
+		var ui UserInfo
+		if err := UnmarshalProto(call(sHost, 1002, GetUserInfoByPlayerID{F1: w.pid}), &ui); err != nil {
+			t.Fatalf("RPC 1002 for pid %d: %v", w.pid, err)
+		}
+		if ui.F11 != w.money {
+			t.Fatalf("RPC 1002 UserInfo.F11 for pid %d = %d, want %d", w.pid, ui.F11, w.money)
 		}
 	}
 

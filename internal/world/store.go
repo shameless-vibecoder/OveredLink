@@ -16,10 +16,12 @@ import (
 const stateFileVersion = 1
 
 type persistedPlayer struct {
-	Info         UserInfo `json:"info"`
-	Money        uint64   `json:"money"`
-	EmblemUGC    uint64   `json:"emblem_ugc,omitempty"`
-	LastSeenUnix int64    `json:"last_seen_unix,omitempty"`
+	Info            UserInfo `json:"info"`
+	Money           uint64   `json:"money"`
+	MoneySynced     bool     `json:"money_synced,omitempty"`
+	LastMoneySyncTS uint64   `json:"last_money_sync_ts,omitempty"`
+	EmblemUGC       uint64   `json:"emblem_ugc,omitempty"`
+	LastSeenUnix    int64    `json:"last_seen_unix,omitempty"`
 }
 
 type persistedState struct {
@@ -317,11 +319,14 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 		Headlines:    append([]HeadlineEvent(nil), s.headlines...),
 	}
 	for k, p := range s.players {
+		info := playerUserInfoLocked(p)
 		ps.Players[strings.ToLower(k)] = persistedPlayer{
-			Info:         p.info,
-			Money:        p.money,
-			EmblemUGC:    p.emblemUGC,
-			LastSeenUnix: p.lastSeenUnix,
+			Info:            info,
+			Money:           p.money,
+			MoneySynced:     p.moneySynced,
+			LastMoneySyncTS: p.lastMoneySyncTS,
+			EmblemUGC:       p.emblemUGC,
+			LastSeenUnix:    p.lastSeenUnix,
 		}
 	}
 	for id, tm := range s.teams {

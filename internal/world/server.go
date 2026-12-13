@@ -64,6 +64,10 @@ const (
 	gateFirstRecordLimit    = 5 * time.Second
 	gateStageLimit          = 10 * time.Second
 	gateRSAAcquireLimit     = 5 * time.Second
+	maxPlayerMoney          = uint64(999_999_999) // ACV clamp (0x3B9AC9FF in func_001BE260 / func_00FF6AC0)
+	maxMissionGrossReward   = uint64(2_000_000)   // bounds client-reported Story/Order/Boss gross payout
+	maxMissionExpense       = uint64(2_000_000)   // bounds client-reported repair/ammo expenses
+	defaultNormalReward     = uint64(5_000)       // fallback gross reward if BattleNormalInfo.F6 is omitted on a clear
 )
 
 type gateAcceptBucket struct {
@@ -112,12 +116,14 @@ func (ss *session) recordClientNonce(nonce []byte) bool {
 }
 
 type player struct {
-	info         UserInfo
-	money        uint64
-	emblem       []byte
-	emblemUGC    uint64
-	acData       []byte
-	lastSeenUnix int64
+	info            UserInfo
+	money           uint64
+	moneySynced     bool
+	lastMoneySyncTS uint64
+	emblem          []byte
+	emblemUGC       uint64
+	acData          []byte
+	lastSeenUnix    int64
 }
 type Server struct {
 	cfg                  Config
@@ -257,13 +263,22 @@ func New(cfg Config) (*Server, error) {
 		srv.headlines = append([]HeadlineEvent(nil), loaded.Headlines...)
 		for k, pp := range loaded.Players {
 			key := strings.ToLower(k)
+			money := pp.Money
+			if money == 0 && pp.Info.F11 > 0 {
+				money = pp.Info.F11
+			}
+			money = clampMoney(money)
+			info := normalizeUserInfo(pp.Info)
+			info.F11 = money
 			p := &player{
-				info:         normalizeUserInfo(pp.Info),
-				money:        pp.Money,
-				emblemUGC:    pp.EmblemUGC,
-				lastSeenUnix: pp.LastSeenUnix,
-				acData:       st.loadBlob("acdata", pp.Info.F1, maxACDataBytes),
-				emblem:       st.loadBlob("emblems", pp.Info.F1, maxEmblemBytes),
+				info:            info,
+				money:           money,
+				moneySynced:     pp.MoneySynced,
+				lastMoneySyncTS: pp.LastMoneySyncTS,
+				emblemUGC:       pp.EmblemUGC,
+				lastSeenUnix:    pp.LastSeenUnix,
+				acData:          st.loadBlob("acdata", pp.Info.F1, maxACDataBytes),
+				emblem:          st.loadBlob("emblems", pp.Info.F1, maxEmblemBytes),
 			}
 			srv.players[key] = p
 			if p.info.F1 != 0 {
@@ -1224,6 +1239,36 @@ func dateTimeFrom(t time.Time) DateTime {
 	}
 }
 func nowDateTime() DateTime { return dateTimeFrom(time.Now()) }
+func clampMoney(v uint64) uint64 {
+	if v > maxPlayerMoney {
+		return maxPlayerMoney
+	}
+	return v
+}
+func clampMoneySigned(v int64) uint64 {
+	if v <= 0 {
+		return 0
+	}
+	if uint64(v) > maxPlayerMoney {
+		return maxPlayerMoney
+	}
+	return uint64(v)
+}
+func setPlayerMoneyLocked(p *player, amount uint64) uint64 {
+	c := clampMoney(amount)
+	p.money = c
+	p.info.F11 = c
+	return c
+}
+func addPlayerMoneyLocked(p *player, delta int64) uint64 {
+	cur := int64(clampMoney(p.money))
+	return setPlayerMoneyLocked(p, clampMoneySigned(cur+delta))
+}
+func playerUserInfoLocked(p *player) UserInfo {
+	u := normalizeUserInfo(p.info)
+	u.F11 = clampMoney(p.money)
+	return u
+}
 func normalizeUserInfo(u UserInfo) UserInfo {
 	// UserInfo::IsInitialized (0x01758668, mask 0x3FFF) requires all 14 fields.
 	u.F2 = nonNilBytes(u.F2)
@@ -1336,14 +1381,14 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if p == nil {
 			return rpcErrorCode(1, rpcErrUserNotFound), false
 		}
-		return marshalOK(normalizeUserInfo(p.info)), false
+		return marshalOK(playerUserInfoLocked(p)), false
 	case 1002:
 		var q GetUserInfoByPlayerID
 		if !decode(&q) {
 			return rpcError(), false
 		}
 		if p := s.playersByID[q.F1]; p != nil {
-			return marshalOK(normalizeUserInfo(p.info)), false
+			return marshalOK(playerUserInfoLocked(p)), false
 		}
 		return marshalOK(normalizeUserInfo(UserInfo{})), false
 	case 1003:
@@ -1366,7 +1411,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			p.info.F4, p.info.F5 = prevF4, prevF5
 			return rpcError(), false
 		}
-		return marshalOK(normalizeUserInfo(p.info)), false
+		return marshalOK(playerUserInfoLocked(p)), false
 	case 1004:
 		var q ModifyUserInfo
 		if !decode(&q) {
@@ -1387,7 +1432,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			p.info.F4, p.info.F5 = prevF4, prevF5
 			return rpcError(), false
 		}
-		return marshalOK(normalizeUserInfo(p.info)), false
+		return marshalOK(playerUserInfoLocked(p)), false
 	case 1073:
 		var q RequestRegisterPlayer
 		if !decode(&q) {
@@ -1408,7 +1453,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			p.info.F4, p.info.F5 = prevF4, prevF5
 			return rpcError(), false
 		}
-		return marshalOK(normalizeUserInfo(p.info)), false
+		return marshalOK(playerUserInfoLocked(p)), false
 	case 1067:
 		var q RequestCheckRegulationData
 		if !decode(&q) {
@@ -1428,22 +1473,64 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		p := s.getOrCreatePlayer(ss.identity)
-		if p == nil {
+		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
 			return rpcError(), false
 		}
-		// F3 carries the player's actual local GPROG.DAT Au balance (e.g. 275890);
-		// F4 carries the save's baseline/starting Au (e.g. 100000). Prefer F3 so
-		// Independent/Offline progress carries cleanly into World Mode without
-		// resetting Au back to F4; fall back to F4 if F3 is omitted.
-		target := q.F3
-		if target == 0 && q.F4 > 0 {
-			target = q.F4
+		// Idempotency: if the client retries the same non-zero save sync timestamp,
+		// return the authoritative balance without re-applying any delta.
+		if q.F2 != 0 && q.F2 == p.lastMoneySyncTS {
+			return marshalOK(SyncMoneyResult{F1: p.money}), false
 		}
-		if p.money != target {
-			prevMoney := p.money
-			p.money = target
+		// In BLUS30516 (func_001C50DC), F2 is the save sync timestamp (GPROG+0x1D028),
+		// F3 is Offline Au (GPROG+0x27768), and F4 is Online Au (GPROG+0x074F0).
+		// On first migration from Offline -> World Mode, F3 holds the pilot's real
+		// local Au while F4 may still hold the new-game default (100000) or 0.
+		// On subsequent returns after offline play, F3 - F4 is the offline net delta.
+		target := clampMoney(p.money)
+		markSynced := p.moneySynced
+		if q.F3 == 0 && q.F4 == 0 {
+			// Empty sync packet: preserve existing server balance.
+		} else if !p.moneySynced {
+			cand := q.F3
+			if cand == 0 && q.F4 > 0 {
+				cand = q.F4
+			}
+			cand = clampMoney(cand)
+			if target == 0 {
+				target = cand
+			} else if q.F4 == target && q.F3 > 0 {
+				target = clampMoney(q.F3)
+			} else if cand > target {
+				// Covers both recovery from legacy UserInfo.F11=0 (where GPROG+0x074F0
+				// was wiped to 0 while p.money already held 100000) and carrying over
+				// higher offline earnings without ever doubling or losing Au.
+				target = cand
+			}
+			if q.F3 > 0 || q.F2 != 0 {
+				markSynced = true
+			}
+		} else {
+			if q.F4 > 0 {
+				delta := int64(clampMoney(q.F3)) - int64(clampMoney(q.F4))
+				target = clampMoneySigned(int64(target) + delta)
+			} else if q.F3 > 0 {
+				if c := clampMoney(q.F3); c > target {
+					target = c
+				}
+			}
+		}
+		prevMoney, prevF11 := p.money, p.info.F11
+		prevSynced, prevTS := p.moneySynced, p.lastMoneySyncTS
+		changed := target != p.money || p.info.F11 != target || markSynced != p.moneySynced || (q.F2 != 0 && q.F2 != p.lastMoneySyncTS)
+		if changed {
+			setPlayerMoneyLocked(p, target)
+			p.moneySynced = markSynced
+			if q.F2 != 0 {
+				p.lastMoneySyncTS = q.F2
+			}
 			if err := s.persistStateWhileUnlocking(); err != nil {
-				p.money = prevMoney
+				p.money, p.info.F11 = prevMoney, prevF11
+				p.moneySynced, p.lastMoneySyncTS = prevSynced, prevTS
 				return rpcError(), false
 			}
 		}
@@ -1513,7 +1600,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		// CreateTeam callback (0x0188BC68) parses the updated creator UserInfo.
-		return marshalOK(normalizeUserInfo(p.info)), false
+		return marshalOK(playerUserInfoLocked(p)), false
 	case 1005:
 		var q GetTeamInfo
 		if !decode(&q) {
@@ -1611,10 +1698,15 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		return OKResponse(nil), false
-	case 1033, 1064, 1070, 1093, 1097, 1147:
-		// Repeated-list responses whose IsInitialized (0x0175BEA8) accepts an empty list:
+	case 1033, 1064, 1070, 1076, 1080, 1082, 1093, 1097, 1126, 1147, 1154, 1155:
+		// Repeated-list responses whose IsInitialized accepts an empty body
+		// (0x0175BEA8 or 0x014A0A10):
 		// 1033 SmallItemInfoList, 1064 NoticeList, 1070 TeamKeyItemList,
-		// 1093 WelcomeMessageInfoList, 1097 KeyItemList, 1147 DLCStatusList.
+		// 1076 PlayerShopLineupForPartsList, 1080 PlayerShopLineupForKeyItemList,
+		// 1082 PlayerShopUsableCategoryListForKeyItem, 1093 WelcomeMessageInfoList,
+		// 1097 KeyItemList, 1126 PlayerShopLineupForPartsList (junk),
+		// 1147 DLCStatusList, 1154 PlayerShopItemDataList,
+		// 1155 PlayerShopForJunkPartsDataList.
 		return OKResponse(nil), false
 	case 1110:
 		var q RequestGetGarageCustomInfo
