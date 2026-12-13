@@ -1705,13 +1705,21 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if s.ensureSeasonCurrentLocked(now) {
 			_ = s.persistStateWhileUnlocking()
 		}
+		// ACV WorldInfo (RPC 1044, func_00FE68D8 / func_00FE6BC0) requires F2 <= F3 <= F6:
+		//   F2 = CountdownStart (triggers AP-freeze dialog 31310 while F2 < now < F3)
+		//   F3 = SeasonEnd / ResetStart (displayed by @ServerResetTime in final 72h)
+		//   F6 = ResetEnd / NextSeasonStart (blocks Conquest while F3 < now < F6)
+		// Violating F6 < F3 triggers ACV's fallback (ServerNowLocal - 1 year).
+		// Setting F2 = F3 = F6 = seasonEnd gives instant 00:00Z rollover with zero
+		// lockout while showing the real local reset timestamp during the final 72h.
+		seasonEndDT := dateTimeFrom(time.Unix(s.season.EndUnix, 0).UTC())
 		return marshalOK(WorldInfo{
 			F1: worldID,
-			F2: dateTimeFrom(time.Unix(s.season.StartUnix, 0).UTC()),
-			F3: dateTimeFrom(time.Unix(s.season.EndUnix, 0).UTC()),
+			F2: seasonEndDT,
+			F3: seasonEndDT,
 			F4: false,
 			F5: false,
-			F6: dateTimeFrom(now),
+			F6: seasonEndDT,
 			F7: false,
 			F8: s.season.Number,
 		}), false

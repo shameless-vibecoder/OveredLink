@@ -4,6 +4,7 @@ package world
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +134,26 @@ func TestAutonomous60DaySchedule0000ZAndWeeklyBosses(t *testing.T) {
 		}
 	}
 	srv.mu.Unlock()
+
+	// Verify RPC 1044 WorldInfo satisfies ACV's F2 <= F3 <= F6 invariant at 00:00:00Z.
+	req1044, err := MarshalProto(RequestGetWorldInfo{F1: 13})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.mu.Lock()
+	resp1044, _ := srv.dispatch(&session{identity: "Tester"}, RPC{ID: 1044, Body: req1044})
+	srv.mu.Unlock()
+	body1044, err := ResponseBody(resp1044)
+	if err != nil {
+		t.Fatalf("RPC 1044 response: %v", err)
+	}
+	var wi WorldInfo
+	if err := UnmarshalProto(body1044, &wi); err != nil {
+		t.Fatalf("unmarshal WorldInfo: %v", err)
+	}
+	if !reflect.DeepEqual(wi.F2, wi.F3) || !reflect.DeepEqual(wi.F3, wi.F6) || wi.F3.F1 != 2027 || wi.F3.F2 != 2 || wi.F3.F3 != 12 || wi.F3.F4 != 0 || wi.F3.F5 != 0 {
+		t.Fatalf("WorldInfo F2/F3/F6 must equal season end 2027-02-12 00:00Z, got F2=%+v F3=%+v F6=%+v", wi.F2, wi.F3, wi.F6)
+	}
 
 	// Verify RPC 1131 emits valid retail IDs 3000..3004 and all 7 required UTC DateTime tags at 00:00:00Z.
 	srv.mu.Lock()
