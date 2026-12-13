@@ -39,15 +39,6 @@ CGO_ENABLED=0 go build -trimpath -o overedlink ./cmd/overedlink
 Startup prints the path to `data/world-keys/PublicKey.pem` (also served read-only at `GET /api/world/pubkey`; never commit `PrivateKey.pem`).
 When `-world-ticket-pubkey` is configured, Gate `cmd 3` cryptographically verifies RPCN-signed ECDSA tickets (`secp224k1` or NIST `P-224`/`P-256`/`P-384`/`P-521`), service ID (`UP0700-BLUS30516_00`), expiration/skew windows, and constant-time binding to the 16-byte Gate `cmd 1` session key cookie.
 
-### World Mode Shop Catalog (Clean-Room Self-Hosting)
-OveredLink ships zero copyrighted game assets. To populate the World Mode Parts Shop, Decals, Buy Workshop, and Exp. Workshop catalogs, generate `shop_catalog.json` locally from your own legal *Armored Core V* (`BLUS30516`) `PS3_GAME/USRDIR` files and place it at `<data-dir>/world/shop_catalog.json` (or pass `-world-shop-catalog /path/to/shop_catalog.json`):
-
-```sh
-python3 scripts/extract_acv_shop_catalog.py \
-  --usrdir /path/to/BLUS30516/PS3_GAME/USRDIR \
-  --out ./data/world/shop_catalog.json
-```
-
 ### Subcommands
 - `overedlink serve [flags]` — All-in-one Relay + Web Portal + optional embedded World Server (default).
 - `overedlink relay [flags]` — Independent Relay + Web Portal only.
@@ -130,7 +121,7 @@ Every running `overedlink serve` / `overedlink world` instance exposes a local-o
 ./overedlink admin world status
 ./overedlink admin world season advance --dry-run
 ./overedlink admin world season advance --yes
-./overedlink admin world boss set all          # auto | all | 1..6
+./overedlink admin world boss set all          # auto | all | 3000..3004 | 1..5
 ./overedlink admin world territories list
 ./overedlink admin backup create                # World state JSON only
 ./overedlink admin backup full                  # full verified snapshot archive now
@@ -176,7 +167,7 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
 
 - World state persists atomically (`fsync` + rename, coalesced off the UDP game loop with monotonic generation ordering and synchronous shutdown flush) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`, `land/<id>.bin`) with a unique `world_epoch` per instance.
 - Corrupt `state.json` fails closed at startup rather than silently serving empty profiles.
-- Automated Season rotation records winners into `hall_of_fame`, and World Boss rotations run automatically (`-world-boss-hours 48`, Weekend All-Bosses Surge enabled by default).
+- Automated 60-day `00:00:00Z`-aligned Season rotation archives Conquest-ranked winners into `hall_of_fame` and auto-resets territories (with a pre-reset backup), while World Boss rotations run automatically (`-world-boss-hours 168`, Mon–Fri weekly featured boss + Sat–Sun UTC All-5 Surge enabled by default).
 
 ### Automatic Snapshots
 

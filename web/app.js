@@ -16,12 +16,15 @@ let cssW = 780, cssH = 460, dpr = 1;
 let mapX0 = 0, mapY0 = 0, mapW = 780, mapH = 460;
 let data = { regions: [] };
 let worldData = { enabled: false };
+let worldSyncedOnce = false;
 let territoriesData = null;
 let currentAcct = null;
 let portalEnabled = true;
 let lastSyncAt = null;
 let activeLeftTab = 'pilots';
 let pendingFriendInvite = null;
+let refreshing = false;
+let rafId = 0;
 
 function isValidPilot(name) {
   return typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_-]{2,15}$/.test(name);
@@ -91,7 +94,11 @@ function selectLeftTab(name, focusTab) {
   document.querySelectorAll('.status-box[data-jump-ltab]').forEach(box => {
     box.classList.toggle('active', box.dataset.jumpLtab === name);
   });
-  if (name === 'pilots') requestAnimationFrame(renderBase);
+  if (name === 'pilots') {
+    requestAnimationFrame(() => { renderBase(); ensureDrawLoop(); });
+  } else {
+    stopDrawLoop();
+  }
 }
 document.querySelectorAll('.folder-tabs.left-tabs .ftab').forEach(btn => {
   btn.addEventListener('click', () => selectLeftTab(btn.dataset.ltab, false));
@@ -105,7 +112,15 @@ document.querySelectorAll('.folder-tabs.left-tabs .ftab').forEach(btn => {
   });
 });
 document.querySelectorAll('.status-box[data-jump-ltab]').forEach(box => {
-  box.addEventListener('click', () => selectLeftTab(box.dataset.jumpLtab, false));
+  box.addEventListener('click', () => {
+    selectLeftTab(box.dataset.jumpLtab, false);
+    if (window.innerWidth <= 1020) {
+      const lp = document.querySelector('.left-panel');
+      if (lp && lp.scrollIntoView) {
+        lp.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      }
+    }
+  });
 });
 
 /* --- Right Folder Tabs (PILOT | HOW TO CONNECT | DOWNLOAD) --- */
@@ -202,15 +217,27 @@ $('btn-copy-diagnostics').addEventListener('click', async () => {
 });
 
 /* --- Pilot Modal (+ Expand) --- */
+let pilotReturnFocus = null;
 function openPilotModal(tabName) {
   if (!currentAcct) return;
+  pilotReturnFocus = document.activeElement;
+  document.querySelector('main').inert = true;
   selectModalTab(tabName || 'friends');
   $('pilot-modal').classList.add('open');
   $('btn-modal-close').focus();
 }
 function closePilotModal() {
-  $('pilot-modal').classList.remove('open');
-  if ($('btn-expand') && !$('btn-expand').hidden) $('btn-expand').focus();
+  const modal = $('pilot-modal');
+  if (!modal.classList.contains('open')) return;
+  modal.classList.remove('open');
+  document.querySelector('main').inert = false;
+  if (pilotReturnFocus && pilotReturnFocus.isConnected && !pilotReturnFocus.hidden) {
+    pilotReturnFocus.focus();
+  } else if ($('btn-open-modal') && $('btn-open-modal').offsetParent !== null) {
+    $('btn-open-modal').focus();
+  } else if ($('btn-expand') && !$('btn-expand').hidden) {
+    $('btn-expand').focus();
+  }
 }
 function selectModalTab(name) {
   document.querySelectorAll('.modal-tab').forEach(t => {
@@ -358,7 +385,7 @@ function renderBase() {
   }
 
   if (cssW >= 480) {
-    bctx.fillStyle = '#375869';
+    bctx.fillStyle = '#567f94';
     bctx.font = '10px ui-monospace, monospace';
     for (const lon of [0, 60, 120, 180, -120, -60]) {
       const [x] = xy(lon, 0);
@@ -383,106 +410,132 @@ if (typeof ResizeObserver !== 'undefined' && stage) {
 }
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-function draw(now) {
-  if (activeLeftTab === 'pilots') {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(bg, 0, 0);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+function drawFrame(now) {
+  if (activeLeftTab !== 'pilots') return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(bg, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    if (!reduced) {
-      const sx = (now * 0.042) % cssW;
-      const sg = ctx.createLinearGradient(sx - 64, 0, sx, 0);
-      sg.addColorStop(0, 'rgba(84,212,247,0)');
-      sg.addColorStop(1, 'rgba(84,212,247,0.05)');
-      ctx.fillStyle = sg; ctx.fillRect(sx - 64, 0, 64, cssH);
-      ctx.strokeStyle = 'rgba(84,212,247,0.16)'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, cssH); ctx.stroke();
+  if (!reduced) {
+    const sx = (now * 0.042) % cssW;
+    const sg = ctx.createLinearGradient(sx - 64, 0, sx, 0);
+    sg.addColorStop(0, 'rgba(84,212,247,0)');
+    sg.addColorStop(1, 'rgba(84,212,247,0.05)');
+    ctx.fillStyle = sg; ctx.fillRect(sx - 64, 0, 64, cssH);
+    ctx.strokeStyle = 'rgba(84,212,247,0.16)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, cssH); ctx.stroke();
+  }
+
+  const regions = Array.isArray(data.regions) ? data.regions : [];
+  if (!regions.length) {
+    ctx.fillStyle = 'rgba(130,153,168,0.6)';
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('NO ACTIVE CONTACTS', cssW / 2, cssH / 2 + 4);
+    ctx.textAlign = 'left';
+  }
+
+  const placedLabels = [];
+  for (const r of regions) {
+    const [x, y] = xy(r.lon, r.lat);
+    const total = r.pilots || 0;
+    const overed = r.overed_pilots || 0;
+    const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
+    const mixed = overed > 0 && indep > 0;
+    const dotR = 4.5 + Math.min(7.5, Math.sqrt(Math.max(1, total)) * 1.6);
+
+    const halo = ctx.createRadialGradient(x, y, 1, x, y, dotR * 2.6);
+    if (mixed) {
+      halo.addColorStop(0, 'rgba(255,176,72,0.55)');
+      halo.addColorStop(0.5, 'rgba(84,212,247,0.28)');
+      halo.addColorStop(1, 'rgba(84,212,247,0)');
+    } else if (overed > 0) {
+      halo.addColorStop(0, 'rgba(255,168,64,0.8)');
+      halo.addColorStop(0.45, 'rgba(255,138,42,0.28)');
+      halo.addColorStop(1, 'rgba(255,138,42,0)');
+    } else {
+      halo.addColorStop(0, 'rgba(118,232,255,0.8)');
+      halo.addColorStop(0.45, 'rgba(84,212,247,0.28)');
+      halo.addColorStop(1, 'rgba(84,212,247,0)');
+    }
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(x, y, dotR * 2.6, 0, Math.PI * 2); ctx.fill();
+
+    if (mixed) {
+      ctx.fillStyle = '#ff8a2a';
+      ctx.beginPath(); ctx.arc(x, y, dotR, Math.PI * 0.5, Math.PI * 1.5); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#54d4f7';
+      ctx.beginPath(); ctx.arc(x, y, dotR, -Math.PI * 0.5, Math.PI * 0.5); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.fillStyle = overed > 0 ? '#ff8a2a' : '#54d4f7';
+      ctx.beginPath(); ctx.arc(x, y, dotR, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = overed > 0 ? '#ffe5a3' : '#d6f8ff';
+      ctx.beginPath(); ctx.arc(x, y, Math.max(2, dotR * 0.42), 0, Math.PI * 2); ctx.fill();
     }
 
-    const regions = Array.isArray(data.regions) ? data.regions : [];
-    if (!regions.length) {
-      ctx.fillStyle = 'rgba(130,153,168,0.6)';
+    if (r.open_rooms) {
+      const p = reduced ? 0.2 : (now % 2400) / 2400;
+      ctx.beginPath(); ctx.arc(x, y, dotR + 3.5 + p * 14, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(84,212,247,${(1 - p) * 0.85})`;
+      ctx.lineWidth = 1.5; ctx.stroke();
+    }
+
+    if (r.in_match) {
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6); ctx.stroke();
+      ctx.strokeStyle = '#ff554d'; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6); ctx.stroke();
+    }
+
+    if (cssW >= 540) {
+      const text = `${r.region} (${total})`;
       ctx.font = '11px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('NO ACTIVE CONTACTS', cssW / 2, cssH / 2 + 4);
-      ctx.textAlign = 'left';
-    }
-
-    const placedLabels = [];
-    for (const r of regions) {
-      const [x, y] = xy(r.lon, r.lat);
-      const total = r.pilots || 0;
-      const overed = r.overed_pilots || 0;
-      const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-      const mixed = overed > 0 && indep > 0;
-      const dotR = 4.5 + Math.min(7.5, Math.sqrt(Math.max(1, total)) * 1.6);
-
-      const halo = ctx.createRadialGradient(x, y, 1, x, y, dotR * 2.6);
-      if (mixed) {
-        halo.addColorStop(0, 'rgba(255,176,72,0.55)');
-        halo.addColorStop(0.5, 'rgba(84,212,247,0.28)');
-        halo.addColorStop(1, 'rgba(84,212,247,0)');
-      } else if (overed > 0) {
-        halo.addColorStop(0, 'rgba(255,168,64,0.8)');
-        halo.addColorStop(0.45, 'rgba(255,138,42,0.28)');
-        halo.addColorStop(1, 'rgba(255,138,42,0)');
-      } else {
-        halo.addColorStop(0, 'rgba(118,232,255,0.8)');
-        halo.addColorStop(0.45, 'rgba(84,212,247,0.28)');
-        halo.addColorStop(1, 'rgba(84,212,247,0)');
-      }
-      ctx.fillStyle = halo;
-      ctx.beginPath(); ctx.arc(x, y, dotR * 2.6, 0, Math.PI * 2); ctx.fill();
-
-      if (mixed) {
-        ctx.fillStyle = '#ff8a2a';
-        ctx.beginPath(); ctx.arc(x, y, dotR, Math.PI * 0.5, Math.PI * 1.5); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = '#54d4f7';
-        ctx.beginPath(); ctx.arc(x, y, dotR, -Math.PI * 0.5, Math.PI * 0.5); ctx.closePath(); ctx.fill();
-      } else {
-        ctx.fillStyle = overed > 0 ? '#ff8a2a' : '#54d4f7';
-        ctx.beginPath(); ctx.arc(x, y, dotR, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = overed > 0 ? '#ffe5a3' : '#d6f8ff';
-        ctx.beginPath(); ctx.arc(x, y, Math.max(2, dotR * 0.42), 0, Math.PI * 2); ctx.fill();
-      }
-
-      if (r.open_rooms) {
-        const p = reduced ? 0.2 : (now % 2400) / 2400;
-        ctx.beginPath(); ctx.arc(x, y, dotR + 3.5 + p * 14, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(84,212,247,${(1 - p) * 0.85})`;
-        ctx.lineWidth = 1.5; ctx.stroke();
-      }
-
-      if (r.in_match) {
-        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3.5;
-        ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6); ctx.stroke();
-        ctx.strokeStyle = '#ff554d'; ctx.lineWidth = 1.8;
-        ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6); ctx.stroke();
-      }
-
-      if (cssW >= 540) {
-        const text = `${r.region} (${total})`;
-        ctx.font = '11px ui-monospace, monospace';
-        const tw = ctx.measureText(text).width;
-        let lx = x + dotR + 6;
-        if (lx + tw > cssW - 8) lx = Math.max(8, x - dotR - 6 - tw);
-        let ly = Math.max(14, Math.min(cssH - 8, y - 6));
-        for (const prev of placedLabels) {
-          if (Math.abs(lx - prev.x) < tw + 6 && Math.abs(ly - prev.y) < 14) {
-            ly = Math.min(cssH - 8, prev.y + 14);
-          }
+      const tw = ctx.measureText(text).width;
+      let lx = x + dotR + 6;
+      if (lx + tw > cssW - 8) lx = Math.max(8, x - dotR - 6 - tw);
+      let ly = Math.max(14, Math.min(cssH - 8, y - 6));
+      for (const prev of placedLabels) {
+        if (Math.abs(lx - prev.x) < tw + 6 && Math.abs(ly - prev.y) < 14) {
+          ly = Math.min(cssH - 8, prev.y + 14);
         }
-        placedLabels.push({ x: lx, y: ly });
-        ctx.fillStyle = 'rgba(6,10,15,0.78)';
-        ctx.fillRect(lx - 3, ly - 10, tw + 6, 13);
-        ctx.fillStyle = '#e6eff4';
-        ctx.fillText(text, lx, ly);
       }
+      placedLabels.push({ x: lx, y: ly });
+      ctx.fillStyle = 'rgba(6,10,15,0.78)';
+      ctx.fillRect(lx - 3, ly - 10, tw + 6, 13);
+      ctx.fillStyle = '#e6eff4';
+      ctx.fillText(text, lx, ly);
     }
   }
-  requestAnimationFrame(draw);
 }
-requestAnimationFrame(draw);
+function stopDrawLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
+function tickDraw(now) {
+  rafId = 0;
+  if (document.hidden || activeLeftTab !== 'pilots') return;
+  drawFrame(now);
+  if (!reduced) {
+    rafId = requestAnimationFrame(tickDraw);
+  }
+}
+function ensureDrawLoop() {
+  if (document.hidden || activeLeftTab !== 'pilots') return;
+  if (reduced) {
+    drawFrame(performance.now());
+    return;
+  }
+  if (!rafId) {
+    rafId = requestAnimationFrame(tickDraw);
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopDrawLoop();
+  else ensureDrawLoop();
+});
+ensureDrawLoop();
 
 /* --- Account & Pilot Card --- */
 function friendlyErr(err) {
@@ -938,16 +991,32 @@ $('form-add-friend').addEventListener('submit', async e => {
   }
 });
 
+let loggingOut = false;
 async function doLogout() {
+  if (loggingOut) return;
+  loggingOut = true;
+  const b1 = $('btn-logout'), b2 = $('btn-logout-quick');
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  showMsg('pf-msg', '', false);
+  showMsg('pf-card-msg', '', false);
   try {
     await apiPost('/api/rpcn/logout', {});
     $('del-pass').value = '';
-    showMsg('pf-msg', '', false);
     closePilotModal();
     renderAccount(null, true);
     showMsg('auth-msg', 'Signed out.', true);
   } catch (err) {
-    showMsg('pf-msg', 'Sign out failed: ' + friendlyErr(err), false);
+    const msg = 'Sign out failed: ' + friendlyErr(err);
+    if ($('pilot-modal').classList.contains('open')) {
+      showMsg('pf-msg', msg, false);
+    } else {
+      showMsg('pf-card-msg', msg, false);
+    }
+  } finally {
+    loggingOut = false;
+    if (b1) b1.disabled = false;
+    if (b2) b2.disabled = false;
   }
 }
 $('btn-logout').addEventListener('click', doLogout);
@@ -987,13 +1056,15 @@ function fmtUptime(sec) {
   return `UP ${m}M`;
 }
 function fmtCountdown(endUnix) {
-  const diff = Math.max(0, Math.floor(endUnix - Date.now() / 1000));
+  if (!endUnix || endUnix <= 0) return '—';
+  const diff = Math.floor(endUnix - Date.now() / 1000);
+  if (diff <= 0) return 'ending soon';
   const d = Math.floor(diff / 86400);
   const h = Math.floor((diff % 86400) / 3600);
   const m = Math.floor((diff % 3600) / 60);
   if (d > 0) return `${d}d ${h}h left`;
   if (h > 0) return `${h}h ${m}m left`;
-  return `${m}m left`;
+  return `${Math.max(1, m)}m left`;
 }
 
 function renderConquestMap(t) {
@@ -1011,7 +1082,7 @@ function renderConquestMap(t) {
     const q = document.createElement('div');
     q.className = 'quiet';
     q.textContent = worldData && worldData.enabled
-      ? 'Conquest Territory data initializing — deploy in OveredV World Mode to claim sectors.'
+      ? 'Conquest Territory data initializing — deploy in World Mode (OveredV or RPCS3) to claim blocks.'
       : 'World Mode is in standby on this node. Switch back to PILOTS for the live global radar.';
     grid.append(q);
     return;
@@ -1033,10 +1104,6 @@ function renderConquestMap(t) {
       + (isFlashpoint ? ' flashpoint' : '');
     const hd = document.createElement('div'); hd.className = 'sector-hd';
     const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `SEC-0${area.id}`;
-    if (isFlashpoint) {
-      const badge = document.createElement('span'); badge.className = 'fp-tag'; badge.textContent = 'FLASHPOINT';
-      code.append(badge);
-    }
     const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${area.claimed_blocks || 0}/${area.total_blocks || 3}`;
     hd.append(code, cnt);
 
@@ -1063,7 +1130,14 @@ function renderConquestMap(t) {
       }
       pips.append(pip);
     }
-    card.append(hd, nm, own, pips);
+    if (isFlashpoint) {
+      const fpRow = document.createElement('div'); fpRow.className = 'sector-fp';
+      const badge = document.createElement('span'); badge.className = 'fp-tag'; badge.textContent = 'FLASHPOINT';
+      fpRow.append(badge);
+      card.append(hd, nm, fpRow, own, pips);
+    } else {
+      card.append(hd, nm, own, pips);
+    }
     grid.append(card);
   }
 
@@ -1081,7 +1155,7 @@ function renderConquestMap(t) {
     }
   } else {
     const empty = document.createElement('div'); empty.className = 'quiet';
-    empty.textContent = 'No territory battles logged yet this season. Enable World Mode in OveredV to claim sectors.';
+    empty.textContent = 'No territory battles logged yet this season. Join World Mode on OveredV or RPCS3 to claim blocks.';
     feed.append(empty);
   }
 }
@@ -1093,8 +1167,9 @@ function fmtUTCStamp(unixSec) {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`;
 }
 
-function renderWorldOps(w) {
+function renderWorldOps(w, terr) {
   worldData = w || { enabled: false };
+  const activeTerr = terr || territoriesData;
   const sBox = $('w-season-info');
   const bBox = $('w-boss-list');
   const tBox = $('w-team-list');
@@ -1115,14 +1190,14 @@ function renderWorldOps(w) {
   const fp = worldData.flashpoint || null;
   const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${fp && fp.finale_active ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
   $('dot-world').className = 'dot or';
-  if (territoriesData && territoriesData.enabled !== false && territoriesData.total_blocks) {
-    $('world-summary').textContent = `S${seas.number || 1} · ${territoriesData.claimed_blocks || 0}/${territoriesData.total_blocks} sectors · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
+  if (activeTerr && activeTerr.enabled !== false && activeTerr.total_blocks) {
+    $('world-summary').textContent = `S${seas.number || 1} · ${activeTerr.claimed_blocks || 0}/${activeTerr.total_blocks} blocks · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
   } else {
     $('world-summary').textContent = `S${seas.number || 1} · ${worldData.online_pilots || 0} live · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
   }
   $('world-summary').className = 'sb-val or';
   $('tm-season').textContent = seasLabel;
-  if (!territoriesData || !territoriesData.enabled) {
+  if (!activeTerr || !activeTerr.enabled) {
     $('tm-counts').textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
   }
 
@@ -1137,22 +1212,24 @@ function renderWorldOps(w) {
   const s2 = document.createElement('div'); s2.className = 'quiet';
   const resetStr = seas.end_unix ? ` · resets ${fmtUTCStamp(seas.end_unix)}` : '';
   s2.textContent = `${fmtCountdown(seas.end_unix || 0)}${resetStr}`;
-  const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
-  if (fp && fp.finale_active) {
-    s3.style.color = '#ff8a2a';
-    s3.textContent = 'All 8 Sectors Open · All 5 World Bosses Active';
-  } else if (fp && fp.area_id) {
-    s3.style.color = '#53d8fb';
-    const wk = fp.total_weeks ? `Wk ${fp.week}/${fp.total_weeks} · ` : '';
-    s3.textContent = `Flashpoint (${wk}${fp.code}): ${fp.name}`;
-  } else {
-    s3.textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
+  sBox.append(s1, s2);
+  if (fp && (fp.finale_active || fp.area_id)) {
+    const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
+    if (fp.finale_active) {
+      s3.style.color = '#ff8a2a';
+      s3.textContent = 'All 8 Sectors Open · All 5 World Bosses Active';
+    } else {
+      s3.style.color = '#54d4f7';
+      const wk = fp.total_weeks ? `Wk ${fp.week}/${fp.total_weeks} · ` : '';
+      s3.textContent = `Flashpoint (${wk}${fp.code}): ${fp.name}`;
+    }
+    sBox.append(s3);
   }
   const s4 = document.createElement('div'); s4.className = 'quiet'; s4.style.marginTop = '4px';
   const mercN = worldData.active_mercenaries || 0;
   const sessN = worldData.active_sessions || 0;
   s4.textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams · ${mercN} merc${mercN === 1 ? '' : 's'} · ${sessN} sess`;
-  sBox.append(s1, s2, s3, s4);
+  sBox.append(s4);
   if (Array.isArray(worldData.hall_of_fame) && worldData.hall_of_fame.length) {
     const last = worldData.hall_of_fame[worldData.hall_of_fame.length - 1];
     const h = document.createElement('div'); h.className = 'quiet'; h.style.marginTop = '6px';
@@ -1175,19 +1252,44 @@ function renderWorldOps(w) {
     $('tm-boss').textContent = 'None';
   }
   bBox.replaceChildren();
+  const sharedTimer = active.length > 1 && active.every(b => b.end_unix && b.end_unix === active[0].end_unix);
+  if (sharedTimer) {
+    const hdr = document.createElement('div'); hdr.className = 'boss-surge-hdr';
+    const lbl = document.createElement('span');
+    lbl.textContent = bMode === 'finale' ? `FINALE · ALL ${active.length} ACTIVE`
+      : bMode === 'weekend_surge' ? `WEEKEND SURGE · ALL ${active.length}`
+      : `ALL ${active.length} BOSSES ACTIVE`;
+    const tm = document.createElement('span'); tm.className = 'r-tag live';
+    tm.textContent = fmtCountdown(active[0].end_unix);
+    hdr.append(lbl, tm);
+    bBox.append(hdr);
+  }
   for (const b of active) {
     const row = document.createElement('div'); row.className = 'boss-row';
     const n = document.createElement('span'); n.className = 'boss-name';
-    n.textContent = b.area_name ? `${b.name} (${b.area_name})` : b.name;
-    const tm = document.createElement('span'); tm.className = 'r-tag live'; tm.textContent = fmtCountdown(b.end_unix);
-    row.append(n, tm); bBox.append(row);
+    n.textContent = b.name;
+    n.title = b.area_name ? `${b.name} (${b.area_name})` : b.name;
+    if (sharedTimer) {
+      const area = document.createElement('span'); area.className = 'boss-time';
+      area.textContent = b.area_name || 'LIVE';
+      row.append(n, area);
+    } else {
+      n.textContent = b.area_name ? `${b.name} (${b.area_name})` : b.name;
+      const tm = document.createElement('span'); tm.className = 'r-tag live';
+      tm.textContent = fmtCountdown(b.end_unix);
+      row.append(n, tm);
+    }
+    bBox.append(row);
   }
   for (const b of upcoming) {
     const row = document.createElement('div'); row.className = 'boss-row';
-    const n = document.createElement('span'); n.className = 'quiet';
+    const n = document.createElement('span'); n.className = 'boss-name upcoming';
     const nextPrefix = (bMode === 'weekly' || bMode === 'weekend_surge') ? 'Next Mon: ' : 'Next: ';
-    n.textContent = nextPrefix + b.name + (b.area_name ? ` (${b.area_name})` : '');
-    const tm = document.createElement('span'); tm.className = 'boss-time'; tm.textContent = 'in ' + fmtCountdown(b.start_unix).replace(' left', '');
+    const fullNext = nextPrefix + b.name + (b.area_name ? ` (${b.area_name})` : '');
+    n.textContent = fullNext;
+    n.title = fullNext;
+    const tm = document.createElement('span'); tm.className = 'boss-time';
+    tm.textContent = 'in ' + fmtCountdown(b.start_unix).replace(' left', '');
     row.append(n, tm); bBox.append(row);
   }
   if (bMode === 'weekly' && active.length === 1) {
@@ -1214,21 +1316,23 @@ function renderWorldOps(w) {
       row.append(n, c); tBox.append(row);
     }
   }
-  // Re-render Conquest map cards if territories arrived before worldData so the Flashpoint highlight stays in sync.
-  if (territoriesData && Array.isArray(territoriesData.areas) && territoriesData.areas.length) {
-    renderConquestMap(territoriesData);
-  }
 }
 
 function renderLeaderboards(lb) {
   const el = $('lb-list');
+  const split = $('lobbies-split');
+  const lbCol = $('lb-col');
   el.replaceChildren();
   if (!lb || !lb.enabled) {
+    if (split) split.classList.add('single');
+    if (lbCol) lbCol.classList.add('compact');
     const d = document.createElement('div'); d.className = 'quiet';
     d.textContent = 'Independent relay does not track rankings. Ranked Free Battle scores are hosted live on OveredLink (dedicated RPCN server) Board 1 in-game.';
     el.append(d);
     return;
   }
+  if (split) split.classList.remove('single');
+  if (lbCol) lbCol.classList.remove('compact');
   const entries = Array.isArray(lb.entries) ? lb.entries : [];
   if (!entries.length) {
     const d = document.createElement('div'); d.className = 'quiet';
@@ -1256,115 +1360,131 @@ async function fetchJSON(url) {
 }
 
 async function refresh() {
-  const [rMap, rStats, rWorld, rBoards, rTerr] = await Promise.allSettled([
-    fetchJSON('/api/map?v=3'),
-    fetchJSON('/api/stats'),
-    fetchJSON('/api/world/status'),
-    fetchJSON('/api/leaderboards'),
-    fetchJSON('/api/world/territories')
-  ]);
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const [rMap, rStats, rWorld, rBoards, rTerr] = await Promise.allSettled([
+      fetchJSON('/api/map?v=3'),
+      fetchJSON('/api/stats'),
+      fetchJSON('/api/world/status'),
+      fetchJSON('/api/leaderboards'),
+      fetchJSON('/api/world/territories')
+    ]);
 
-  diagnosticTelemetry = {
-    statsReachable: rStats.status === 'fulfilled',
-    worldReachable: rWorld.status === 'fulfilled',
-    worldOnline: rWorld.status === 'fulfilled' ? rWorld.value.enabled === true : null,
-    independentPilots: rStats.status === 'fulfilled' ? safeCount(rStats.value.online_pilots) : null,
-    rpcnPilots: rStats.status === 'fulfilled' && rStats.value.rpcn ? safeCount(rStats.value.rpcn.online_pilots) : null,
-    worldPilots: rWorld.status === 'fulfilled' ? safeCount(rWorld.value.online_pilots) : null,
-    rooms: rStats.status === 'fulfilled' ? safeCount(rStats.value.open_rooms) : null,
-    stale: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !!lastSyncAt,
-    telemetryLost: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !lastSyncAt
-  };
+    diagnosticTelemetry = {
+      statsReachable: rStats.status === 'fulfilled',
+      worldReachable: rWorld.status === 'fulfilled',
+      worldOnline: rWorld.status === 'fulfilled' ? rWorld.value.enabled === true : null,
+      independentPilots: rStats.status === 'fulfilled' ? safeCount(rStats.value.online_pilots) : null,
+      rpcnPilots: rStats.status === 'fulfilled' && rStats.value.rpcn ? safeCount(rStats.value.rpcn.online_pilots) : null,
+      worldPilots: rWorld.status === 'fulfilled' ? safeCount(rWorld.value.online_pilots) : null,
+      rooms: rStats.status === 'fulfilled' ? safeCount(rStats.value.open_rooms) : null,
+      stale: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !!lastSyncAt,
+      telemetryLost: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !lastSyncAt
+    };
 
-  if (rWorld.status === 'fulfilled') {
-    renderAnnouncement(rWorld.value && rWorld.value.announcement ? rWorld.value.announcement : null);
-  }
+    if (rWorld.status === 'fulfilled') {
+      worldSyncedOnce = true;
+      const wVal = rWorld.value || { enabled: false };
+      renderAnnouncement(wVal.announcement || null);
+      const terrVal = rTerr.status === 'fulfilled'
+        ? rTerr.value
+        : (wVal.conquest || territoriesData);
+      renderWorldOps(wVal, terrVal);
+      renderConquestMap(terrVal);
+    } else if (rTerr.status === 'fulfilled') {
+      renderConquestMap(rTerr.value);
+    } else if (!worldSyncedOnce) {
+      renderWorldOps({ enabled: false }, null);
+      renderConquestMap(null);
+    }
 
-  if (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') {
-    if (lastSyncAt) {
-      $('dot').className = 'dot warn';
-      const ts = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      $('status').textContent = 'STALE';
-      $('net-meta').textContent = 'LAST ' + ts;
-    } else {
-      $('dot').className = 'dot err';
-      $('dot-overed').className = 'dot err';
-      $('dot-world').className = 'dot err';
-      $('dot-indep').className = 'dot err';
-      $('status').textContent = 'OFFLINE';
-      $('net-meta').textContent = 'UNREACHABLE';
-      $('rpcn-summary').textContent = 'Unavailable';
-      $('psnr-summary').textContent = 'Unavailable';
-      $('regions').textContent = 'Unable to reach telemetry feed.';
-      $('rooms').replaceChildren();
+    if (rBoards.status === 'fulfilled') {
+      renderLeaderboards(rBoards.value);
+    }
+
+    if (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') {
+      if (lastSyncAt) {
+        $('dot').className = 'dot warn';
+        const ts = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        $('status').textContent = 'STALE';
+        $('net-meta').textContent = 'LAST ' + ts;
+      } else {
+        $('dot').className = 'dot err';
+        $('dot-overed').className = 'dot err';
+        if (!worldSyncedOnce) $('dot-world').className = 'dot err';
+        $('dot-indep').className = 'dot err';
+        $('status').textContent = 'OFFLINE';
+        $('net-meta').textContent = 'UNREACHABLE';
+        $('rpcn-summary').textContent = 'Unavailable';
+        $('psnr-summary').textContent = 'Unavailable';
+        $('regions').textContent = 'Unable to reach telemetry feed.';
+        $('rooms').replaceChildren();
+        const e = document.createElement('div'); e.className = 'quiet';
+        e.textContent = 'Unable to load lobbies right now.';
+        $('rooms').append(e);
+      }
+      return;
+    }
+
+    const m = rMap.value;
+    const s = rStats.value;
+
+    data = m;
+    lastSyncAt = new Date();
+    const rpcnOnline = s.rpcn && s.rpcn.online;
+    const rpcnN = rpcnOnline ? s.rpcn.online_pilots : (m.overed_pilots || 0);
+    const indepN = s.online_pilots || 0;
+    const total = rpcnN + indepN;
+
+    $('dot').className = 'dot on';
+    $('dot-overed').className = s.rpcn ? (rpcnOnline ? 'dot on' : 'dot err') : 'dot warn';
+    $('dot-indep').className = 'dot cy';
+    $('status').textContent = `${total} ONLINE`;
+    $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
+    $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    $('rpcn-summary').textContent = s.rpcn ? (rpcnOnline ? `${rpcnN} online · RPCN` : 'Offline') : 'Standalone';
+    $('psnr-summary').textContent = `${indepN} online · ${s.open_rooms || 0} lobb${(s.open_rooms || 0) === 1 ? 'y' : 'ies'}`;
+    $('ltab-pilots-n').textContent = total > 0 ? String(total) : '';
+    $('ltab-lobbies-n').textContent = (s.open_rooms || 0) > 0 ? String(s.open_rooms) : '';
+    $('ops-meta').textContent = `${s.open_rooms} LOBB${s.open_rooms === 1 ? 'Y' : 'IES'} · ${s.active_matches} SORTIE${s.active_matches === 1 ? '' : 'S'}`;
+    $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase();
+    $('mode').textContent = s.relay_only ? ' · IP-MASKED RELAY' : '';
+
+    $('rooms').replaceChildren();
+    for (const r of (s.rooms || [])) {
+      const row = document.createElement('div'); row.className = 'room';
+      const left = document.createElement('div');
+      const b = document.createElement('b'); b.textContent = `#${r.id} [${r.players}/${r.max_players}]`;
+      const sm = document.createElement('small'); sm.textContent = r.owner;
+      left.append(b, sm);
+      const tag = document.createElement('span');
+      const live = (r.flags & 0x40000001) !== 0;
+      tag.className = 'r-tag' + (live ? ' live' : '');
+      tag.textContent = live ? 'SORTIE' : 'LOBBY';
+      row.append(left, tag);
+      $('rooms').append(row);
+    }
+    if (!s.rooms || !s.rooms.length) {
       const e = document.createElement('div'); e.className = 'quiet';
-      e.textContent = 'Unable to load lobbies right now.';
+      e.textContent = 'No open Independent lobbies right now (OVERED rooms are listed in-game).';
       $('rooms').append(e);
     }
-    return;
+    if (m.regions && m.regions.length) {
+      $('regions').textContent = m.regions.map(r => {
+        const parts = [];
+        const ind = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
+        if (r.overed_pilots) parts.push(`${r.overed_pilots} OVERED`);
+        if (ind) parts.push(`${ind} INDEPENDENT`);
+        return `${r.region}: ${parts.length ? parts.join(' + ') : r.pilots}`;
+      }).join(' · ');
+    } else {
+      $('regions').textContent = 'No pilots on radar right now.';
+    }
+    ensureDrawLoop();
+  } finally {
+    refreshing = false;
   }
-
-  const m = rMap.value;
-  const s = rStats.value;
-  const w = rWorld.status === 'fulfilled' ? rWorld.value : { enabled: false };
-  const lb = rBoards.status === 'fulfilled' ? rBoards.value : { enabled: false };
-  const terr = rTerr.status === 'fulfilled' ? rTerr.value : null;
-
-  data = m;
-  lastSyncAt = new Date();
-  const rpcnOnline = s.rpcn && s.rpcn.online;
-  const rpcnN = rpcnOnline ? s.rpcn.online_pilots : (m.overed_pilots || 0);
-  const indepN = s.online_pilots || 0;
-  const total = rpcnN + indepN;
-
-  $('dot').className = 'dot on';
-  $('dot-overed').className = s.rpcn ? (rpcnOnline ? 'dot on' : 'dot err') : 'dot warn';
-  $('dot-indep').className = 'dot cy';
-  $('status').textContent = `${total} ONLINE`;
-  $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
-  $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  $('rpcn-summary').textContent = s.rpcn ? (rpcnOnline ? `${rpcnN} online · RPCN` : 'Offline') : 'Standalone';
-  $('psnr-summary').textContent = `${indepN} online · ${s.open_rooms || 0} lobb${(s.open_rooms || 0) === 1 ? 'y' : 'ies'}`;
-  $('ltab-pilots-n').textContent = total > 0 ? String(total) : '';
-  $('ltab-lobbies-n').textContent = (s.open_rooms || 0) > 0 ? String(s.open_rooms) : '';
-  $('ops-meta').textContent = `${s.open_rooms} LOBB${s.open_rooms === 1 ? 'Y' : 'IES'} · ${s.active_matches} SORTIE${s.active_matches === 1 ? '' : 'S'}`;
-  $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase();
-  $('mode').textContent = s.relay_only ? ' · IP-MASKED RELAY' : '';
-
-  $('rooms').replaceChildren();
-  for (const r of (s.rooms || [])) {
-    const row = document.createElement('div'); row.className = 'room';
-    const left = document.createElement('div');
-    const b = document.createElement('b'); b.textContent = `#${r.id} [${r.players}/${r.max_players}]`;
-    const sm = document.createElement('small'); sm.textContent = r.owner;
-    left.append(b, sm);
-    const tag = document.createElement('span');
-    const live = (r.flags & 0x40000001) !== 0;
-    tag.className = 'r-tag' + (live ? ' live' : '');
-    tag.textContent = live ? 'SORTIE' : 'LOBBY';
-    row.append(left, tag);
-    $('rooms').append(row);
-  }
-  if (!s.rooms || !s.rooms.length) {
-    const e = document.createElement('div'); e.className = 'quiet';
-    e.textContent = 'No open Independent lobbies right now (OVERED rooms are listed in-game).';
-    $('rooms').append(e);
-  }
-  if (m.regions && m.regions.length) {
-    $('regions').textContent = m.regions.map(r => {
-      const parts = [];
-      const ind = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-      if (r.overed_pilots) parts.push(`${r.overed_pilots} OVERED`);
-      if (ind) parts.push(`${ind} INDEPENDENT`);
-      return `${r.region}: ${parts.length ? parts.join(' + ') : r.pilots}`;
-    }).join(' · ');
-  } else {
-    $('regions').textContent = 'No pilots on radar right now.';
-  }
-
-  renderConquestMap(terr);
-  renderWorldOps(w);
-  renderLeaderboards(lb);
 }
 
 let activeMotdId = '';
@@ -1434,7 +1554,7 @@ if ($('btn-motd-dismiss')) {
 
 async function loadClientRelease() {
   try {
-    const r = await fetch('/api/client-release', { cache: 'no-store' });
+    const r = await fetch('/api/client-release', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!r.ok) return;
     const d = await r.json();
     if (!d || typeof d.tag !== 'string' || !/^v\d+\.\d+\.\d+(-[A-Za-z0-9._-]+)?$/.test(d.tag)) return;

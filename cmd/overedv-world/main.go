@@ -32,6 +32,7 @@ func run() error {
 	flag.BoolVar(&cfg.AllBossesWeekend, "all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
 	flag.BoolVar(&cfg.AutoResetTerritories, "auto-reset-territories", true, "automatically reset territories at 00:00Z season rollover")
 	flag.BoolVar(&cfg.PublishBossMissions, "publish-bosses", true, "send active World Boss list (IDs 3000..3004) on RPC 1131")
+	flag.StringVar(&cfg.ShopCatalogPath, "shop-catalog", "", "optional path to shop_catalog.json (defaults to <data-dir>/shop_catalog.json if present)")
 	ticketPubKey := flag.String("ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify tickets")
 	ticketDigest := flag.String("ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto)")
 	serviceID := flag.String("service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified tickets")

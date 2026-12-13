@@ -3,24 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="OVERED.LINK — Dedicated Armored Core V multiplayer network. Crossplay OveredV &amp; RPCS3, World Mode (Beta), and zero-account Independent lobbies.">
+<meta name="description" content="OVERED.LINK — Dedicated Armored Core V multiplayer network. Crossplay OveredV &amp; RPCS3, persistent World Mode, and zero-account Independent lobbies.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23080d12'/%3E%3Cpath d='M12 12 L32 54 L52 12' fill='none' stroke='%23ff8a2a' stroke-width='7' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E">
 <title>OVERED.LINK // ARMORED CORE V NETWORK</title>
 <style>
   :root{
     --bg:#06090d;
     --bg-deep:#04070a;
     --panel:#0a1016;
-    --panel-2:#0d151d;
+    --panel-2:#0f1720;
+    --bevel-top:#131d27;
+    --bevel-bot:#080e14;
     --tab-off:#070c11;
     --line:#243542;
-    --line-hi:#3a5468;
+    --line-hi:#3e596e;
     --line-sub:#16232e;
+    --spec:rgba(165,212,240,.08);
     --fg:#e6eff4;
     --muted:#8fa5b5;
-    --dim:#6d8494;
+    --dim:#738b9c;
     --or:#ff8a2a;
-    --or-hi:#ffa454;
-    --or-bg:rgba(255,138,42,.12);
+    --or-hi:#ffa657;
+    --or-deep:#b84c0c;
+    --or-bg:rgba(255,138,42,.13);
     --cy:#54d4f7;
     --cy-bg:rgba(84,212,247,.10);
     --ok:#4cd97b;
@@ -51,10 +56,68 @@
     width:100%;
     max-width:1300px;
     margin:auto;
-    padding:22px 24px 18px;
+    padding:16px 24px 16px;
     display:flex;
     flex-direction:column;
-    gap:18px;
+    gap:14px;
+  }
+
+  /* Slim ACV Industrial Top Brand Bezel */
+  .brand-bar{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
+    padding:7px 13px;
+    border:1px solid var(--line);
+    background:linear-gradient(180deg,#121c26 0%,#0b1219 52%,#080d13 53%,#0a1016 100%);
+    box-shadow:inset 0 1px 0 var(--spec);
+    font:11px/1 var(--mono);
+    letter-spacing:.11em;
+    text-transform:uppercase;
+  }
+  .brand-left{
+    display:inline-flex;
+    align-items:center;
+    gap:9px;
+    min-width:0;
+  }
+  .brand-mark{
+    width:18px;
+    height:16px;
+    flex-shrink:0;
+    display:block;
+  }
+  .brand-title{
+    color:var(--fg);
+    font-weight:700;
+    letter-spacing:.14em;
+  }
+  .brand-sub{
+    color:var(--dim);
+    font-size:10px;
+    letter-spacing:.1em;
+  }
+  .brand-sub em{
+    color:var(--or);
+    font-style:normal;
+    margin-right:6px;
+  }
+  .brand-meta{
+    display:inline-flex;
+    align-items:center;
+    gap:8px;
+    color:var(--muted);
+    font-size:10px;
+    letter-spacing:.09em;
+  }
+  .brand-pill{
+    padding:2px 6px;
+    border:1px solid var(--line-hi);
+    background:var(--bg-deep);
+    color:var(--cy);
+    font-weight:700;
   }
 
   /* Shareable Friend Invite Banner (?add=Pilot) — hidden unless active */
@@ -155,7 +218,7 @@
     position:relative;
     height:34px;
     padding:0 16px;
-    background:var(--tab-off);
+    background:linear-gradient(180deg,#0c131a 0%,#070c11 100%);
     border:1.5px solid var(--line);
     border-bottom:1.5px solid var(--line);
     color:var(--muted);
@@ -170,32 +233,37 @@
     white-space:nowrap;
     transition:color .14s,background .14s,border-color .14s;
     margin-bottom:-1.5px;
+    min-width:0;
   }
   .folder-tabs.left-tabs .ftab{
     min-width:122px;
+  }
+  .folder-tabs.right-tabs .ftab{
+    padding:0 10px;
   }
   .folder-tabs .ftab + .ftab{
     margin-left:-1.5px;
   }
   .ftab:hover:not(.active){
     color:var(--fg);
-    background:#0c141c;
+    background:linear-gradient(180deg,#121d27 0%,#0c141c 100%);
+    border-color:var(--line-hi);
   }
   .ftab.active{
     height:38px;
-    background:var(--panel);
+    background:linear-gradient(180deg,#15212d 0%,var(--panel) 62%);
     color:var(--fg);
     border-color:var(--line-hi);
     border-bottom-color:var(--panel);
-    box-shadow:inset 0 2px 0 var(--or);
+    box-shadow:inset 0 2px 0 var(--or),inset 0 3px 0 rgba(255,164,84,.18);
     z-index:4;
   }
   #ltab-pilots.active{
-    background:#060a0f;
+    background:linear-gradient(180deg,#111b24 0%,#060a0f 65%);
     border-bottom-color:#060a0f;
   }
   .ftab.active.cy-accent{
-    box-shadow:inset 0 2px 0 var(--cy);
+    box-shadow:inset 0 2px 0 var(--cy),inset 0 3px 0 rgba(84,212,247,.18);
   }
   .ftab-badge{
     font-size:10px;
@@ -210,8 +278,9 @@
     flex:1;
     min-height:0;
     position:relative;
-    background:var(--panel);
+    background:linear-gradient(180deg,#0d151d 0%,var(--panel) 18%,#080d13 100%);
     border:1.5px solid var(--line-hi);
+    box-shadow:inset 0 1px 0 var(--spec),0 8px 24px rgba(0,0,0,.35);
     display:flex;
     flex-direction:column;
     overflow:hidden;
@@ -340,23 +409,26 @@
   .sector-card{
     padding:9px 10px;
     border:1px solid var(--line-sub);
-    background:#070c12;
+    background:linear-gradient(180deg,#0c141c 0%,#070c12 100%);
+    box-shadow:inset 0 1px 0 rgba(165,212,240,.05);
     display:flex;
     flex-direction:column;
-    gap:5px;
+    gap:4px;
+    min-width:0;
   }
-  .sector-card.claimed{border-color:rgba(255,138,42,.42);background:rgba(255,138,42,.05)}
-  .sector-card.contested{border-color:rgba(255,92,87,.58);background:rgba(255,92,87,.07)}
-  .sector-card.flashpoint{border-color:rgba(83,216,251,.68);background:rgba(83,216,251,.07);box-shadow:inset 0 0 0 1px rgba(83,216,251,.22)}
-  .fp-tag{display:inline-block;padding:1px 5px;font:700 9px/1.2 var(--mono);letter-spacing:.08em;color:#051018;background:var(--cy);text-transform:uppercase;margin-left:5px;vertical-align:middle}
-  .fp-tag.finale{background:var(--or);color:#120800}
-  .sector-hd{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
-  .sector-code{font:700 10px/1 var(--mono);letter-spacing:.08em;color:var(--cy)}
-  .sector-cnt{font:10px/1 var(--mono);color:var(--dim)}
+  .sector-card.claimed{border-color:rgba(255,138,42,.45);background:linear-gradient(180deg,rgba(255,138,42,.10),rgba(10,16,22,.92))}
+  .sector-card.contested{border-color:rgba(255,92,87,.62);background:linear-gradient(180deg,rgba(255,92,87,.12),rgba(10,16,22,.92))}
+  .sector-card.flashpoint{border-color:rgba(84,212,247,.72);background:linear-gradient(180deg,rgba(84,212,247,.11),rgba(7,12,18,.95));box-shadow:inset 0 2px 0 var(--cy)}
+  .fp-tag{display:inline-block;padding:1px 5px;font:700 8.5px/1.25 var(--mono);letter-spacing:.09em;color:#051018;background:var(--cy);text-transform:uppercase;vertical-align:middle}
+  .fp-tag.finale{background:var(--or);color:#120800;margin-left:6px}
+  .sector-fp{display:flex;align-items:center;margin-top:1px}
+  .sector-hd{display:flex;justify-content:space-between;align-items:baseline;gap:6px;min-width:0}
+  .sector-code{font:700 10px/1 var(--mono);letter-spacing:.08em;color:var(--cy);white-space:nowrap}
+  .sector-cnt{font:10px/1 var(--mono);color:var(--dim);white-space:nowrap}
   .sector-name{font-size:12px;font-weight:700;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .sector-owner{font:10.5px/1.2 var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .sector-owner.or{color:var(--or)}
-  .blk-pips{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;margin-top:2px}
+  .blk-pips{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;margin-top:auto;padding-top:3px}
   .blk-pip{height:6px;background:#13212c;border:1px solid #213544;position:relative;overflow:hidden}
   .blk-pip-fill{position:absolute;inset:0 auto 0 0;background:var(--or)}
   .blk-pip.contested .blk-pip-fill{background:var(--err)}
@@ -389,10 +461,24 @@
     font:11.5px/1.3 var(--mono);
     padding:4px 0;
     border-top:1px solid var(--line-sub);
+    min-width:0;
   }
   .boss-row:first-child{border-top:none;padding-top:0}
-  .boss-name{color:var(--fg);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .boss-time{color:var(--dim);font-size:10.5px;white-space:nowrap}
+  .boss-name{color:var(--fg);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .boss-name.upcoming{color:var(--dim);font-weight:400}
+  .boss-time{color:var(--dim);font-size:10.5px;white-space:nowrap;flex-shrink:0}
+  .boss-surge-hdr{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:8px;
+    padding-bottom:5px;
+    border-bottom:1px solid rgba(255,92,87,.35);
+    font:700 10px/1.2 var(--mono);
+    letter-spacing:.08em;
+    color:var(--or);
+    text-transform:uppercase;
+  }
 
   .headline-feed{
     border-top:1px solid var(--line-sub);
@@ -417,6 +503,14 @@
     display:grid;
     grid-template-columns:1.25fr 1fr;
     gap:14px;
+  }
+  .lobbies-split.single{
+    grid-template-columns:1fr;
+    align-content:start;
+  }
+  .sub-col.compact{
+    padding-top:8px;
+    border-top:1px solid var(--line-sub);
   }
   .sub-col{
     display:flex;
@@ -467,7 +561,6 @@
     padding:18px 22px;
     display:flex;
     flex-direction:column;
-    justify-content:center;
     overflow-y:auto;
     scrollbar-width:thin;
     scrollbar-color:#243542 transparent;
@@ -475,7 +568,7 @@
   .pilot-center{
     width:100%;
     max-width:340px;
-    margin:0 auto;
+    margin:auto;
     display:flex;
     flex-direction:column;
   }
@@ -542,7 +635,7 @@
     border-color:var(--or);
     box-shadow:0 0 0 1px rgba(255,138,42,.22);
   }
-  .wf-inp::placeholder{color:#3f5463}
+  .wf-inp::placeholder{color:#607b8e}
   .inp-act{
     position:absolute;
     right:5px;
@@ -569,7 +662,8 @@
     height:38px;
     padding:0 12px;
     border:1.5px solid var(--line-hi);
-    background:var(--bg-deep);
+    background:linear-gradient(180deg,#15202b 0%,#0b1218 52%,#080d13 53%,#0d151e 100%);
+    box-shadow:inset 0 1px 0 var(--spec);
     color:var(--fg);
     font:700 11.5px/1 var(--mono);
     letter-spacing:.11em;
@@ -580,15 +674,17 @@
     justify-content:center;
     transition:background .14s,border-color .14s,color .14s;
   }
-  .btn-wf:hover{background:#121e28;border-color:var(--fg)}
+  .btn-wf:hover{background:linear-gradient(180deg,#1b2a38 0%,#101a24 100%);border-color:var(--cy)}
   .btn-wf.primary{
     border-color:var(--or);
-    background:var(--or-bg);
-    color:var(--or-hi);
+    background:linear-gradient(180deg,#c85814 0%,#9e420c 52%,#853508 53%,#9c410c 100%);
+    box-shadow:inset 0 1px 0 rgba(255,220,185,.35);
+    color:#fff7ef;
   }
   .btn-wf.primary:hover{
-    background:var(--or);
-    color:#070a0e;
+    background:linear-gradient(180deg,#e0691e 0%,#b84d0e 52%,#9e400a 53%,#b84d0e 100%);
+    border-color:var(--or-hi);
+    color:#ffffff;
   }
   .btn-wf:disabled{opacity:.45;cursor:not-allowed}
 
@@ -660,7 +756,7 @@
     gap:14px;
     width:100%;
     max-width:348px;
-    margin:0 auto;
+    margin:auto;
   }
   .pf-hero{
     display:flex;
@@ -854,15 +950,16 @@
     justify-content:center;
     height:42px;
     border:1.5px solid var(--or);
-    background:var(--or-bg);
-    color:var(--or-hi);
+    background:linear-gradient(180deg,#c85814 0%,#9e420c 52%,#853508 53%,#9c410c 100%);
+    box-shadow:inset 0 1px 0 rgba(255,220,185,.35);
+    color:#fff7ef;
     font:700 11.5px/1 var(--mono);
     letter-spacing:.11em;
     text-transform:uppercase;
     text-decoration:none;
-    transition:background .14s,color .14s;
+    transition:background .14s,border-color .14s,color .14s;
   }
-  .dl-hero:hover{background:var(--or);color:#06090d;text-decoration:none}
+  .dl-hero:hover{background:linear-gradient(180deg,#e0691e 0%,#b84d0e 52%,#9e400a 53%,#b84d0e 100%);border-color:var(--or-hi);color:#ffffff;text-decoration:none}
   .dl-links{
     display:grid;
     grid-template-columns:1fr 1fr;
@@ -961,7 +1058,8 @@
     flex:0 1 256px;
     min-width:210px;
     padding:12px 15px;
-    background:var(--panel);
+    background:linear-gradient(180deg,#121c26 0%,#0a1016 52%,#080d12 53%,#0b1218 100%);
+    box-shadow:inset 0 1px 0 var(--spec);
     border:1.5px solid var(--line);
     text-align:left;
     cursor:pointer;
@@ -972,15 +1070,17 @@
   }
   .status-box:hover{
     border-color:var(--line-hi);
-    background:var(--panel-2);
+    background:linear-gradient(180deg,#162330 0%,#0d151d 100%);
   }
   .status-box.active{
     border-color:var(--or);
-    background:linear-gradient(180deg,rgba(255,138,42,.08),var(--panel));
+    background:linear-gradient(180deg,rgba(255,138,42,.15),#0a1016 65%);
+    box-shadow:inset 0 2px 0 var(--or);
   }
   .status-box.active.cy{
     border-color:var(--cy);
-    background:linear-gradient(180deg,rgba(84,212,247,.08),var(--panel));
+    background:linear-gradient(180deg,rgba(84,212,247,.14),#0a1016 65%);
+    box-shadow:inset 0 2px 0 var(--cy);
   }
   .sb-top{
     display:flex;
@@ -1156,6 +1256,8 @@
     gap:12px;
   }
   #bug-modal .btn-sm{white-space:normal;line-height:1.5;text-align:left}
+  #bug-copy-status{font:11px/1.3 var(--mono);color:var(--ok)}
+  #bug-copy-status:empty{display:none}
   .rpcn-note code{overflow-wrap:anywhere}
   .rpcn-warn{border:1px solid rgba(255,138,42,.55);background:rgba(255,138,42,.08);padding:10px 12px;font-size:12px;line-height:1.5;color:var(--fg);margin-bottom:10px}
   .rpcn-warn b{color:var(--or)}
@@ -1249,6 +1351,8 @@
     .status-box{flex:1 1 200px}
   }
   @media (max-width: 540px){
+    .brand-bar{padding:6px 10px}
+    .brand-sub{display:none}
     .folder-tabs.left-tabs{
       display:grid;
       grid-template-columns:repeat(3,1fr);
@@ -1269,6 +1373,20 @@
 </head>
 <body>
 <main class="shell">
+  <header class="brand-bar" aria-label="OveredLink Network Header">
+    <div class="brand-left">
+      <svg class="brand-mark" viewBox="0 0 28 24" aria-hidden="true">
+        <path d="M3 2 L14 22 L25 2" fill="none" stroke="#ff8a2a" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter"/>
+      </svg>
+      <span class="brand-title">OVERED.LINK</span>
+      <span class="brand-sub"><em>//</em>ARMORED CORE V NETWORK</span>
+    </div>
+    <div class="brand-meta">
+      <span class="brand-pill">BLUS30516 v01.03</span>
+      <span>OVEREDV &amp; RPCS3 CROSSPLAY</span>
+    </div>
+  </header>
+
   <!-- Operator Server Announcement / MOTD Banner (driven by /api/world/status) -->
   <div id="motd-bar" class="motd-bar" role="status" aria-live="polite" aria-label="Server Announcement">
     <div class="motd-body">
@@ -1340,7 +1458,7 @@
             <div class="terr-meta">
               <div class="terr-pill">
                 <span class="terr-k">Season</span>
-                <span class="terr-v or" id="tm-season">Live (Beta)</span>
+                <span class="terr-v or" id="tm-season">Checking...</span>
               </div>
               <div class="terr-pill">
                 <span class="terr-k">Territories</span>
@@ -1376,7 +1494,7 @@
         <!-- Left Pane 3: Independent Lobbies & OVERED Leaderboards -->
         <div id="lpane-lobbies" class="fpanel-pane" role="tabpanel" aria-labelledby="ltab-lobbies">
           <div class="pane-scroll">
-            <div class="lobbies-split">
+            <div id="lobbies-split" class="lobbies-split">
               <div class="sub-col">
                 <div class="sub-hd">
                   Independent Lobbies
@@ -1386,7 +1504,7 @@
                   <div class="quiet">Loading lobbies...</div>
                 </div>
               </div>
-              <div class="sub-col">
+              <div id="lb-col" class="sub-col">
                 <div class="sub-hd">
                   OVERED Leaderboards
                   <span>BOARD 1</span>
@@ -1589,6 +1707,7 @@
                 <button id="btn-copy-link" class="btn-wf" type="button">FRIEND LINK</button>
                 <button id="btn-logout-quick" class="btn-wf" type="button">SIGN OUT</button>
               </div>
+              <div id="pf-card-msg" class="msg" role="status" aria-live="polite"></div>
             </div>
 
           </div>
@@ -1668,7 +1787,7 @@
         <div id="rpane-download" class="fpanel-pane" role="tabpanel" aria-labelledby="rtab-download">
           <div class="pane-scroll">
             <a id="dl-hero" class="dl-hero" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener">
-              DOWNLOAD OVEREDV (<span id="dl-ver">v0.2.8-BETA</span>)
+              DOWNLOAD OVEREDV (<span id="dl-ver">v0.3.4-BETA</span>)
             </a>
 
             <div class="dl-links">
@@ -1679,7 +1798,7 @@
             <div class="mode-grid">
               <div class="mode-box or">
                 <b>OVERED</b>
-                <p>Account required. OveredV &amp; RPCS3 crossplay, World Mode (Beta), Friends &amp; Ranked.</p>
+                <p>Account required. OveredV &amp; RPCS3 crossplay, World Mode (60-day seasons, 5 bosses, v01.03 Shop), Friends &amp; Ranked.</p>
               </div>
               <div class="mode-box cy">
                 <b>INDEPENDENT</b>
@@ -1690,9 +1809,16 @@
             <div class="req-box">
               <b>Requirements</b>
               <div>• Your own legal PS3 dump of <code>BLUS30516</code> (Armored Core V US)</div>
-              <div>• PS3 firmware <code>dev_flash</code> (for native fonts &amp; system data)</div>
+              <div>• PS3 firmware <code>dev_flash</code> (<code>libsre.sprx</code>, <code>libspurs_jq.sprx</code> &amp; optional <code>flashMP3.pic</code> via RPCS3)</div>
               <div>• Official <code>01.03</code> update (auto-downloads in OveredV Setup Wizard)</div>
             </div>
+
+            <details class="faq">
+              <summary>How do World Mode seasons &amp; bosses rotate?</summary>
+              <div class="faq-body">
+                Seasons run 60 days and automatically roll over at 00:00Z with Conquest winners archived to the Hall of Fame. Each week highlights one Flashpoint Sector plus one featured Extra Mission boss (Mon–Fri), with all 5 retail World Bosses unlocked Sat–Sun UTC and during the 4-day Season Finale.
+              </div>
+            </details>
 
             <details class="faq">
               <summary>Why a dedicated RPCN server?</summary>
@@ -1720,9 +1846,9 @@
     <button class="status-box" type="button" data-jump-ltab="world">
       <div class="sb-top">
         <span class="sb-title"><span id="dot-world" class="dot"></span>WORLD MODE</span>
-        <span class="sb-tag">BETA</span>
+        <span class="sb-tag">CONQUEST</span>
       </div>
-      <div id="world-summary" class="sb-val dim">Standby</div>
+      <div id="world-summary" class="sb-val dim">Checking...</div>
     </button>
 
     <button class="status-box cy" type="button" data-jump-ltab="lobbies">
@@ -1735,12 +1861,12 @@
   </section>
 
   <footer>
-    <span id="name">OVERED.LINK</span>
-    <span id="mode"></span>
+    <span><span id="name">OVERED.LINK</span><span id="mode"></span></span>
     <span class="sep">·</span>
     <span id="uptime-meta">—</span>
     <span class="sep">·</span>
     <span>ZERO IP LOGGING</span>
+    <span class="sep">·</span>
     <button id="btn-report-bug" class="btn-sm" type="button" aria-haspopup="dialog" aria-controls="bug-modal">REPORT A BUG</button>
   </footer>
 </main>
@@ -1754,8 +1880,8 @@
     <div class="modal-body">
       <button id="btn-copy-diagnostics" class="btn-sm" type="button">1. COPY SAFE DIAGNOSTIC SNAPSHOT</button>
       <span id="bug-copy-status" role="status" aria-live="polite"></span>
-      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2. OveredV Client Bug (opens GitHub)</a>
-      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2. OveredLink Server / Web Bug (opens GitHub)</a>
+      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2A. OveredV Client Bug (opens GitHub)</a>
+      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2B. OveredLink Server / Web Bug (opens GitHub)</a>
       <p class="rpcn-note">Never include passwords, email verification codes, game files, or personal IP addresses.</p>
     </div>
   </div>

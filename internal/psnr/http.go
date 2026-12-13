@@ -600,7 +600,7 @@ func validPilotName(s string) bool {
 
 const (
 	DefaultClientReleaseAPI  = "https://api.github.com/repos/shameless-vibecoder/OveredV/releases/latest"
-	defaultClientReleaseTag  = "v0.3.3-beta"
+	defaultClientReleaseTag  = "v0.3.4-beta"
 	defaultClientReleaseURL  = "https://github.com/shameless-vibecoder/OveredV/releases/latest"
 	clientReleaseURLPrefix   = "https://github.com/shameless-vibecoder/OveredV/releases/tag/"
 	clientReleaseCacheTTL    = 15 * time.Minute
@@ -889,11 +889,15 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.WebDir != "" {
 		files = http.FileServer(http.Dir(s.cfg.WebDir))
 	}
-	mux.Handle("/", files)
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'")
 		ip := s.clientIPForRateLimit(r)
 		allowed := ip != nil && s.allowHTTP(s.key(ip))

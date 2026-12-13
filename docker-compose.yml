@@ -16,8 +16,10 @@ services:
       - -world-advertise=${WORLD_ADVERTISE_IP:-127.0.0.1}
       - -world-public-host=${WORLD_PUBLIC_HOST:-}
       - -world-public-port=${WORLD_PUBLIC_PORT:-0}
-      - -world-season-days=${WORLD_SEASON_DAYS:-30}
-      - -world-boss-hours=${WORLD_BOSS_HOURS:-48}
+      - -world-season-days=${WORLD_SEASON_DAYS:-60}
+      - -world-boss-hours=${WORLD_BOSS_HOURS:-168}
+      - -world-auto-reset-territories=${WORLD_AUTO_RESET_TERRITORIES:-true}
+      - -world-publish-bosses=${WORLD_PUBLISH_BOSSES:-true}
       - -world-ticket-pubkey=${WORLD_TICKET_PUBKEY:-}
       - -world-ticket-digest=${WORLD_TICKET_DIGEST:-}
       - -world-allow-unverified-tickets=${WORLD_ALLOW_UNVERIFIED_TICKETS:-false}

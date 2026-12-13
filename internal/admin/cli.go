@@ -213,7 +213,7 @@ Usage:
   overedlink admin pilots list|kick|ban|unban|bans Manage relay pilots & bans
   overedlink admin world status                    Show World Mode details & catalog status
   overedlink admin world season advance [--reset-territories] | set-days <1..365>
-  overedlink admin world boss list | set <auto|all|1..6> | weekend <on|off> | publish <on|off>
+  overedlink admin world boss list | set <auto|all|3000..3004|1..5> | weekend <on|off> | publish <on|off>
   overedlink admin world pilots list | set-money <pilot|id> <au> | kick <pilot|id>
   overedlink admin world notices codes | send <all|pilot|id> <code:1000..2004>
   overedlink admin world welcome                   Preview live in-game @Welcome (RPC 1093) pages
