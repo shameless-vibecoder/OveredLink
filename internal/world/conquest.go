@@ -1650,10 +1650,11 @@ func (s *Server) TerritoriesSnapshot() ConquestSnapshot {
 // AdminWorldDetail holds full operator state for the Admin TUI & CLI.
 type AdminWorldDetail struct {
 	Status          WorldStatus             `json:"status"`
-	SeasonDays      int                     `json:"season_days"`
-	BossRotateHours int                     `json:"boss_rotate_hours"`
-	AllBossWeekend  bool                    `json:"all_boss_weekend"`
-	PublishBosses   bool                    `json:"publish_bosses"`
+	SeasonDays           int                     `json:"season_days"`
+	BossRotateHours      int                     `json:"boss_rotate_hours"`
+	AllBossWeekend       bool                    `json:"all_boss_weekend"`
+	AutoResetTerritories bool                    `json:"auto_reset_territories"`
+	PublishBosses        bool                    `json:"publish_bosses"`
 	BossOverride    BossOverride            `json:"boss_override"`
 	DataDir         string                  `json:"data_dir,omitempty"`
 	GateAddr        string                  `json:"gate_addr"`
@@ -1760,10 +1761,11 @@ func (s *Server) AdminDetail() AdminWorldDetail {
 		gameStr = s.game.LocalAddr().String()
 	}
 	det := AdminWorldDetail{
-		SeasonDays:      clampSeasonDays(s.cfg.SeasonDays),
-		BossRotateHours: clampBossHours(s.cfg.BossRotateHours),
-		AllBossWeekend:  s.cfg.AllBossesWeekend,
-		PublishBosses:   s.cfg.PublishBossMissions,
+		SeasonDays:           clampSeasonDays(s.cfg.SeasonDays),
+		BossRotateHours:      clampBossHours(s.cfg.BossRotateHours),
+		AllBossWeekend:       s.cfg.AllBossesWeekend,
+		AutoResetTerritories: s.cfg.AutoResetTerritories,
+		PublishBosses:        s.cfg.PublishBossMissions,
 		BossOverride:    s.bossOverride,
 		DataDir:         s.cfg.DataDir,
 		GateAddr:        gateStr,
@@ -1801,12 +1803,12 @@ func (s *Server) AdminAdvanceSeason(resetTerritories bool) (SeasonState, error) 
 	}
 	days := clampSeasonDays(s.cfg.SeasonDays)
 	nextNum := prevSeason.Number + 1
-	start := now.Truncate(time.Hour)
+	start := utcMidnight(now)
 	s.season = SeasonState{
 		Number:    nextNum,
 		Name:      fmt.Sprintf("Season %d", nextNum),
 		StartUnix: start.Unix(),
-		EndUnix:   start.Add(time.Duration(days) * 24 * time.Hour).Unix(),
+		EndUnix:   start.AddDate(0, 0, days).Unix(),
 	}
 	if resetTerritories {
 		s.clearAllLandBlobsLocked()
@@ -1838,7 +1840,12 @@ func (s *Server) AdminSetSeasonDays(days int) (SeasonState, error) {
 	}
 	s.mu.Lock()
 	s.cfg.SeasonDays = days
-	s.season.EndUnix = time.Unix(s.season.StartUnix, 0).UTC().Add(time.Duration(days) * 24 * time.Hour).Unix()
+	start := utcMidnight(time.Unix(s.season.StartUnix, 0).UTC())
+	if s.season.StartUnix <= 0 {
+		start = utcMidnight(time.Now().UTC())
+	}
+	s.season.StartUnix = start.Unix()
+	s.season.EndUnix = start.AddDate(0, 0, days).Unix()
 	err := s.persistStateWhileUnlocking()
 	res := s.season
 	s.mu.Unlock()
@@ -1857,20 +1864,22 @@ func (s *Server) AdminSetBossOverride(mode string, bossID uint32) (BossOverride,
 		if bossID == 0 {
 			return BossOverride{}, fmt.Errorf("boss_id required for single mode")
 		}
-		catalog := s.cfg.BossCatalog
-		if len(catalog) == 0 {
-			catalog = DefaultBossCatalog
-		}
-		found := false
+		catalog := s.bossCatalog()
+		resolved := uint32(0)
 		for _, b := range catalog {
 			if b.ID == bossID {
-				found = true
+				resolved = b.ID
 				break
 			}
 		}
-		if !found {
-			return BossOverride{}, fmt.Errorf("unknown boss ID %d", bossID)
+		// Convenience: also accept 1-based slot index (1..len(catalog)) in addition to retail mission IDs (3000..3004).
+		if resolved == 0 && bossID >= 1 && int(bossID) <= len(catalog) {
+			resolved = catalog[bossID-1].ID
 		}
+		if resolved == 0 {
+			return BossOverride{}, fmt.Errorf("unknown boss ID %d (use 3000..3004 or slot 1..%d)", bossID, len(catalog))
+		}
+		bossID = resolved
 	default:
 		return BossOverride{}, fmt.Errorf("invalid boss mode %q (use auto, all, or single)", mode)
 	}
@@ -1892,6 +1901,12 @@ func (s *Server) AdminSetBossFlags(weekendAll, publish *bool) error {
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *Server) AdminSetAutoResetTerritories(enabled bool) {
+	s.mu.Lock()
+	s.cfg.AutoResetTerritories = enabled
+	s.mu.Unlock()
 }
 
 func (s *Server) AdminDeleteTeam(teamID uint32) error {

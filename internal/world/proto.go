@@ -705,6 +705,7 @@ func (m AreaIDList) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
 func (m *AreaIDList) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
 type RequestGetAvailableBossMissionList struct {
+	F1      uint32 `pb:"1"`
 	F2      uint32 `pb:"2"`
 	Unknown []Field
 }

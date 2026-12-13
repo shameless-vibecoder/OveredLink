@@ -297,28 +297,41 @@ func (s *Server) buildWelcomeMessagesLocked(now time.Time) []WelcomeMessageInfo 
 		}
 	}
 
-	// 2. Live World War Season & World Bosses status page.
-	bosses, _ := s.bossScheduleAt(now)
+	// 2. Live World War Season, Weekly Flashpoint & World Bosses status page.
+	bosses, _, bossMode := s.bossScheduleAtLocked(now)
+	fp := s.flashpointAtLocked(now)
 	bossNames := make([]string, 0, len(bosses))
 	for _, b := range bosses {
 		if b.Active {
-			bossNames = append(bossNames, b.Name)
+			if b.AreaName != "" {
+				bossNames = append(bossNames, fmt.Sprintf("%s (%s)", b.Name, b.AreaName))
+			} else {
+				bossNames = append(bossNames, b.Name)
+			}
 		}
 	}
-	totalCatalogBosses := len(s.cfg.BossCatalog)
-	if totalCatalogBosses == 0 {
-		totalCatalogBosses = len(DefaultBossCatalog)
-	}
+	totalCatalogBosses := len(s.bossCatalog())
 	bossLine := "None currently active"
-	if totalCatalogBosses > 0 && len(bossNames) >= totalCatalogBosses {
-		bossLine = fmt.Sprintf("ALL %d BOSSES ACTIVE (Weekend Surge)", len(bossNames))
-	} else if len(bossNames) > 0 {
+	switch {
+	case bossMode == "finale" && len(bossNames) > 0:
+		bossLine = fmt.Sprintf("ALL %d UNLOCKED (Season Finale)", len(bossNames))
+	case bossMode == "weekend_surge" && len(bossNames) > 0:
+		bossLine = fmt.Sprintf("ALL %d UNLOCKED (Sat-Sun UTC Surge)", len(bossNames))
+	case totalCatalogBosses > 0 && len(bossNames) >= totalCatalogBosses:
+		bossLine = fmt.Sprintf("ALL %d UNLOCKED", len(bossNames))
+	case len(bossNames) > 0:
 		bossLine = strings.Join(bossNames, ", ")
+		if bossMode == "weekly" && s.cfg.AllBossesWeekend {
+			bossLine += " (Mon-Fri; All 5 Sat-Sun UTC)"
+		}
 	}
-	daysLeft := int(time.Unix(s.season.EndUnix, 0).UTC().Sub(now.UTC()).Hours() / 24)
-	if daysLeft < 0 {
-		daysLeft = 0
+	endUTC := time.Unix(s.season.EndUnix, 0).UTC()
+	rem := endUTC.Sub(now.UTC())
+	if rem < 0 {
+		rem = 0
 	}
+	daysLeft := int(rem.Hours() / 24)
+	hoursLeft := int(rem.Hours()) % 24
 	var captured int
 	for _, tb := range s.territories {
 		if tb != nil && tb.OwnerTeamID != 0 {
@@ -326,10 +339,30 @@ func (s *Server) buildWelcomeMessagesLocked(now time.Time) []WelcomeMessageInfo 
 		}
 	}
 	statusTitle := fmt.Sprintf("OVEREDLINK WORLD MODE - %s", strings.ToUpper(s.season.Name))
-	statusBody := fmt.Sprintf(
-		"Season %d ends in %d days.\nTerritories held: %d / %d\nActive World Bosses: %s\nRegistered Pilots: %d, Teams: %d",
-		s.season.Number, daysLeft, captured, len(s.territories), bossLine, len(s.players), len(s.teams),
+	seasonLine := fmt.Sprintf("Season %d resets %s (%dd %dh left).",
+		s.season.Number, endUTC.Format("2006-01-02 15:04Z"), daysLeft, hoursLeft)
+	flashLine := ""
+	if fp.FinaleActive {
+		statusTitle = fmt.Sprintf("SEASON %d FINALE - ALL SECTORS OPEN", s.season.Number)
+		seasonLine = fmt.Sprintf("SEASON FINALE! Resets %s (%dh left).",
+			endUTC.Format("2006-01-02 15:04Z"), int(rem.Hours()))
+		flashLine = "Flashpoint: ALL 8 SECTORS OPEN (Final Push)"
+	} else if fp.AreaID != 0 {
+		if fp.TotalWeeks > 0 {
+			flashLine = fmt.Sprintf("Flashpoint (Wk %d/%d): %s %s", fp.Week, fp.TotalWeeks, fp.Code, fp.Name)
+		} else {
+			flashLine = fmt.Sprintf("Flashpoint: %s %s", fp.Code, fp.Name)
+		}
+	}
+	lines := []string{seasonLine}
+	if flashLine != "" {
+		lines = append(lines, flashLine)
+	}
+	lines = append(lines,
+		fmt.Sprintf("World Boss: %s", bossLine),
+		fmt.Sprintf("Territories: %d / %d | Pilots: %d | Teams: %d", captured, len(s.territories), len(s.players), len(s.teams)),
 	)
+	statusBody := strings.Join(lines, "\n")
 	pages = append(pages, WelcomeMessageInfo{
 		F1: 0,
 		F2: truncateUTF16Units(wrapWelcomeBody(statusBody, 76), maxWelcomeBodyUTF16),

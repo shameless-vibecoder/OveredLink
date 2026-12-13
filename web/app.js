@@ -1024,11 +1024,19 @@ function renderConquestMap(t) {
     ? `${claimedB} / ${totalB} (${contestedB} contested)`
     : `${claimedB} / ${totalB} blocks`;
 
+  const fp = worldData && worldData.flashpoint ? worldData.flashpoint : null;
   for (const area of t.areas) {
+    const isFlashpoint = !!(fp && !fp.finale_active && fp.area_id && fp.area_id === area.id);
     const card = document.createElement('div');
-    card.className = 'sector-card' + (area.contested ? ' contested' : (area.claimed_blocks > 0 ? ' claimed' : ''));
+    card.className = 'sector-card'
+      + (area.contested ? ' contested' : (area.claimed_blocks > 0 ? ' claimed' : ''))
+      + (isFlashpoint ? ' flashpoint' : '');
     const hd = document.createElement('div'); hd.className = 'sector-hd';
     const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `SEC-0${area.id}`;
+    if (isFlashpoint) {
+      const badge = document.createElement('span'); badge.className = 'fp-tag'; badge.textContent = 'FLASHPOINT';
+      code.append(badge);
+    }
     const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${area.claimed_blocks || 0}/${area.total_blocks || 3}`;
     hd.append(code, cnt);
 
@@ -1078,6 +1086,13 @@ function renderConquestMap(t) {
   }
 }
 
+function fmtUTCStamp(unixSec) {
+  if (!unixSec) return '';
+  const d = new Date(unixSec * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`;
+}
+
 function renderWorldOps(w) {
   worldData = w || { enabled: false };
   const sBox = $('w-season-info');
@@ -1097,7 +1112,8 @@ function renderWorldOps(w) {
   }
 
   const seas = worldData.season || {};
-  const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)} · ${fmtCountdown(seas.end_unix || 0)}`;
+  const fp = worldData.flashpoint || null;
+  const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${fp && fp.finale_active ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
   $('dot-world').className = 'dot or';
   if (territoriesData && territoriesData.enabled !== false && territoriesData.total_blocks) {
     $('world-summary').textContent = `S${seas.number || 1} · ${territoriesData.claimed_blocks || 0}/${territoriesData.total_blocks} sectors · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
@@ -1114,13 +1130,29 @@ function renderWorldOps(w) {
   const s1 = document.createElement('div');
   s1.style.fontWeight = '700'; s1.style.color = '#ff8a2a';
   s1.textContent = seas.name || `Season ${seas.number || 1}`;
+  if (fp && fp.finale_active) {
+    const fb = document.createElement('span'); fb.className = 'fp-tag finale'; fb.textContent = 'FINALE';
+    s1.append(fb);
+  }
   const s2 = document.createElement('div'); s2.className = 'quiet';
-  s2.textContent = `${fmtCountdown(seas.end_unix || 0)} · ${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
+  const resetStr = seas.end_unix ? ` · resets ${fmtUTCStamp(seas.end_unix)}` : '';
+  s2.textContent = `${fmtCountdown(seas.end_unix || 0)}${resetStr}`;
   const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
+  if (fp && fp.finale_active) {
+    s3.style.color = '#ff8a2a';
+    s3.textContent = 'All 8 Sectors Open · All 5 World Bosses Active';
+  } else if (fp && fp.area_id) {
+    s3.style.color = '#53d8fb';
+    const wk = fp.total_weeks ? `Wk ${fp.week}/${fp.total_weeks} · ` : '';
+    s3.textContent = `Flashpoint (${wk}${fp.code}): ${fp.name}`;
+  } else {
+    s3.textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
+  }
+  const s4 = document.createElement('div'); s4.className = 'quiet'; s4.style.marginTop = '4px';
   const mercN = worldData.active_mercenaries || 0;
   const sessN = worldData.active_sessions || 0;
-  s3.textContent = `${mercN} mercenar${mercN === 1 ? 'y' : 'ies'} ready · ${sessN} active session${sessN === 1 ? '' : 's'}`;
-  sBox.append(s1, s2, s3);
+  s4.textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams · ${mercN} merc${mercN === 1 ? '' : 's'} · ${sessN} sess`;
+  sBox.append(s1, s2, s3, s4);
   if (Array.isArray(worldData.hall_of_fame) && worldData.hall_of_fame.length) {
     const last = worldData.hall_of_fame[worldData.hall_of_fame.length - 1];
     const h = document.createElement('div'); h.className = 'quiet'; h.style.marginTop = '6px';
@@ -1130,19 +1162,38 @@ function renderWorldOps(w) {
 
   const active = Array.isArray(worldData.active_bosses) ? worldData.active_bosses : [];
   const upcoming = Array.isArray(worldData.upcoming_bosses) ? worldData.upcoming_bosses : [];
-  $('tm-boss').textContent = active.length > 1 ? `ALL BOSSES SURGE (${active.length})` : (active[0] ? active[0].name : 'None');
+  const bMode = worldData.boss_schedule_mode || '';
+  if (bMode === 'finale') {
+    $('tm-boss').textContent = `FINALE — ALL ${active.length} BOSSES`;
+  } else if (bMode === 'weekend_surge') {
+    $('tm-boss').textContent = `WEEKEND SURGE (${active.length})`;
+  } else if (active.length > 1) {
+    $('tm-boss').textContent = `ALL BOSSES (${active.length})`;
+  } else if (active[0]) {
+    $('tm-boss').textContent = active[0].area_name ? `${active[0].name} · ${active[0].area_name}` : active[0].name;
+  } else {
+    $('tm-boss').textContent = 'None';
+  }
   bBox.replaceChildren();
   for (const b of active) {
     const row = document.createElement('div'); row.className = 'boss-row';
-    const n = document.createElement('span'); n.className = 'boss-name'; n.textContent = b.name;
+    const n = document.createElement('span'); n.className = 'boss-name';
+    n.textContent = b.area_name ? `${b.name} (${b.area_name})` : b.name;
     const tm = document.createElement('span'); tm.className = 'r-tag live'; tm.textContent = fmtCountdown(b.end_unix);
     row.append(n, tm); bBox.append(row);
   }
   for (const b of upcoming) {
     const row = document.createElement('div'); row.className = 'boss-row';
-    const n = document.createElement('span'); n.className = 'quiet'; n.textContent = 'Next: ' + b.name;
+    const n = document.createElement('span'); n.className = 'quiet';
+    const nextPrefix = (bMode === 'weekly' || bMode === 'weekend_surge') ? 'Next Mon: ' : 'Next: ';
+    n.textContent = nextPrefix + b.name + (b.area_name ? ` (${b.area_name})` : '');
     const tm = document.createElement('span'); tm.className = 'boss-time'; tm.textContent = 'in ' + fmtCountdown(b.start_unix).replace(' left', '');
     row.append(n, tm); bBox.append(row);
+  }
+  if (bMode === 'weekly' && active.length === 1) {
+    const hint = document.createElement('div'); hint.className = 'quiet'; hint.style.marginTop = '4px';
+    hint.textContent = 'Mon-Fri featured boss · All 5 unlock Sat-Sun 00:00Z';
+    bBox.append(hint);
   }
   if (!active.length && !upcoming.length) {
     bBox.textContent = 'No scheduled bosses.';
@@ -1158,9 +1209,14 @@ function renderWorldOps(w) {
       const n = document.createElement('span'); n.className = 'boss-name';
       n.textContent = tm.name + (tm.tag ? ` [${tm.tag}]` : '');
       const c = document.createElement('span'); c.className = 'boss-time';
-      c.textContent = `${tm.members} member${tm.members === 1 ? '' : 's'}`;
+      const blkTxt = tm.blocks ? `${tm.blocks} blk${tm.blocks === 1 ? '' : 's'} · ` : '';
+      c.textContent = `${blkTxt}${tm.members} member${tm.members === 1 ? '' : 's'}`;
       row.append(n, c); tBox.append(row);
     }
+  }
+  // Re-render Conquest map cards if territories arrived before worldData so the Flashpoint highlight stays in sync.
+  if (territoriesData && Array.isArray(territoriesData.areas) && territoriesData.areas.length) {
+    renderConquestMap(territoriesData);
   }
 }
 

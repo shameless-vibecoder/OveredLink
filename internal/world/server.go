@@ -30,6 +30,7 @@ type Config struct {
 	SeasonDays                        int
 	BossRotateHours                   int
 	AllBossesWeekend                  bool
+	AutoResetTerritories              bool
 	PublishBossMissions               bool
 	BossCatalog                       []BossSpec
 	ShopCatalogPath                   string
@@ -314,7 +315,7 @@ func New(cfg Config) (*Server, error) {
 		srv.nextNoticeID = loaded.NextNoticeID
 		srv.season = loaded.Season
 		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
-		srv.bossOverride = loaded.BossOverride
+		srv.bossOverride = normalizeBossOverride(loaded.BossOverride, srv.bossCatalog())
 		srv.headlines = append([]HeadlineEvent(nil), loaded.Headlines...)
 		srv.junkPool = cloneJunkPool(loaded.JunkPool)
 		for k, pp := range loaded.Players {
@@ -1356,6 +1357,12 @@ func normalizeTeamInfo(t TeamInfo) TeamInfo {
 	t.F33 = normalizeUpdateDateInfo(t.F33)
 	t.F34 = normalizeUpdateDateInfo(t.F34)
 	t.F35 = nonNilBytes(t.F35)
+	// ACV gates Extra Mission sorties on TeamInfo.F36 (Team Rating 0..3) >= mission.+0x43
+	// (1 for Raijin/Type D No. 5, 2 for St. Elmo/L.L.L./Exusia; 0x00580F84, 0x0090A9C4).
+	// Keep a minimum rating of 2 so teams on small community servers can launch all 5 bosses.
+	if t.F36 < 2 {
+		t.F36 = 2
+	}
 	t.F38 = normalizeUpdateDateInfo(t.F38)
 	return t
 }
@@ -1774,7 +1781,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		if !decode(&q) {
 			return rpcError(), false
 		}
-		return marshalOK(AvailableBossMissionList{F1: s.activeBossProtoList(time.Now().UTC())}), false
+		return marshalOK(AvailableBossMissionList{F1: s.activeBossProtoListLocked(time.Now().UTC())}), false
 	case 1162:
 		return OKResponse(nil), true
 	default:

@@ -560,8 +560,9 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 	})
 	mux.HandleFunc("/admin/v1/world/boss/flags", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			AllBossWeekend *bool `json:"all_boss_weekend"`
-			PublishBosses  *bool `json:"publish_bosses"`
+			AllBossWeekend       *bool `json:"all_boss_weekend"`
+			PublishBosses        *bool `json:"publish_bosses"`
+			AutoResetTerritories *bool `json:"auto_reset_territories"`
 		}
 		if !decodeAdminBody(w, r, &req) {
 			return
@@ -571,7 +572,10 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 			return
 		}
 		_ = s.cfg.World.AdminSetBossFlags(req.AllBossWeekend, req.PublishBosses)
-		s.logEvent("world", "info", "Updated World Boss schedule flags")
+		if req.AutoResetTerritories != nil {
+			s.cfg.World.AdminSetAutoResetTerritories(*req.AutoResetTerritories)
+		}
+		s.logEvent("world", "info", "Updated World schedule flags")
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("/admin/v1/world/teams/delete", func(w http.ResponseWriter, r *http.Request) {

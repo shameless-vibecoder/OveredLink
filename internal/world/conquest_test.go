@@ -226,14 +226,18 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("AreaRankingInfo missing required scalar F9 (0x48 0x00) in %x", rawRankB)
 	}
 
-	// 7. Admin controls: Boss Override, Season Advance, Backup & Restart Persistence
+	// 7. Admin controls: Boss Override (slot 4 -> retail mission 3003 L.L.L., and direct 3000), Season Advance, Backup & Restart Persistence
 	ov, err := srv.AdminSetBossOverride("single", 4)
-	if err != nil || ov.Mode != "single" || ov.BossID != 4 {
-		t.Fatalf("boss override failed: %+v %v", ov, err)
+	if err != nil || ov.Mode != "single" || ov.BossID != 3003 {
+		t.Fatalf("boss override slot 4 failed: %+v %v", ov, err)
 	}
 	snap := srv.StatusSnapshot()
-	if len(snap.ActiveBosses) != 1 || snap.ActiveBosses[0].ID != 4 {
-		t.Fatalf("expected single overridden boss #4, got %+v", snap.ActiveBosses)
+	if len(snap.ActiveBosses) != 1 || snap.ActiveBosses[0].ID != 3003 {
+		t.Fatalf("expected single overridden boss #3003, got %+v", snap.ActiveBosses)
+	}
+	ov, err = srv.AdminSetBossOverride("single", 3000)
+	if err != nil || ov.Mode != "single" || ov.BossID != 3000 {
+		t.Fatalf("boss override direct 3000 failed: %+v %v", ov, err)
 	}
 	if snap.Conquest == nil || snap.Conquest.ClaimedBlocks != 1 || snap.Conquest.TotalBlocks != 24 {
 		t.Fatalf("unexpected conquest status snapshot: %+v", snap.Conquest)

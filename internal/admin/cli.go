@@ -465,13 +465,24 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			}
 			d := resp.Detail
 			fmt.Fprintf(opts.stdout, "World Epoch : %s (Gate %s, Game %s)\n", d.Status.WorldEpoch, d.GateAddr, d.GameAddr)
-			fmt.Fprintf(opts.stdout, "Season      : %s (%d days, ends %s)\n", d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC"))
+			fmt.Fprintf(opts.stdout, "Season      : %s (%d days, resets %s, auto_reset=%v)\n",
+				d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"), d.AutoResetTerritories)
+			if fp := d.Status.Flashpoint; fp != nil {
+				if fp.FinaleActive {
+					fmt.Fprintf(opts.stdout, "Flashpoint  : SEASON FINALE (all 8 sectors open until %s)\n",
+						time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))
+				} else if fp.AreaID != 0 {
+					fmt.Fprintf(opts.stdout, "Flashpoint  : Wk %d/%d — %s %s (until %s)\n",
+						fp.Week, fp.TotalWeeks, fp.Code, fp.Name, time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))
+				}
+			}
 			fmt.Fprintf(opts.stdout, "Population  : %d online / %d registered pilots, %d teams, %d mercenaries, %d sessions\n",
 				d.Status.OnlinePilots, d.Status.RegisteredPilots, d.Status.Teams, d.Status.ActiveMercenaries, d.Status.ActiveSessions)
 			fmt.Fprintf(opts.stdout, "Conquest    : %d / %d territory blocks claimed (%d contested)\n",
 				d.Conquest.ClaimedBlocks, d.Conquest.TotalBlocks, d.Conquest.Contested)
-			fmt.Fprintf(opts.stdout, "Bosses      : override=%s weekend_surge=%v publish_rpc1131=%v\n",
-				nonEmptyStr(d.BossOverride.Mode, "auto"), d.AllBossWeekend, d.PublishBosses)
+			fmt.Fprintf(opts.stdout, "Bosses      : mode=%s override=%s rotate=%dh weekend_surge=%v publish_rpc1131=%v\n",
+				nonEmptyStr(d.Status.BossScheduleMode, "weekly"), nonEmptyStr(d.BossOverride.Mode, "auto"),
+				d.BossRotateHours, d.AllBossWeekend, d.PublishBosses)
 			fmt.Fprintf(opts.stdout, "Shop Catalog: loaded=%v parts=%d (+%d OW) keys=%d exp=%d meta=%d clears=%d subquests=%d npc_mercs=%d cannons=%d\n",
 				d.Catalog.Loaded, d.Catalog.Parts, d.Catalog.RewardParts, d.Catalog.KeyItems, d.Catalog.ExpansionTiers,
 				d.Catalog.MetaAchievements, d.Catalog.MissionClears, d.Catalog.SubQuests, d.Catalog.NPCMercs, d.Catalog.DefenseCannons)
@@ -482,7 +493,15 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 	switch args[0] {
 	case "season":
 		if len(args) < 2 {
-			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N>"}
+			if args[1] == "auto-reset" && len(args) >= 3 && (args[2] == "on" || args[2] == "off") {
+			val := args[2] == "on"
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": val}, nil)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Set season auto-reset territories = %v.\n", val) })
+		}
+		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N> | auto-reset <on|off>"}
 		}
 		if args[1] == "advance" {
 			resetTerr := false
@@ -520,7 +539,15 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			}
 			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Season duration set to %d days.\n", days) })
 		}
-		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N>"}
+		if args[1] == "auto-reset" && len(args) >= 3 && (args[2] == "on" || args[2] == "off") {
+			val := args[2] == "on"
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": val}, nil)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Set season auto-reset territories = %v.\n", val) })
+		}
+		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N> | auto-reset <on|off>"}
 	case "boss", "bosses":
 		if len(args) < 2 || args[1] == "list" {
 			var resp struct {
@@ -532,27 +559,36 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 				return err
 			}
 			return emitResult(opts, raw, func() {
-				fmt.Fprintf(opts.stdout, "Boss Mode: %s | Weekend All-Bosses: %v | Publish RPC 1131: %v\n",
-					nonEmptyStr(resp.Detail.BossOverride.Mode, "auto"), resp.Detail.AllBossWeekend, resp.Detail.PublishBosses)
+				fmt.Fprintf(opts.stdout, "Boss Mode: %s (override=%s, rotate=%dh) | Weekend All-Bosses: %v | Publish RPC 1131: %v\n",
+					nonEmptyStr(resp.Detail.Status.BossScheduleMode, "weekly"), nonEmptyStr(resp.Detail.BossOverride.Mode, "auto"),
+					resp.Detail.BossRotateHours, resp.Detail.AllBossWeekend, resp.Detail.PublishBosses)
 				for _, b := range resp.Detail.Status.ActiveBosses {
-					fmt.Fprintf(opts.stdout, "  ACTIVE  #%d %-14s until %s\n", b.ID, b.Name, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC"))
+					loc := ""
+					if b.AreaName != "" {
+						loc = " (" + b.AreaName + ")"
+					}
+					fmt.Fprintf(opts.stdout, "  ACTIVE  #%d %-14s%-22s until %s\n", b.ID, b.Name, loc, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))
 				}
 				for _, b := range resp.Detail.Status.UpcomingBosses {
-					fmt.Fprintf(opts.stdout, "  NEXT    #%d %-14s starts %s\n", b.ID, b.Name, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04 UTC"))
+					loc := ""
+					if b.AreaName != "" {
+						loc = " (" + b.AreaName + ")"
+					}
+					fmt.Fprintf(opts.stdout, "  NEXT    #%d %-14s%-22s starts %s\n", b.ID, b.Name, loc, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04Z"))
 				}
 			})
 		}
 		switch args[1] {
 		case "set":
 			if len(args) < 3 {
-				return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world boss set <auto|all|1..6>"}
+				return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world boss set <auto|all|3000..3004|1..5>"}
 			}
 			mode := strings.ToLower(args[2])
 			var bossID uint32
 			if mode != "auto" && mode != "all" {
 				n, err := strconv.ParseUint(mode, 10, 32)
 				if err != nil || n == 0 {
-					return &CLIError{Code: ExitUsage, Msg: "expected auto, all, or numeric boss ID (1..6)"}
+					return &CLIError{Code: ExitUsage, Msg: "expected auto, all, or boss ID (3000..3004 or slot 1..5)"}
 				}
 				mode = "single"
 				bossID = uint32(n)
@@ -579,7 +615,7 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			}
 			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Set boss %s = %v.\n", args[1], val) })
 		default:
-			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world boss list | set <auto|all|1..6> | weekend <on|off> | publish <on|off>"}
+			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world boss list | set <auto|all|3000..3004|1..5> | weekend <on|off> | publish <on|off>"}
 		}
 	case "teams":
 		if len(args) < 2 || args[1] == "list" {

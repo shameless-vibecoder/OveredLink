@@ -119,10 +119,11 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldPublicHost := fs.String("world-public-host", "", "public hostname embedded in /api/world/rpcs3-patch (<= 25 chars; defaults to -rpcn-tls-name or non-loopback -world-advertise)")
 	worldPublicPort := fs.Uint("world-public-port", 0, "optional public TCP port embedded in /api/world/rpcs3-patch (defaults to -world-gate port)")
 	worldKeyDir := fs.String("world-key-dir", "", "RSA key directory (defaults to <data-dir>/world-keys)")
-	worldSeasonDays := fs.Int("world-season-days", 30, "World Mode season duration in days")
-	worldBossHours := fs.Int("world-boss-hours", 48, "World Boss rotation interval in hours")
+	worldSeasonDays := fs.Int("world-season-days", 60, "World Mode season duration in days (rolls over at 00:00Z)")
+	worldBossHours := fs.Int("world-boss-hours", 168, "World Boss rotation interval in hours (168 = weekly Mon-Fri featured)")
 	worldAllBossWeekend := fs.Bool("world-all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
-	worldPublishBosses := fs.Bool("world-publish-bosses", false, "send active World Boss list on RPC 1131")
+	worldAutoResetTerr := fs.Bool("world-auto-reset-territories", true, "automatically reset territories at 00:00Z season rollover (saves pre-reset backup)")
+	worldPublishBosses := fs.Bool("world-publish-bosses", true, "send active World Boss list (IDs 3000..3004) on RPC 1131")
 	worldShopCatalog := fs.String("world-shop-catalog", "", "optional path to World Mode shop_catalog.json (defaults to <data-dir>/world/shop_catalog.json if present)")
 	worldTicketPubKey := fs.String("world-ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify World Mode tickets")
 	worldTicketDigest := fs.String("world-ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto from key size)")
@@ -180,6 +181,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			SeasonDays:             *worldSeasonDays,
 			BossRotateHours:        *worldBossHours,
 			AllBossesWeekend:       *worldAllBossWeekend,
+			AutoResetTerritories:   *worldAutoResetTerr,
 			PublishBossMissions:    *worldPublishBosses,
 			ShopCatalogPath:        *worldShopCatalog,
 			MinArbitrationDuration: 15 * time.Second,
@@ -412,10 +414,11 @@ func runWorldOnly(args []string) error {
 	fs.StringVar(&cfg.AdvertiseIPv4, "advertise-ip", "127.0.0.1", "alias of -advertise")
 	dir := fs.String("key-dir", "world-keys", "RSA key directory")
 	fs.StringVar(&cfg.DataDir, "data-dir", "data/world", "persistent world state directory (empty = memory only)")
-	fs.IntVar(&cfg.SeasonDays, "season-days", 30, "season duration in days")
-	fs.IntVar(&cfg.BossRotateHours, "boss-hours", 48, "World Boss rotation interval in hours")
+	fs.IntVar(&cfg.SeasonDays, "season-days", 60, "season duration in days (rolls over at 00:00Z)")
+	fs.IntVar(&cfg.BossRotateHours, "boss-hours", 168, "World Boss rotation interval in hours (168 = weekly Mon-Fri featured)")
 	fs.BoolVar(&cfg.AllBossesWeekend, "all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
-	fs.BoolVar(&cfg.PublishBossMissions, "publish-bosses", false, "send active World Boss list on RPC 1131")
+	fs.BoolVar(&cfg.AutoResetTerritories, "auto-reset-territories", true, "automatically reset territories at 00:00Z season rollover")
+	fs.BoolVar(&cfg.PublishBossMissions, "publish-bosses", true, "send active World Boss list (IDs 3000..3004) on RPC 1131")
 	fs.StringVar(&cfg.ShopCatalogPath, "shop-catalog", "", "optional path to shop_catalog.json (defaults to <data-dir>/shop_catalog.json if present)")
 	ticketPubKey := fs.String("ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify tickets")
 	ticketDigest := fs.String("ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto)")

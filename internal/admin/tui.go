@@ -596,13 +596,18 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 		} else if st.tab == 3 && st.subView == 1 && st.sel < len(st.worldDet.Pilots) {
 			st.startSendNoticePrompt(st.worldDet.Pilots[st.sel].OnlineID)
 		}
-	case 'x': // Close selected room (Relay tab)
+	case 'x': // Close selected room (Relay tab) | Toggle Auto-Reset Territories (World Schedule)
 		if st.tab == 1 && st.subView == 0 && st.sel < len(st.rooms) {
 			rid := st.rooms[st.sel].ID
 			st.startPrompt(fmt.Sprintf("Close room #%d? Type 'room %d'", rid, rid), fmt.Sprintf("room %d", rid), func(_ string) (string, string, error) {
 				_, err := st.cli.DoJSON("POST", "/admin/v1/rooms/close", map[string]any{"id": rid}, nil)
 				return fmt.Sprintf("overedlink admin rooms close %d --yes", rid), fmt.Sprintf("Closed room #%d.", rid), err
 			})
+		} else if st.tab == 2 && st.subView == 0 && st.worldOn {
+			nv := !st.worldDet.AutoResetTerritories
+			_, err := st.cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": nv}, nil)
+			st.lastCLICmd = "overedlink admin world season auto-reset " + boolLabel(nv, "on", "off")
+			st.applyResult("Toggled 0000Z Season Auto-Reset Territories.", err)
 		}
 	case 'X': // Clear Junk Shop (World -> Junk Shop subview)
 		if st.tab == 2 && st.subView == 2 && st.worldOn && len(st.worldDet.JunkShop) > 0 {
@@ -647,13 +652,20 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 				return fmt.Sprintf("overedlink admin pilots ban %s --yes", in), fmt.Sprintf("Banned %s on relay.", in), err
 			})
 		} else if st.tab == 2 && st.subView == 0 && st.worldOn {
-			st.startPrompt("Pin single World Boss ID (1=Exusia 2=Type-D 3=LiV 4=Raijin 5=St.Elmo 6=LLL)", "", func(in string) (string, string, error) {
+			st.startPrompt("Pin World Boss (1/3000=Raijin 2/3001=St.Elmo 3/3002=Type-D 4/3003=L.L.L. 5/3004=Exusia)", "", func(in string) (string, string, error) {
 				bid, err := strconv.ParseUint(strings.TrimSpace(in), 10, 32)
-				if err != nil || bid < 1 || bid > 6 {
-					return "", "", fmt.Errorf("enter numeric boss ID 1..6")
+				if err != nil || !((bid >= 1 && bid <= 5) || (bid >= 3000 && bid <= 3004)) {
+					return "", "", fmt.Errorf("enter boss slot 1..5 or mission ID 3000..3004")
 				}
-				_, err = st.cli.DoJSON("POST", "/admin/v1/world/boss/override", map[string]any{"mode": "single", "boss_id": uint32(bid)}, nil)
-				return fmt.Sprintf("overedlink admin world boss set %d", bid), fmt.Sprintf("Pinned World Boss #%d.", bid), err
+				var out struct {
+					BossOverride world.BossOverride `json:"boss_override"`
+				}
+				_, err = st.cli.DoJSON("POST", "/admin/v1/world/boss/override", map[string]any{"mode": "single", "boss_id": uint32(bid)}, &out)
+				resolved := uint32(bid)
+				if out.BossOverride.BossID > 0 {
+					resolved = out.BossOverride.BossID
+				}
+				return fmt.Sprintf("overedlink admin world boss set %d", resolved), fmt.Sprintf("Pinned World Boss #%d.", resolved), err
 			})
 		} else if st.tab == 4 && st.sel < len(st.rpcnUsers) {
 			u := st.rpcnUsers[st.sel].Username
@@ -924,7 +936,7 @@ func (st *tuiState) renderFrame(cols, rows int) string {
 			"  r / Space                    Refresh now / Pause auto-refresh",
 			"  Overview (1):                [m] Set MOTD  [M] Clear MOTD  [c] World Backup  [C] Full Snapshot",
 			"  Relay (2):                   [s] Rooms/Pilots/Bans  [x] Close  [K] Kick  [b] Ban  [u] Unban",
-			"  World (3) Schedule:          [a] All Bosses [o] Auto [b] Pin 1..6 [w] Weekend [p] Publish [d] Days [n/N] Season",
+			"  World (3) Schedule:          [a] All Bosses [o] Auto [b] Pin 1..5 [w] Weekend [p] Publish [x] AutoReset [d] Days [n/N] Season",
 			"  World (3) @Welcome/Notices:  [m] Set MOTD (Page 1)  [M] Clear MOTD  [t] Broadcast Team News (1064)",
 			"  World (3) Junk Shop:         [d] Remove listing  [X] Clear all listings",
 			"  Conquest (4) Teams/Pilots:   [s] Teams/Pilots/Blocks  [d] Del Team  [g] Set Au  [t] Notice  [K] Kick",
@@ -1000,8 +1012,16 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			}
 			out = append(out, fmt.Sprintf("  ACVSV World Mode   %s  epoch=%s  pilots=%d/%d  teams=%d  mercs=%d  sess=%d",
 				st.badge(true, "ONLINE", "OFF"), w.WorldEpoch, w.OnlinePilots, w.RegisteredPilots, w.Teams, w.ActiveMercenaries, w.ActiveSessions))
-			out = append(out, fmt.Sprintf("  Season & Conquest  %s  |  blocks=%d/%d claimed (%d contested)  |  active bosses=%d",
-				w.Season.Name, claimed, total, cont, len(w.ActiveBosses)))
+			fpTxt := ""
+			if fp := w.Flashpoint; fp != nil {
+				if fp.FinaleActive {
+					fpTxt = "  |  FINALE"
+				} else if fp.AreaID != 0 {
+					fpTxt = fmt.Sprintf("  |  FP %s %s", fp.Code, fp.Name)
+				}
+			}
+			out = append(out, fmt.Sprintf("  Season & Conquest  %s%s  |  blocks=%d/%d (%d cont)  |  bosses=%d",
+				w.Season.Name, fpTxt, claimed, total, cont, len(w.ActiveBosses)))
 			cat := st.worldDet.Catalog
 			catBadge := st.badge(cat.Loaded, "LOADED", "NONE")
 			out = append(out, fmt.Sprintf("  Shop & Rewards     %s  parts=%d (+%d OW)  keys=%d  subq=%d  junk=%d  @Welcome=%dp",
@@ -1132,9 +1152,18 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 		d := st.worldDet
 		switch st.subView {
 		case 0: // SCHEDULE & CATALOG
-			out = append(out, fmt.Sprintf("  Season     : %s (%dd, ends %s)  |  Mercs=%d  Sessions=%d",
-				d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC"),
-				d.Status.ActiveMercenaries, d.Status.ActiveSessions))
+			out = append(out, fmt.Sprintf("  Season     : %s (%dd, resets %s, auto_reset=%v)  |  Mercs=%d  Sess=%d",
+				d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"),
+				d.AutoResetTerritories, d.Status.ActiveMercenaries, d.Status.ActiveSessions))
+			if fp := d.Status.Flashpoint; fp != nil {
+				if fp.FinaleActive {
+					out = append(out, st.c("1;33", fmt.Sprintf("  Flashpoint : SEASON FINALE — ALL 8 SECTORS OPEN (resets %s)",
+						time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))))
+				} else if fp.AreaID != 0 {
+					out = append(out, fmt.Sprintf("  Flashpoint : Wk %d/%d — %s %s (until %s)",
+						fp.Week, fp.TotalWeeks, fp.Code, fp.Name, time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z")))
+				}
+			}
 			out = append(out, fmt.Sprintf("  Gate/Game  : %s  |  %s", d.GateAddr, d.GameAddr))
 			cat := d.Catalog
 			out = append(out, fmt.Sprintf("  Catalog    : %s  parts=%d  OW=%d  keys=%d  exp=%d  meta=%d  clears=%d  subq=%d  npc=%d  cannons=%d",
@@ -1144,21 +1173,29 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			if ovStr == "single" && d.BossOverride.BossID > 0 {
 				ovStr = fmt.Sprintf("single (#%d)", d.BossOverride.BossID)
 			}
-			out = append(out, fmt.Sprintf("  Boss Flags : override=%s  weekend_surge=%v  publish_rpc1131=%v",
-				ovStr, d.AllBossWeekend, d.PublishBosses))
-			out = append(out, st.c("2", "  Actions    : [a] All  [o] Auto  [b] Pin 1..6  [w] Weekend  [p] Publish  [d] Days  [n/N] Advance Season"))
+			out = append(out, fmt.Sprintf("  Boss Flags : mode=%s  override=%s  rotate=%dh  weekend=%v  rpc1131=%v",
+				nonEmptyStr(d.Status.BossScheduleMode, "weekly"), ovStr, d.BossRotateHours, d.AllBossWeekend, d.PublishBosses))
+			out = append(out, st.c("2", "  Actions    : [a] All  [o] Auto  [b] Pin 1..5  [w] Weekend  [p] Publish  [x] AutoReset  [d] Days  [n/N] Season"))
 			out = append(out, "")
 			out = append(out, st.c("1;33", "ACTIVE WORLD BOSSES"))
 			if len(d.Status.ActiveBosses) == 0 {
 				out = append(out, "  (none active)")
 			}
 			for _, b := range d.Status.ActiveBosses {
-				out = append(out, fmt.Sprintf("  #%-2d %-14s active until %s", b.ID, b.Name, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
+				loc := ""
+				if b.AreaName != "" {
+					loc = " (" + b.AreaName + ")"
+				}
+				out = append(out, fmt.Sprintf("  #%-4d %-13s%-21s until %s", b.ID, b.Name, loc, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04Z")))
 			}
 			if len(d.Status.UpcomingBosses) > 0 {
 				out = append(out, st.c("36", "UPCOMING"))
 				for _, b := range d.Status.UpcomingBosses {
-					out = append(out, fmt.Sprintf("  #%-2d %-14s starts %s", b.ID, b.Name, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
+					loc := ""
+					if b.AreaName != "" {
+						loc = " (" + b.AreaName + ")"
+					}
+					out = append(out, fmt.Sprintf("  #%-4d %-13s%-21s starts %s", b.ID, b.Name, loc, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04Z")))
 				}
 			}
 

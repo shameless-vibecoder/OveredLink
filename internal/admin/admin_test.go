@@ -233,6 +233,15 @@ func TestAdminCLIFlowsAndExitCodes(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("boss weekend on failed (%d): %s", code, errOut)
 	}
+	code, _, errOut = runCLI(t, adm, "world", "season", "auto-reset", "on")
+	if code != ExitOK {
+		t.Fatalf("season auto-reset on failed (%d): %s", code, errOut)
+	}
+	code, out, _ = runCLI(t, adm, "world", "status", "--json")
+	_ = json.Unmarshal([]byte(out), &wresp)
+	if !wresp.Detail.AutoResetTerritories || wresp.Detail.Status.Flashpoint == nil {
+		t.Fatalf("expected auto_reset_territories=true and non-nil flashpoint, got %+v", wresp.Detail)
+	}
 
 	// 6. Conquest territories list + reset.
 	code, out, errOut = runCLI(t, adm, "world", "territories", "list", "--json")

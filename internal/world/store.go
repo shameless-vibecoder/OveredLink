@@ -701,6 +701,8 @@ func (s *Server) persistLoop(wakeCh <-chan struct{}, stopCh <-chan struct{}) {
 			retryDelay = minRetryDelay
 		}
 	}
+	seasonTicker := time.NewTicker(time.Minute)
+	defer seasonTicker.Stop()
 	for {
 		select {
 		case <-stopCh:
@@ -710,6 +712,8 @@ func (s *Server) persistLoop(wakeCh <-chan struct{}, stopCh <-chan struct{}) {
 			s.finalPersistErr = err
 			s.mu.Unlock()
 			return
+		case <-seasonTicker.C:
+			s.checkAutonomousSeasonRollover(time.Now().UTC())
 		case <-retryC:
 			retryTimer = nil
 			retryC = nil
