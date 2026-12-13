@@ -494,14 +494,14 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 	case "season":
 		if len(args) < 2 {
 			if args[1] == "auto-reset" && len(args) >= 3 && (args[2] == "on" || args[2] == "off") {
-			val := args[2] == "on"
-			raw, err := cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": val}, nil)
-			if err != nil {
-				return err
+				val := args[2] == "on"
+				raw, err := cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": val}, nil)
+				if err != nil {
+					return err
+				}
+				return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Set season auto-reset territories = %v.\n", val) })
 			}
-			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Set season auto-reset territories = %v.\n", val) })
-		}
-		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N> | auto-reset <on|off>"}
+			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N> | auto-reset <on|off>"}
 		}
 		if args[1] == "advance" {
 			resetTerr := false

@@ -1649,22 +1649,22 @@ func (s *Server) TerritoriesSnapshot() ConquestSnapshot {
 
 // AdminWorldDetail holds full operator state for the Admin TUI & CLI.
 type AdminWorldDetail struct {
-	Status          WorldStatus             `json:"status"`
+	Status               WorldStatus             `json:"status"`
 	SeasonDays           int                     `json:"season_days"`
 	BossRotateHours      int                     `json:"boss_rotate_hours"`
 	AllBossWeekend       bool                    `json:"all_boss_weekend"`
 	AutoResetTerritories bool                    `json:"auto_reset_territories"`
 	PublishBosses        bool                    `json:"publish_bosses"`
-	BossOverride    BossOverride            `json:"boss_override"`
-	DataDir         string                  `json:"data_dir,omitempty"`
-	GateAddr        string                  `json:"gate_addr"`
-	GameAddr        string                  `json:"game_addr"`
-	Catalog         AdminShopCatalogSummary `json:"catalog"`
-	WelcomePages    []AdminWelcomePageView  `json:"welcome_pages,omitempty"`
-	JunkShop        []AdminJunkListingView  `json:"junk_shop,omitempty"`
-	Pilots          []AdminPilotInfo        `json:"pilots"`
-	Teams           []AdminTeamInfo         `json:"teams"`
-	Conquest        ConquestSnapshot        `json:"conquest"`
+	BossOverride         BossOverride            `json:"boss_override"`
+	DataDir              string                  `json:"data_dir,omitempty"`
+	GateAddr             string                  `json:"gate_addr"`
+	GameAddr             string                  `json:"game_addr"`
+	Catalog              AdminShopCatalogSummary `json:"catalog"`
+	WelcomePages         []AdminWelcomePageView  `json:"welcome_pages,omitempty"`
+	JunkShop             []AdminJunkListingView  `json:"junk_shop,omitempty"`
+	Pilots               []AdminPilotInfo        `json:"pilots"`
+	Teams                []AdminTeamInfo         `json:"teams"`
+	Conquest             ConquestSnapshot        `json:"conquest"`
 }
 
 type AdminPilotInfo struct {
@@ -1766,16 +1766,16 @@ func (s *Server) AdminDetail() AdminWorldDetail {
 		AllBossWeekend:       s.cfg.AllBossesWeekend,
 		AutoResetTerritories: s.cfg.AutoResetTerritories,
 		PublishBosses:        s.cfg.PublishBossMissions,
-		BossOverride:    s.bossOverride,
-		DataDir:         s.cfg.DataDir,
-		GateAddr:        gateStr,
-		GameAddr:        gameStr,
-		Catalog:         s.adminShopCatalogSummaryLocked(),
-		WelcomePages:    s.adminWelcomePagesLocked(now),
-		JunkShop:        s.adminJunkShopLocked(),
-		Pilots:          pilots,
-		Teams:           teams,
-		Conquest:        conquest,
+		BossOverride:         s.bossOverride,
+		DataDir:              s.cfg.DataDir,
+		GateAddr:             gateStr,
+		GameAddr:             gameStr,
+		Catalog:              s.adminShopCatalogSummaryLocked(),
+		WelcomePages:         s.adminWelcomePagesLocked(now),
+		JunkShop:             s.adminJunkShopLocked(),
+		Pilots:               pilots,
+		Teams:                teams,
+		Conquest:             conquest,
 	}
 	s.mu.Unlock()
 	det.Status = s.StatusSnapshot()
