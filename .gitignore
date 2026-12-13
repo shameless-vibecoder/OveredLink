@@ -1,5 +1,6 @@
 # Runtime data, keys & build artifacts (never commit secrets or player data)
 data/
+shop_catalog.json
 world-keys/
 PrivateKey.pem
 *.pem

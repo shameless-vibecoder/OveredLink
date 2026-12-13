@@ -464,7 +464,7 @@ func TestWorldEndToEnd(t *testing.T) {
 	decodeOK(t, 1136, g.call(0, 1136, RequestCheckValidPlayer{F1: 1}), nil)
 	var reg RegulationCheckResult
 	decodeOK(t, 1067, g.call(0, 1067, RequestCheckRegulationData{F2: []byte{1, 2, 3}}), &reg)
-	decodeOK(t, 1144, g.call(0, 1144, RequestSyncOfflineData{F1: 1, F2: []byte{4, 5}}), nil)
+	decodeOK(t, 1144, g.call(0, 1144, RequestSyncOfflineData{F1: 1, F2: []FixedPartsInfo{{F1: 0, F2: 110, F3: 0}}}), nil)
 
 	var emblem PlayerEmblem
 	decodeOK(t, 1054, g.call(0, 1054, RequestGetPlayerEmblem{F1: 1}), &emblem)
@@ -499,7 +499,12 @@ func TestWorldEndToEnd(t *testing.T) {
 	decodeOK(t, 1146, g.call(0, 1146, RequestGetDLCStatus{F1: 1, F2: 2}), &dlc)
 	var dlcAdd DLCAdditionalInfo
 	decodeOK(t, 1153, g.call(0, 1153, RequestGetDLCAdditionalInfo{F1: 1, F2: 2}), &dlcAdd)
-	for _, emptyID := range []uint32{1033, 1061, 1064, 1093, 1097, 1109, 1147} {
+	var smallInv SmallItemInfoList
+	decodeOK(t, 1033, g.call(0, 1033, RequestGetMyItemIDList{F1: 1, F2: 100, F3: 0}), &smallInv)
+	if len(smallInv.F1) != 1 || smallInv.F1[0].F1 < minServerItemID || smallInv.F1[0].F3 != 110 {
+		t.Fatalf("SmallItemInfoList after 1144 sync: %+v", smallInv.F1)
+	}
+	for _, emptyID := range []uint32{1061, 1064, 1093, 1097, 1109, 1147} {
 		decodeOK(t, emptyID, g.callRaw(0, emptyID, nil), nil)
 	}
 	// Querying a nonexistent other player via 1001 must stay read-only and return

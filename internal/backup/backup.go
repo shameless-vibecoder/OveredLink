@@ -604,6 +604,16 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 				return werr
 			}
 			man.World = true
+			if catData, catOK, cerr := readSmallFile(filepath.Join(cfg.WorldDir, "shop_catalog.json")); cerr != nil {
+				return cerr
+			} else if catOK {
+				if !json.Valid(catData) {
+					warnings = append(warnings, "world/shop_catalog.json on disk is not valid JSON (archived as-is)")
+				}
+				if werr := aw.addBytes("world/shop_catalog.json", catData); werr != nil {
+					return werr
+				}
+			}
 			for _, sub := range worldBlobDirs {
 				if cerr := ctx.Err(); cerr != nil {
 					return cerr

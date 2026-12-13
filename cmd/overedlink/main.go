@@ -123,6 +123,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldBossHours := fs.Int("world-boss-hours", 48, "World Boss rotation interval in hours")
 	worldAllBossWeekend := fs.Bool("world-all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
 	worldPublishBosses := fs.Bool("world-publish-bosses", false, "send active World Boss list on RPC 1131")
+	worldShopCatalog := fs.String("world-shop-catalog", "", "optional path to World Mode shop_catalog.json (defaults to <data-dir>/world/shop_catalog.json if present)")
 	worldTicketPubKey := fs.String("world-ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify World Mode tickets")
 	worldTicketDigest := fs.String("world-ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto from key size)")
 	worldServiceID := fs.String("world-service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified World Mode tickets")
@@ -180,6 +181,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			BossRotateHours:        *worldBossHours,
 			AllBossesWeekend:       *worldAllBossWeekend,
 			PublishBossMissions:    *worldPublishBosses,
+			ShopCatalogPath:        *worldShopCatalog,
 			MinArbitrationDuration: 15 * time.Second,
 			AllowUnverifiedTickets: *worldAllowUnverified,
 			Verbose:                *worldVerbose,
@@ -397,6 +399,7 @@ func runWorldOnly(args []string) error {
 	fs.IntVar(&cfg.BossRotateHours, "boss-hours", 48, "World Boss rotation interval in hours")
 	fs.BoolVar(&cfg.AllBossesWeekend, "all-boss-weekend", true, "unlock all World Bosses on Sat/Sun UTC")
 	fs.BoolVar(&cfg.PublishBossMissions, "publish-bosses", false, "send active World Boss list on RPC 1131")
+	fs.StringVar(&cfg.ShopCatalogPath, "shop-catalog", "", "optional path to shop_catalog.json (defaults to <data-dir>/shop_catalog.json if present)")
 	ticketPubKey := fs.String("ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify tickets")
 	ticketDigest := fs.String("ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto)")
 	serviceID := fs.String("service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified tickets")

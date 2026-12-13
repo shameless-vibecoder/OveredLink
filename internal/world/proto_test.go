@@ -302,7 +302,12 @@ func TestPhase1MessagesRoundTrip(t *testing.T) {
 		&ModifyUserInfo{F1: 1, F2: text, F3: []byte{3}, F4: 4, F5: 5, F6: 6, F7: 7},
 		&RequestCheckRegulationData{F2: text},
 		&RegulationCheckResult{F1: true, F2: 1, F3: 2},
-		&RequestSyncOfflineData{F1: 1, F2: text, F3: 3, F4: []byte{4}},
+		&RequestSyncOfflineData{
+			F1: 1,
+			F2: []FixedPartsInfo{{F1: 10, F2: 420, F3: 10}},
+			F3: []uint64{10001, 10002},
+			F4: []SyncKeyItemInfo{{F1: 0x20001, F2: 153}},
+		},
 		&RequestSyncMoney{F4: 123456789012},
 		&SyncMoneyResult{F1: 123456789012},
 		&CreateTeam{F1: 1, F3: text, F4: []byte{4}, F7: -1, F8: []byte{8}, F9: 9, F10: 10, F11: 11, F14: 14, F15: 15, F18: 18, F20: 20, F21: 21, F22: 22},

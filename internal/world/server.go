@@ -11,6 +11,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -30,6 +32,8 @@ type Config struct {
 	AllBossesWeekend                  bool
 	PublishBossMissions               bool
 	BossCatalog                       []BossSpec
+	ShopCatalogPath                   string
+	ShopCatalog                       *ShopCatalog
 	TicketVerifier                    func(ticket []byte) (onlineID string, ok bool)
 	TicketVerifierWithSession         func(ticket, sessionKey []byte) (onlineID string, ok bool)
 	MinArbitrationDuration            time.Duration
@@ -116,14 +120,19 @@ func (ss *session) recordClientNonce(nonce []byte) bool {
 }
 
 type player struct {
-	info            UserInfo
-	money           uint64
-	moneySynced     bool
-	lastMoneySyncTS uint64
-	emblem          []byte
-	emblemUGC       uint64
-	acData          []byte
-	lastSeenUnix    int64
+	info                UserInfo
+	money               uint64
+	moneySynced         bool
+	lastMoneySyncTS     uint64
+	emblem              []byte
+	emblemUGC           uint64
+	acData              []byte
+	lastSeenUnix        int64
+	items               []OwnedPart
+	keyItems            []OwnedKeyItem
+	garageThemeID       uint32
+	garagePropsMask     uint64
+	bonusInventorySlots uint32
 }
 type Server struct {
 	cfg                  Config
@@ -173,9 +182,14 @@ type Server struct {
 	arbResults           map[uint64]*arbitrationResultCache
 	headlines            []HeadlineEvent
 	bossOverride         BossOverride
+	shopCatalog          *compiledShopCatalog
+	junkPool             []JunkListing
 	nextPlayer, nextTeam uint32
 	nextUGC              uint64
 	nextHeadline         uint64
+	nextItemID           uint64
+	nextKeyItemSerial    uint64
+	nextJunkLineupID     uint32
 	ioWG                 sync.WaitGroup
 	persistWG            sync.WaitGroup
 }
@@ -207,6 +221,36 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = log.New(io.Discard, "", 0)
 	}
+	var rawCatalog *ShopCatalog
+	if cfg.ShopCatalog != nil {
+		rawCatalog = cfg.ShopCatalog
+	} else {
+		catPath := cfg.ShopCatalogPath
+		explicit := catPath != ""
+		if !explicit && cfg.DataDir != "" {
+			catPath = filepath.Join(cfg.DataDir, "shop_catalog.json")
+		}
+		if catPath != "" {
+			c, cerr := LoadShopCatalogFile(catPath)
+			if cerr != nil {
+				if explicit || !errors.Is(cerr, os.ErrNotExist) {
+					return nil, fmt.Errorf("load world shop catalog %q: %w", catPath, cerr)
+				}
+			} else {
+				rawCatalog = c
+			}
+		}
+	}
+	compiledCatalog, err := compileShopCatalog(rawCatalog)
+	if err != nil {
+		return nil, fmt.Errorf("invalid world shop catalog: %w", err)
+	}
+	if compiledCatalog.totalParts > 0 || compiledCatalog.totalKeyItems > 0 {
+		cfg.Logger.Printf("shop catalog loaded: %d parts, %d key items, %d expansion tiers",
+			compiledCatalog.totalParts, compiledCatalog.totalKeyItems, len(compiledCatalog.expTiers))
+	} else if cfg.DataDir != "" {
+		cfg.Logger.Printf("shop catalog not found in %s (shop will be empty until shop_catalog.json is generated)", cfg.DataDir)
+	}
 	st, err := openWorldStore(cfg.DataDir)
 	if err != nil {
 		return nil, err
@@ -222,6 +266,7 @@ func New(cfg Config) (*Server, error) {
 	srv := &Server{
 		cfg:              cfg,
 		store:            st,
+		shopCatalog:      compiledCatalog,
 		worldEpoch:       newWorldEpoch(),
 		season:           defaultSeason(time.Now().UTC(), cfg.SeasonDays),
 		pendingBlobs:     make(map[blobKey]blobWriteOp),
@@ -257,10 +302,14 @@ func New(cfg Config) (*Server, error) {
 		srv.nextTeam = loaded.NextTeam
 		srv.nextUGC = loaded.NextUGC
 		srv.nextHeadline = loaded.NextHeadline
+		srv.nextItemID = loaded.NextItemID
+		srv.nextKeyItemSerial = loaded.NextKeyItemSerial
+		srv.nextJunkLineupID = loaded.NextJunkLineupID
 		srv.season = loaded.Season
 		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
 		srv.bossOverride = loaded.BossOverride
 		srv.headlines = append([]HeadlineEvent(nil), loaded.Headlines...)
+		srv.junkPool = cloneJunkPool(loaded.JunkPool)
 		for k, pp := range loaded.Players {
 			key := strings.ToLower(k)
 			money := pp.Money
@@ -271,14 +320,19 @@ func New(cfg Config) (*Server, error) {
 			info := normalizeUserInfo(pp.Info)
 			info.F11 = money
 			p := &player{
-				info:            info,
-				money:           money,
-				moneySynced:     pp.MoneySynced,
-				lastMoneySyncTS: pp.LastMoneySyncTS,
-				emblemUGC:       pp.EmblemUGC,
-				lastSeenUnix:    pp.LastSeenUnix,
-				acData:          st.loadBlob("acdata", pp.Info.F1, maxACDataBytes),
-				emblem:          st.loadBlob("emblems", pp.Info.F1, maxEmblemBytes),
+				info:                info,
+				money:               money,
+				moneySynced:         pp.MoneySynced,
+				lastMoneySyncTS:     pp.LastMoneySyncTS,
+				emblemUGC:           pp.EmblemUGC,
+				lastSeenUnix:        pp.LastSeenUnix,
+				items:               cloneOwnedParts(pp.Items),
+				keyItems:            cloneOwnedKeyItems(pp.KeyItems),
+				garageThemeID:       pp.GarageThemeID,
+				garagePropsMask:     pp.GaragePropsMask,
+				bonusInventorySlots: pp.BonusInventorySlots,
+				acData:              st.loadBlob("acdata", pp.Info.F1, maxACDataBytes),
+				emblem:              st.loadBlob("emblems", pp.Info.F1, maxEmblemBytes),
 			}
 			srv.players[key] = p
 			if p.info.F1 != 0 {
@@ -1461,12 +1515,6 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		}
 		// RegulationCheckResult::IsInitialized (0x0175864C, mask 0x7) requires F1..F3.
 		return marshalOK(RegulationCheckResult{F1: false, F2: 0, F3: 0}), false
-	case 1144:
-		var q RequestSyncOfflineData
-		if !decode(&q) {
-			return rpcError(), false
-		}
-		return OKResponse(nil), false
 	case 1145:
 		var q RequestSyncMoney
 		if !decode(&q) {
@@ -1665,9 +1713,6 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		}
 		// PlayerEmblem::IsInitialized (0x017587A8, mask 0x7) requires F1..F3.
 		return marshalOK(PlayerEmblem{F1: nonNilBytes(p.emblem), F2: p.emblemUGC, F3: false}), false
-	case 1109:
-		// Verified empty-response callback (slot[3]=0x01875648, RequestRegisterGarageCustomInfo).
-		return OKResponse(nil), false
 	case 1074:
 		var q RequestGetACData
 		if !decode(&q) {
@@ -1698,30 +1743,11 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		return OKResponse(nil), false
-	case 1033, 1064, 1070, 1076, 1080, 1082, 1093, 1097, 1126, 1147, 1154, 1155:
+	case 1064, 1093, 1147:
 		// Repeated-list responses whose IsInitialized accepts an empty body
 		// (0x0175BEA8 or 0x014A0A10):
-		// 1033 SmallItemInfoList, 1064 NoticeList, 1070 TeamKeyItemList,
-		// 1076 PlayerShopLineupForPartsList, 1080 PlayerShopLineupForKeyItemList,
-		// 1082 PlayerShopUsableCategoryListForKeyItem, 1093 WelcomeMessageInfoList,
-		// 1097 KeyItemList, 1126 PlayerShopLineupForPartsList (junk),
-		// 1147 DLCStatusList, 1154 PlayerShopItemDataList,
-		// 1155 PlayerShopForJunkPartsDataList.
+		// 1064 NoticeList, 1093 WelcomeMessageInfoList, 1147 DLCStatusList.
 		return OKResponse(nil), false
-	case 1110:
-		var q RequestGetGarageCustomInfo
-		if !decode(&q) {
-			return rpcError(), false
-		}
-		// GarageCustomInfo::IsInitialized (0x01758580, mask 0x3) requires F1..F2.
-		return marshalOK(GarageCustomInfo{}), false
-	case 1111:
-		var q RequestGetPartsInventorySize
-		if !decode(&q) {
-			return rpcError(), false
-		}
-		// PartsInventorySize::IsInitialized (0x01758640, mask 0x1) requires F1.
-		return marshalOK(PartsInventorySize{F1: 100}), false
 	case 1146:
 		var q RequestGetDLCStatus
 		if !decode(&q) {
@@ -1742,14 +1768,12 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			return rpcError(), false
 		}
 		return marshalOK(AvailableBossMissionList{F1: s.activeBossProtoList(time.Now().UTC())}), false
-	case 1077, 1127:
-		// PlayerShopForPartsLineupData (IsInitialized 0x01786588) and ACVItemData
-		// (IsInitialized 0x017BA9D8) require mandatory fields and reject empty OK
-		// bodies; return an explicit RPC error until those shop RPCs are implemented.
-		return rpcError(), false
 	case 1162:
 		return OKResponse(nil), true
 	default:
+		if resp, disc, handled := s.dispatchShop(ss, r); handled {
+			return resp, disc
+		}
 		if resp, disc, handled := s.dispatchTeamAndEmblem(ss, r); handled {
 			return resp, disc
 		}

@@ -190,6 +190,11 @@ func writeValue(w *ProtoWriter, n int, v reflect.Value) error {
 			return nil
 		}
 		w.Bytes(n, v.Bytes())
+	case reflect.Pointer:
+		if v.IsNil() {
+			return nil
+		}
+		return writeValue(w, n, v.Elem())
 	case reflect.Struct:
 		b, e := MarshalProto(v.Interface())
 		if e != nil {
@@ -258,6 +263,14 @@ func UnmarshalProto(b []byte, message any) error {
 	return nil
 }
 func readValue(f Field, v reflect.Value) error {
+	if v.Kind() == reflect.Pointer {
+		ptr := reflect.New(v.Type().Elem())
+		if err := readValue(f, ptr.Elem()); err != nil {
+			return err
+		}
+		v.Set(ptr)
+		return nil
+	}
 	wire := byte(0)
 	switch v.Kind() {
 	case reflect.String, reflect.Struct, reflect.Slice:
@@ -443,11 +456,34 @@ type RegulationCheckResult struct {
 func (m RegulationCheckResult) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
 func (m *RegulationCheckResult) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
-type RequestSyncOfflineData struct {
+type FixedPartsInfo struct {
 	F1      uint32 `pb:"1"`
-	F2      []byte `pb:"2"`
-	F3      uint64 `pb:"3"`
-	F4      []byte `pb:"4"`
+	F2      uint32 `pb:"2"`
+	F3      uint32 `pb:"3"`
+	Unknown []Field
+}
+
+func (m FixedPartsInfo) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
+func (m *FixedPartsInfo) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
+
+type SyncKeyItemInfo struct {
+	F1      uint32 `pb:"1"`
+	F2      uint32 `pb:"2"`
+	Unknown []Field
+}
+
+func (m SyncKeyItemInfo) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
+func (m *SyncKeyItemInfo) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
+
+// RequestSyncOfflineData (RPC 1144, func_017459A0):
+// F1=playerID, F2=offline-acquired parts to add (unique_id <= 9999),
+// F3=online part unique_ids (> 9999) sold/discarded offline to delete,
+// F4=offline-unlocked KeyItems (0x20000|id decals, 0x30000|id workshop themes).
+type RequestSyncOfflineData struct {
+	F1      uint32            `pb:"1"`
+	F2      []FixedPartsInfo  `pb:"2"`
+	F3      []uint64          `pb:"3"`
+	F4      []SyncKeyItemInfo `pb:"4"`
 	Unknown []Field
 }
 

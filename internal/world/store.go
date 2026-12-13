@@ -16,31 +16,40 @@ import (
 const stateFileVersion = 1
 
 type persistedPlayer struct {
-	Info            UserInfo `json:"info"`
-	Money           uint64   `json:"money"`
-	MoneySynced     bool     `json:"money_synced,omitempty"`
-	LastMoneySyncTS uint64   `json:"last_money_sync_ts,omitempty"`
-	EmblemUGC       uint64   `json:"emblem_ugc,omitempty"`
-	LastSeenUnix    int64    `json:"last_seen_unix,omitempty"`
+	Info                UserInfo       `json:"info"`
+	Money               uint64         `json:"money"`
+	MoneySynced         bool           `json:"money_synced,omitempty"`
+	LastMoneySyncTS     uint64         `json:"last_money_sync_ts,omitempty"`
+	EmblemUGC           uint64         `json:"emblem_ugc,omitempty"`
+	LastSeenUnix        int64          `json:"last_seen_unix,omitempty"`
+	Items               []OwnedPart    `json:"items,omitempty"`
+	KeyItems            []OwnedKeyItem `json:"key_items,omitempty"`
+	GarageThemeID       uint32         `json:"garage_theme_id,omitempty"`
+	GaragePropsMask     uint64         `json:"garage_props_mask,omitempty"`
+	BonusInventorySlots uint32         `json:"bonus_inventory_slots,omitempty"`
 }
 
 type persistedState struct {
-	Version      int                         `json:"version"`
-	WorldEpoch   string                      `json:"world_epoch"`
-	NextPlayer   uint32                      `json:"next_player"`
-	NextTeam     uint32                      `json:"next_team"`
-	NextUGC      uint64                      `json:"next_ugc,omitempty"`
-	NextHeadline uint64                      `json:"next_headline,omitempty"`
-	Season       SeasonState                 `json:"season"`
-	HallOfFame   []SeasonRecord              `json:"hall_of_fame,omitempty"`
-	BossOverride BossOverride                `json:"boss_override,omitempty"`
-	Players      map[string]persistedPlayer  `json:"players"`
-	Teams        map[uint32]TeamInfo         `json:"teams"`
-	TeamExtras   map[uint32]teamExtra        `json:"team_extras,omitempty"`
-	UGCOwners    map[uint64]uint32           `json:"ugc_owners,omitempty"`
-	MercProfiles map[uint32]mercenaryProfile `json:"merc_profiles,omitempty"`
-	Territories  map[uint32]TerritoryBlock   `json:"territories,omitempty"`
-	Headlines    []HeadlineEvent             `json:"headlines,omitempty"`
+	Version           int                         `json:"version"`
+	WorldEpoch        string                      `json:"world_epoch"`
+	NextPlayer        uint32                      `json:"next_player"`
+	NextTeam          uint32                      `json:"next_team"`
+	NextUGC           uint64                      `json:"next_ugc,omitempty"`
+	NextHeadline      uint64                      `json:"next_headline,omitempty"`
+	NextItemID        uint64                      `json:"next_item_id,omitempty"`
+	NextKeyItemSerial uint64                      `json:"next_key_item_serial,omitempty"`
+	NextJunkLineupID  uint32                      `json:"next_junk_lineup_id,omitempty"`
+	Season            SeasonState                 `json:"season"`
+	HallOfFame        []SeasonRecord              `json:"hall_of_fame,omitempty"`
+	BossOverride      BossOverride                `json:"boss_override,omitempty"`
+	Players           map[string]persistedPlayer  `json:"players"`
+	Teams             map[uint32]TeamInfo         `json:"teams"`
+	TeamExtras        map[uint32]teamExtra        `json:"team_extras,omitempty"`
+	UGCOwners         map[uint64]uint32           `json:"ugc_owners,omitempty"`
+	MercProfiles      map[uint32]mercenaryProfile `json:"merc_profiles,omitempty"`
+	Territories       map[uint32]TerritoryBlock   `json:"territories,omitempty"`
+	Headlines         []HeadlineEvent             `json:"headlines,omitempty"`
+	JunkPool          []JunkListing               `json:"junk_pool,omitempty"`
 }
 
 type worldStore struct {
@@ -172,6 +181,34 @@ func (st *worldStore) load() (*persistedState, error) {
 	if ps.NextUGC < maxUGC {
 		return nil, fmt.Errorf("corrupt world state.json: next_ugc %d < max UGC ID %d", ps.NextUGC, maxUGC)
 	}
+	var maxItemID, maxKeySerial uint64
+	for _, pp := range ps.Players {
+		for _, it := range pp.Items {
+			if it.ItemID > maxItemID {
+				maxItemID = it.ItemID
+			}
+		}
+		for _, ki := range pp.KeyItems {
+			if ki.Serial > maxKeySerial {
+				maxKeySerial = ki.Serial
+			}
+		}
+	}
+	if ps.NextItemID < maxItemID {
+		ps.NextItemID = maxItemID
+	}
+	if ps.NextKeyItemSerial < maxKeySerial {
+		ps.NextKeyItemSerial = maxKeySerial
+	}
+	var maxJunk uint32
+	for _, jl := range ps.JunkPool {
+		if jl.LineupID > maxJunk {
+			maxJunk = jl.LineupID
+		}
+	}
+	if ps.NextJunkLineupID < maxJunk {
+		ps.NextJunkLineupID = maxJunk
+	}
 	if ps.WorldEpoch == "" {
 		ps.WorldEpoch = newWorldEpoch()
 	}
@@ -301,32 +338,41 @@ func writeFileAtomicSync(dir, name string, data []byte, perm os.FileMode) error 
 // snapshotPersistedStateLocked must be called under s.mu.
 func (s *Server) snapshotPersistedStateLocked() persistedState {
 	ps := persistedState{
-		Version:      stateFileVersion,
-		WorldEpoch:   s.worldEpoch,
-		NextPlayer:   s.nextPlayer,
-		NextTeam:     s.nextTeam,
-		NextUGC:      s.nextUGC,
-		NextHeadline: s.nextHeadline,
-		Season:       s.season,
-		HallOfFame:   append([]SeasonRecord(nil), s.hallOfFame...),
-		BossOverride: s.bossOverride,
-		Players:      make(map[string]persistedPlayer, len(s.players)),
-		Teams:        make(map[uint32]TeamInfo, len(s.teams)),
-		TeamExtras:   make(map[uint32]teamExtra, len(s.teamExtras)),
-		UGCOwners:    make(map[uint64]uint32, len(s.ugcOwners)),
-		MercProfiles: make(map[uint32]mercenaryProfile, len(s.mercProfiles)),
-		Territories:  make(map[uint32]TerritoryBlock, len(s.territories)),
-		Headlines:    append([]HeadlineEvent(nil), s.headlines...),
+		Version:           stateFileVersion,
+		WorldEpoch:        s.worldEpoch,
+		NextPlayer:        s.nextPlayer,
+		NextTeam:          s.nextTeam,
+		NextUGC:           s.nextUGC,
+		NextHeadline:      s.nextHeadline,
+		NextItemID:        s.nextItemID,
+		NextKeyItemSerial: s.nextKeyItemSerial,
+		NextJunkLineupID:  s.nextJunkLineupID,
+		Season:            s.season,
+		HallOfFame:        append([]SeasonRecord(nil), s.hallOfFame...),
+		BossOverride:      s.bossOverride,
+		Players:           make(map[string]persistedPlayer, len(s.players)),
+		Teams:             make(map[uint32]TeamInfo, len(s.teams)),
+		TeamExtras:        make(map[uint32]teamExtra, len(s.teamExtras)),
+		UGCOwners:         make(map[uint64]uint32, len(s.ugcOwners)),
+		MercProfiles:      make(map[uint32]mercenaryProfile, len(s.mercProfiles)),
+		Territories:       make(map[uint32]TerritoryBlock, len(s.territories)),
+		Headlines:         append([]HeadlineEvent(nil), s.headlines...),
+		JunkPool:          cloneJunkPool(s.junkPool),
 	}
 	for k, p := range s.players {
 		info := playerUserInfoLocked(p)
 		ps.Players[strings.ToLower(k)] = persistedPlayer{
-			Info:            info,
-			Money:           p.money,
-			MoneySynced:     p.moneySynced,
-			LastMoneySyncTS: p.lastMoneySyncTS,
-			EmblemUGC:       p.emblemUGC,
-			LastSeenUnix:    p.lastSeenUnix,
+			Info:                info,
+			Money:               p.money,
+			MoneySynced:         p.moneySynced,
+			LastMoneySyncTS:     p.lastMoneySyncTS,
+			EmblemUGC:           p.emblemUGC,
+			LastSeenUnix:        p.lastSeenUnix,
+			Items:               cloneOwnedParts(p.items),
+			KeyItems:            cloneOwnedKeyItems(p.keyItems),
+			GarageThemeID:       p.garageThemeID,
+			GaragePropsMask:     p.garagePropsMask,
+			BonusInventorySlots: p.bonusInventorySlots,
 		}
 	}
 	for id, tm := range s.teams {

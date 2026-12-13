@@ -39,6 +39,15 @@ CGO_ENABLED=0 go build -trimpath -o overedlink ./cmd/overedlink
 Startup prints the path to `data/world-keys/PublicKey.pem` (also served read-only at `GET /api/world/pubkey`; never commit `PrivateKey.pem`).
 When `-world-ticket-pubkey` is configured, Gate `cmd 3` cryptographically verifies RPCN-signed ECDSA tickets (`secp224k1` or NIST `P-224`/`P-256`/`P-384`/`P-521`), service ID (`UP0700-BLUS30516_00`), expiration/skew windows, and constant-time binding to the 16-byte Gate `cmd 1` session key cookie.
 
+### World Mode Shop Catalog (Clean-Room Self-Hosting)
+OveredLink ships zero copyrighted game assets. To populate the World Mode Parts Shop, Decals, Buy Workshop, and Exp. Workshop catalogs, generate `shop_catalog.json` locally from your own legal *Armored Core V* (`BLUS30516`) `PS3_GAME/USRDIR` files and place it at `<data-dir>/world/shop_catalog.json` (or pass `-world-shop-catalog /path/to/shop_catalog.json`):
+
+```sh
+python3 scripts/extract_acv_shop_catalog.py \
+  --usrdir /path/to/BLUS30516/PS3_GAME/USRDIR \
+  --out ./data/world/shop_catalog.json
+```
+
 ### Subcommands
 - `overedlink serve [flags]` — All-in-one Relay + Web Portal + optional embedded World Server (default).
 - `overedlink relay [flags]` — Independent Relay + Web Portal only.
@@ -90,6 +99,19 @@ The first build compiles RPCN from source and takes several minutes. Open `31313
 - **Extras:** `scripts/full-stack.sh up --tls` adds Caddy with automatic HTTPS for the web portal (`OVEREDLINK_DOMAIN`), `--discord` adds the status bot.
 - **Changing RPCN later:** the first-run `RPCN_` values in `.env` (admins, verbosity, title allowlist) only seed an empty volume. After that, edit the files in the `rpcn_data` volume. The mail URL is the exception and always follows `.env`.
 - **Not pinned:** the RPCN source commit and patch set are pinned; the base images (`rust:1-bookworm`, `debian:bookworm-slim`, `golang`, `alpine`) and their packages are not, so two builds are not bit-identical.
+
+### World Mode Shop Catalog (Clean-Room Operator Setup)
+
+OveredLink ships **zero copyrighted game assets**. To enable the full World Mode Workshop Shop (all 342 parts across every category, player-sold Arm Unit Used/Junk Shop, 441 Emblem Decals, 34 Workshop Themes/Props, and 6 Exp. Workshop tiers), generate `shop_catalog.json` locally from your own legal `BLUS30516` files:
+
+```sh
+python3 scripts/extract_acv_shop_catalog.py \
+  --usrdir /path/to/BLUS30516/PS3_GAME/USRDIR \
+  --patch-usrdir /path/to/dev_hdd0/game/BLUS30516/USRDIR \
+  --out <data-dir>/world/shop_catalog.json
+```
+
+Pass `--patch-usrdir` (recommended for v01.03) so the extractor reads the rebalanced v01.03 regulation `acvparts.bin` from `bind/patch.bnd` (`\bind\regulation.bnd`) instead of launch-day disc v1.00 stats. `overedlink serve` / `overedlink world` automatically loads `<data-dir>/world/shop_catalog.json` on startup (or specify `-world-shop-catalog` / `-shop-catalog`). If absent, World Mode starts gracefully with an empty shop catalog.
 
 ---
 
