@@ -51,6 +51,21 @@ func setupTestStack(t *testing.T) (string, *psnr.Server, *world.Server, *Server)
 	if err != nil {
 		t.Fatalf("psnr new: %v", err)
 	}
+	ws.SetAnnouncementProvider(func() *world.AnnouncementBanner {
+		ann := relay.ActiveAnnouncement()
+		if ann == nil {
+			return nil
+		}
+		return &world.AnnouncementBanner{
+			ID:          ann.ID,
+			Level:       ann.Level,
+			Title:       ann.Title,
+			Message:     ann.Message,
+			URL:         ann.URL,
+			UpdatedUnix: ann.UpdatedUnix,
+			ExpiresUnix: ann.ExpiresUnix,
+		}
+	})
 	if err := relay.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("psnr start: %v", err)
 	}
@@ -402,5 +417,241 @@ func TestAdminMotdCLIAndTUI(t *testing.T) {
 	code, out, _ = runCLI(t, adm, "motd", "show", "--json")
 	if code != ExitOK || !strings.Contains(out, `"active":false`) {
 		t.Fatalf("motd show after clear: code=%d out=%q", code, out)
+	}
+}
+
+func TestAdminNewWorldOpsAndTUIInteractions(t *testing.T) {
+	dir, _, ws, adm := setupTestStack(t)
+
+	// Seed a World pilot & Junk Shop listing through World state reload so we test real persisted state.
+	_ = ws.Close()
+	seedState := map[string]any{
+		"version":             1,
+		"world_epoch":         "testepoch0000001",
+		"next_player":         2,
+		"next_team":           1,
+		"next_junk_lineup_id": 2,
+		"season": map[string]any{
+			"number":     1,
+			"name":       "Season 1",
+			"start_unix": 1700000000,
+			"end_unix":   1900000000,
+		},
+		"players": map[string]any{
+			"raven": map[string]any{
+				"info": map[string]any{
+					"F1":  1,
+					"F2":  "UmF2ZW4=", // "Raven"
+					"F4":  "UmF2ZW4=",
+					"F11": 50000,
+				},
+				"money":        50000,
+				"money_synced": true,
+				"items": []map[string]any{
+					{"item_id": 10001, "category": 10, "parts_id": 420, "price": 20000, "cur_grow": 9, "max_grow": 9, "grow_type": 2, "custom_name": "MAX-PWR-9/9"},
+				},
+			},
+		},
+		"teams": map[string]any{},
+		"junk_pool": []map[string]any{
+			{
+				"lineup_id":   1,
+				"listed_unix": 1700000100,
+				"part": map[string]any{
+					"item_id":      10002,
+					"category":     10,
+					"parts_id":     420,
+					"price":        20000,
+					"custom_name":  "BAD-ENGRAVING",
+					"grow_type":    2,
+					"cur_grow":     4,
+					"max_grow":     9,
+					"creator_name": "Raven",
+				},
+			},
+		},
+	}
+	rawSeed, _ := json.Marshal(seedState)
+	if err := os.WriteFile(filepath.Join(dir, "world", "state.json"), rawSeed, 0600); err != nil {
+		t.Fatalf("write seed state: %v", err)
+	}
+	priv, err := world.LoadOrGenerateKey(filepath.Join(dir, "world-keys"))
+	if err != nil {
+		t.Fatalf("load key: %v", err)
+	}
+	ws2, err := world.New(world.Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             priv,
+		DataDir:                filepath.Join(dir, "world"),
+		SeasonDays:             30,
+		BossRotateHours:        48,
+		AllBossesWeekend:       true,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatalf("world reload: %v", err)
+	}
+	if err := ws2.Start(); err != nil {
+		t.Fatalf("world restart: %v", err)
+	}
+	t.Cleanup(func() { _ = ws2.Close() })
+	ws2.SetAnnouncementProvider(func() *world.AnnouncementBanner {
+		ann := adm.cfg.Relay.ActiveAnnouncement()
+		if ann == nil {
+			return nil
+		}
+		return &world.AnnouncementBanner{
+			ID:          ann.ID,
+			Level:       ann.Level,
+			Title:       ann.Title,
+			Message:     ann.Message,
+			URL:         ann.URL,
+			UpdatedUnix: ann.UpdatedUnix,
+			ExpiresUnix: ann.ExpiresUnix,
+		}
+	})
+	adm.cfg.World = ws2
+
+	// 1. World Pilots list + set-money + max clamp + kick.
+	code, out, errOut := runCLI(t, adm, "world", "pilots", "list")
+	if code != ExitOK || !strings.Contains(out, "Raven") || !strings.Contains(out, "50000 Au") || !strings.Contains(out, "parts=1(1 grown)") {
+		t.Fatalf("world pilots list unexpected (%d): out=%q err=%q", code, out, errOut)
+	}
+	// Missing --yes must return ExitConfirmNeeded.
+	code, _, _ = runCLI(t, adm, "world", "pilots", "set-money", "Raven", "250000")
+	if code != ExitConfirmNeeded {
+		t.Fatalf("expected ExitConfirmNeeded, got %d", code)
+	}
+	// Overflow (>999,999,999) rejected.
+	code, _, _ = runCLI(t, adm, "world", "pilots", "set-money", "Raven", "1000000000", "--yes")
+	if code == ExitOK {
+		t.Fatalf("expected overflow Au balance to be rejected")
+	}
+	code, out, errOut = runCLI(t, adm, "world", "pilots", "set-money", "Raven", "250000", "--yes")
+	if code != ExitOK || !strings.Contains(out, "250000 Au") {
+		t.Fatalf("set-money failed (%d): out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, adm, "world", "pilots", "kick", "Raven", "--yes")
+	if code != ExitOK || !strings.Contains(out, "Dropped 0 active World session") {
+		t.Fatalf("world kick failed (%d): out=%q err=%q", code, out, errOut)
+	}
+
+	// 2. Team News notices (codes list, valid send, invalid code rejected, broadcast requires --yes).
+	code, out, _ = runCLI(t, adm, "world", "notices", "codes")
+	if code != ExitOK || !strings.Contains(out, "1011") {
+		t.Fatalf("notices codes failed (%d): %q", code, out)
+	}
+	code, _, _ = runCLI(t, adm, "world", "notices", "send", "all", "1011")
+	if code != ExitConfirmNeeded {
+		t.Fatalf("broadcast notice without --yes should require confirm, got %d", code)
+	}
+	code, _, _ = runCLI(t, adm, "world", "notices", "send", "Raven", "9999")
+	if code == ExitOK {
+		t.Fatalf("invalid notice type 9999 must be rejected")
+	}
+	code, out, errOut = runCLI(t, adm, "world", "notices", "send", "all", "1011", "--yes")
+	if code != ExitOK || !strings.Contains(out, "1 pilot(s)") {
+		t.Fatalf("notices send failed (%d): out=%q err=%q", code, out, errOut)
+	}
+
+	// 3. Junk Shop list + delete.
+	code, out, errOut = runCLI(t, adm, "world", "junk", "list")
+	if code != ExitOK || !strings.Contains(out, "BAD-ENGRAVING") {
+		t.Fatalf("junk list failed (%d): out=%q err=%q", code, out, errOut)
+	}
+	code, _, _ = runCLI(t, adm, "world", "junk", "delete", "1")
+	if code != ExitConfirmNeeded {
+		t.Fatalf("junk delete without --yes must require confirm, got %d", code)
+	}
+	code, out, errOut = runCLI(t, adm, "world", "junk", "delete", "1", "--yes")
+	if code != ExitOK || !strings.Contains(out, "Removed Used/Junk Shop listing #1") {
+		t.Fatalf("junk delete failed (%d): out=%q err=%q", code, out, errOut)
+	}
+
+	// 4. Server-side backup verify path traversal check + valid verify.
+	cli, err := NewClient(adm.SocketPath(), adm.TCPAddr(), filepath.Join(adm.cfg.DataDir, "admin.token"), adm.cfg.DataDir)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if _, err := cli.DoJSON("POST", "/admin/v1/backup/verify", map[string]any{"name": "../etc/passwd.tar.gz"}, nil); err == nil {
+		t.Fatalf("expected path traversal snapshot name to fail")
+	}
+	var fullOut struct {
+		Snapshot backup.Result `json:"snapshot"`
+	}
+	if _, err := cli.DoJSON("POST", "/admin/v1/backup/full", map[string]any{}, &fullOut); err != nil {
+		t.Fatalf("full snapshot: %v", err)
+	}
+	var verOut struct {
+		OK       bool             `json:"ok"`
+		Manifest *backup.Manifest `json:"manifest"`
+	}
+	if _, err := cli.DoJSON("POST", "/admin/v1/backup/verify", map[string]any{"name": fullOut.Snapshot.Name}, &verOut); err != nil || !verOut.OK || verOut.Manifest == nil {
+		t.Fatalf("server-side verify failed: err=%v out=%+v", err, verOut)
+	}
+
+	// 5. TUI interactive MOTD wizard (with paste + Ctrl+U + arrow ignore) -> bridges into @Welcome Page 1!
+	st := &tuiState{cli: cli, noColor: true}
+	st.refresh()
+	st.handleKey([]byte{'m'}) // start MOTD wizard
+	if !st.promptMode {
+		t.Fatalf("expected promptMode after pressing 'm'")
+	}
+	// Arrow key inside promptMode must NOT cancel prompt!
+	st.handleKey([]byte{27, '[', 'A'})
+	if !st.promptMode {
+		t.Fatalf("arrow escape sequence must not cancel prompt")
+	}
+	// Ctrl+U clears default "info", paste "event", Enter
+	st.handleKey([]byte{21})
+	st.handleKey([]byte("event\r"))
+	// Step 2: Title
+	st.handleKey([]byte("TUI LIVE EVENT\r"))
+	// Step 3: Message
+	st.handleKey([]byte("Live MOTD bridged to @Welcome!\r"))
+	// Step 4: URL (empty)
+	st.handleKey([]byte("\r"))
+	// Step 5: TTL ("24h")
+	st.handleKey([]byte("24h\r"))
+	if st.promptMode || st.statusErr {
+		t.Fatalf("MOTD wizard failed: prompt=%v err=%v msg=%q", st.promptMode, st.statusErr, st.statusMsg)
+	}
+
+	// Verify CLI `world welcome` and TUI Tab 3 @Welcome subview both display the live MOTD on Page 1.
+	code, out, errOut = runCLI(t, adm, "world", "welcome")
+	if code != ExitOK || !strings.Contains(out, "[EVENT] TUI LIVE EVENT") || !strings.Contains(out, "Live MOTD bridged to @Welcome!") {
+		t.Fatalf("world welcome missing live MOTD (%d): out=%q err=%q", code, out, errOut)
+	}
+
+	// Render EVERY tab and EVERY subview at both 80x24 and 120x34 to guarantee no panics or empty renders.
+	subCounts := []int{1, 3, 3, 3, 1, 2}
+	for tab, subs := range subCounts {
+		st.tab = tab
+		for sv := 0; sv < subs; sv++ {
+			st.subView = sv
+			st.sel = 0
+			for _, sz := range [][2]int{{80, 24}, {120, 34}} {
+				frame := st.renderFrame(sz[0], sz[1])
+				if !strings.Contains(frame, "OVEREDLINK ADMIN") {
+					t.Fatalf("tab=%d sub=%d (%dx%d) missing header", tab, sv, sz[0], sz[1])
+				}
+			}
+		}
+	}
+	// Verify Tab 3 @Welcome subview specifically renders Page 1 MOTD & Tab 4 Pilots shows Raven 250000 Au.
+	st.tab, st.subView, st.sel = 2, 1, 0
+	if f := st.renderFrame(110, 30); !strings.Contains(f, "[EVENT] TUI LIVE EVENT") {
+		t.Fatalf("World @Welcome subview missing MOTD:\n%s", f)
+	}
+	st.tab, st.subView, st.sel = 3, 1, 0
+	if f := st.renderFrame(110, 30); !strings.Contains(f, "Raven") || !strings.Contains(f, "250000 Au") {
+		t.Fatalf("Conquest Pilots subview missing Raven 250000 Au:\n%s", f)
+	}
+	// Verify help screen renders cleanly.
+	st.showHelp = true
+	if f := st.renderFrame(100, 28); !strings.Contains(f, "KEYBOARD REFERENCE") || !strings.Contains(f, "Full .tar.gz") {
+		t.Fatalf("Help screen missing updated bindings:\n%s", f)
 	}
 }

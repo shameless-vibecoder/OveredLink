@@ -10,17 +10,21 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
+	"github.com/shameless-vibecoder/OveredLink/internal/backup"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
 )
 
+const maxPromptRunes = 240
+
 type tuiState struct {
 	cli          *Client
 	noColor      bool
-	tab          int // 0=Overview, 1=Relay, 2=World/Boss, 3=Teams/Conquest, 4=RPCN, 5=Backups/Logs
+	tab          int // 0=Overview, 1=Relay, 2=World, 3=Conquest, 4=RPCN, 5=Logs/Bak
 	sel          int
-	subView      int // secondary toggle inside tabs (e.g. Teams vs Territories)
+	subView      int // secondary toggle inside tabs
 	paused       bool
 	logFilter    string
 	showHelp     bool
@@ -50,7 +54,7 @@ type tuiState struct {
 var tabNames = []string{
 	"1 OVERVIEW",
 	"2 RELAY",
-	"3 WORLD/BOSS",
+	"3 WORLD",
 	"4 CONQUEST",
 	"5 RPCN",
 	"6 LOGS/BAK",
@@ -79,7 +83,7 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 	}
 	st.refresh()
 
-	buf := make([]byte, 16)
+	buf := make([]byte, 256)
 	lastTick := time.Now()
 	dirty := true
 	lastCols, lastRows := 0, 0
@@ -157,14 +161,14 @@ func (st *tuiState) refresh() {
 	var lg struct {
 		Entries []psnr.AdminLogEntry `json:"entries"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/logs?limit=40&service="+url.QueryEscape(st.logFilter), nil, &lg); err == nil {
+	if _, err := st.cli.DoJSON("GET", "/admin/v1/logs?limit=100&service="+url.QueryEscape(st.logFilter), nil, &lg); err == nil {
 		st.logs = lg.Entries
 	}
 	if st.health.RPCN.Available {
 		var ru struct {
 			Users []RPCNUserView `json:"users"`
 		}
-		if _, err := st.cli.DoJSON("GET", "/admin/v1/rpcn/users?limit=50&q="+url.QueryEscape(st.rpcnQuery), nil, &ru); err == nil {
+		if _, err := st.cli.DoJSON("GET", "/admin/v1/rpcn/users?limit=100&q="+url.QueryEscape(st.rpcnQuery), nil, &ru); err == nil {
 			st.rpcnUsers = ru.Users
 		}
 	}
@@ -173,23 +177,40 @@ func (st *tuiState) refresh() {
 
 func (st *tuiState) maxSel() int {
 	switch st.tab {
-	case 1:
-		if st.subView == 0 {
+	case 1: // Relay
+		switch st.subView {
+		case 0:
 			return len(st.rooms)
-		}
-		if st.subView == 1 {
+		case 1:
 			return len(st.pilots)
+		default:
+			return len(st.bans)
 		}
-		return len(st.bans)
-	case 3:
-		if st.subView == 0 {
+	case 2: // World
+		switch st.subView {
+		case 1:
+			return len(st.worldDet.WelcomePages)
+		case 2:
+			return len(st.worldDet.JunkShop)
+		default:
+			return 0
+		}
+	case 3: // Conquest
+		switch st.subView {
+		case 0:
 			return len(st.worldDet.Teams)
+		case 1:
+			return len(st.worldDet.Pilots)
+		default:
+			return len(st.allBlocks())
 		}
-		return len(st.allBlocks())
-	case 4:
+	case 4: // RPCN
 		return len(st.rpcnUsers)
-	case 5:
-		return len(st.backups)
+	case 5: // Logs/Backups
+		if st.subView == 0 {
+			return len(st.backups)
+		}
+		return len(st.logs)
 	default:
 		return 0
 	}
@@ -218,11 +239,162 @@ func (st *tuiState) allBlocks() []world.TerritoryBlockView {
 }
 
 func (st *tuiState) startPrompt(title, expect string, fn func(string) (string, string, error)) {
+	st.startPromptDefault(title, expect, "", fn)
+}
+
+func (st *tuiState) startPromptDefault(title, expect, initial string, fn func(string) (string, string, error)) {
 	st.promptMode = true
 	st.promptTitle = title
 	st.promptExpect = expect
-	st.promptBuf = ""
+	st.promptBuf = initial
 	st.promptExec = fn
+}
+
+// startMOTDWizard runs a chained prompt (level -> title -> message -> url -> ttl)
+// to publish an MOTD banner to overed.link, OveredV Launcher, and in-game @Welcome Page 1.
+func (st *tuiState) startMOTDWizard() {
+	if st.health.Relay == nil {
+		st.statusMsg = "Relay server not active — MOTD unavailable."
+		st.statusErr = true
+		return
+	}
+	defLevel, defTitle, defMsg, defURL := "info", "", "", ""
+	if a := st.health.Announcement; a != nil {
+		if a.Level != "" {
+			defLevel = a.Level
+		}
+		defTitle = a.Title
+		defMsg = a.Message
+		defURL = a.URL
+	}
+	st.startPromptDefault("MOTD 1/5 Level (info|event|warn|maint)", "", defLevel, func(lvl string) (string, string, error) {
+		lvl = strings.ToLower(strings.TrimSpace(lvl))
+		if lvl == "" {
+			lvl = "info"
+		}
+		switch lvl {
+		case "info", "event", "warn", "maint":
+		default:
+			return "", "", fmt.Errorf("level must be info, event, warn, or maint")
+		}
+		st.startPromptDefault("MOTD 2/5 Title (optional, <=64 chars)", "", defTitle, func(title string) (string, string, error) {
+			title = strings.TrimSpace(title)
+			st.startPromptDefault("MOTD 3/5 Message (required)", "", defMsg, func(msg string) (string, string, error) {
+				msg = strings.TrimSpace(msg)
+				if msg == "" {
+					return "", "", fmt.Errorf("MOTD message cannot be empty")
+				}
+				st.startPromptDefault("MOTD 4/5 URL (optional https://...)", "", defURL, func(link string) (string, string, error) {
+					link = strings.TrimSpace(link)
+					st.startPromptDefault("MOTD 5/5 TTL (e.g. 24h, 7d; empty=never)", "", "", func(ttlStr string) (string, string, error) {
+						var ttlSec int64
+						if s := strings.TrimSpace(ttlStr); s != "" {
+							d, err := parseOperatorDuration(s)
+							if err != nil || d <= 0 {
+								return "", "", fmt.Errorf("invalid TTL %q (use e.g. 6h, 24h, 7d)", s)
+							}
+							ttlSec = int64(d.Seconds())
+						}
+						_, err := st.cli.DoJSON("POST", "/admin/v1/motd", map[string]any{
+							"level":   lvl,
+							"title":   title,
+							"message": msg,
+							"url":     link,
+							"ttl_sec": ttlSec,
+						}, nil)
+						cliParts := []string{"overedlink admin motd set", "--level", lvl}
+						if title != "" {
+							cliParts = append(cliParts, "--title", strconv.Quote(title))
+						}
+						if link != "" {
+							cliParts = append(cliParts, "--url", strconv.Quote(link))
+						}
+						if s := strings.TrimSpace(ttlStr); s != "" {
+							cliParts = append(cliParts, "--ttl", s)
+						}
+						cliParts = append(cliParts, strconv.Quote(msg))
+						note := "Published MOTD (Web + Launcher)."
+						if st.worldOn {
+							note = "Published MOTD (Web + Launcher + in-game @Welcome Page 1)."
+						}
+						return strings.Join(cliParts, " "), note, err
+					})
+					return "", "", nil
+				})
+				return "", "", nil
+			})
+			return "", "", nil
+		})
+		return "", "", nil
+	})
+}
+
+func (st *tuiState) startClearMOTDPrompt() {
+	if st.health.Relay == nil {
+		st.statusMsg = "Relay server not active."
+		st.statusErr = true
+		return
+	}
+	st.startPrompt("Clear active MOTD banner (Web/Launcher/@Welcome)? Type 'clear'", "clear", func(_ string) (string, string, error) {
+		_, err := st.cli.DoJSON("POST", "/admin/v1/motd/clear", map[string]any{}, nil)
+		return "overedlink admin motd clear", "Cleared active MOTD banner.", err
+	})
+}
+
+func (st *tuiState) startSendNoticePrompt(defaultTarget string) {
+	if !st.worldOn {
+		st.statusMsg = "World Mode is disabled."
+		st.statusErr = true
+		return
+	}
+	target := strings.TrimSpace(defaultTarget)
+	if target == "" {
+		target = "all"
+	}
+	st.startPromptDefault("Team News target (all | callsign | pilot ID)", "", target, func(tgt string) (string, string, error) {
+		tgt = strings.TrimSpace(tgt)
+		if tgt == "" {
+			tgt = "all"
+		}
+		st.startPromptDefault("Notice code (1011=Shop 1018=Rank 2003=Au 2004=Parts 1004=Terr)", "", "1011", func(codeStr string) (string, string, error) {
+			n, err := strconv.ParseUint(strings.TrimSpace(codeStr), 10, 32)
+			if err != nil || n == 0 {
+				return "", "", fmt.Errorf("enter a valid retail notice code (1000..1020, 1500, 2000..2004)")
+			}
+			var out struct {
+				Delivered int `json:"delivered"`
+			}
+			_, err = st.cli.DoJSON("POST", "/admin/v1/world/notices/send", map[string]any{
+				"pilot": tgt,
+				"type":  uint32(n),
+			}, &out)
+			yesFlag := ""
+			if strings.EqualFold(tgt, "all") {
+				yesFlag = " --yes"
+			}
+			return fmt.Sprintf("overedlink admin world notices send %s %d%s", tgt, n, yesFlag),
+				fmt.Sprintf("Queued Team News notice #%d -> %s (%d pilot(s)).", n, tgt, out.Delivered), err
+		})
+		return "", "", nil
+	})
+}
+
+func (st *tuiState) runFullSnapshot() {
+	var out struct {
+		Snapshot backup.Result `json:"snapshot"`
+	}
+	_, err := st.cli.WithTimeout(snapshotCallTimeout).DoJSON("POST", "/admin/v1/backup/full", map[string]any{}, &out)
+	st.lastCLICmd = "overedlink admin backup full"
+	if err != nil {
+		st.applyResult("", err)
+		return
+	}
+	r := out.Snapshot
+	msg := fmt.Sprintf("Full snapshot created: %s (%d files, %d B, rpcn=%v)", r.Path, r.Files, r.SizeBytes, r.RPCNDB)
+	if len(r.Warnings) > 0 {
+		msg += " WARN: " + r.Warnings[0]
+	}
+	st.applyResult(msg, nil)
 }
 
 func (st *tuiState) handleKey(raw []byte) (quit bool) {
@@ -235,51 +407,83 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 	}
 
 	if st.promptMode {
-		switch raw[0] {
-		case 27: // Esc cancels prompt
-			st.promptMode = false
-			st.statusMsg = "Cancelled."
-			st.statusErr = false
-		case 13, 10: // Enter confirms
-			val := strings.TrimSpace(st.promptBuf)
-			st.promptMode = false
-			if st.promptExpect != "" && val != st.promptExpect {
-				st.statusMsg = fmt.Sprintf("Confirmation mismatch (expected %q) — aborted.", st.promptExpect)
-				st.statusErr = true
-				return false
+		// Lone Esc cancels; escape sequences (arrow keys, etc.) are ignored while typing.
+		if raw[0] == 27 {
+			if len(raw) == 1 {
+				st.promptMode = false
+				st.statusMsg = "Cancelled."
+				st.statusErr = false
 			}
-			if st.promptExec != nil {
-				cmdStr, msg, err := st.promptExec(val)
-				st.lastCLICmd = cmdStr
-				if err != nil {
-					st.statusMsg = "Error: " + err.Error()
+			return false
+		}
+		// Process byte-by-byte / rune-by-rune so SSH pastes work cleanly.
+		for len(raw) > 0 {
+			switch raw[0] {
+			case 13, 10: // Enter confirms
+				val := strings.TrimSpace(st.promptBuf)
+				expect := st.promptExpect
+				execFn := st.promptExec
+				st.promptMode = false
+				if expect != "" && val != expect {
+					st.statusMsg = fmt.Sprintf("Confirmation mismatch (expected %q) — aborted.", expect)
 					st.statusErr = true
-				} else {
-					st.statusMsg = msg
-					st.statusErr = false
-					st.refresh()
+					return false
 				}
-			}
-		case 127, 8: // Backspace
-			if len(st.promptBuf) > 0 {
-				st.promptBuf = st.promptBuf[:len(st.promptBuf)-1]
-			}
-		default:
-			if raw[0] >= 32 && raw[0] < 127 && len(st.promptBuf) < 48 {
-				st.promptBuf += string(raw[0])
+				if execFn != nil {
+					cmdStr, msg, err := execFn(val)
+					// If execFn chained another prompt, leave it active untouched.
+					if st.promptMode {
+						return false
+					}
+					if cmdStr != "" {
+						st.lastCLICmd = cmdStr
+					}
+					if err != nil {
+						st.statusMsg = "Error: " + err.Error()
+						st.statusErr = true
+					} else {
+						st.statusMsg = msg
+						st.statusErr = false
+						st.refresh()
+					}
+				}
+				return false
+			case 21: // Ctrl+U clears input line
+				st.promptBuf = ""
+				raw = raw[1:]
+			case 127, 8: // Backspace (UTF-8 rune-safe)
+				if len(st.promptBuf) > 0 {
+					_, sz := utf8.DecodeLastRuneInString(st.promptBuf)
+					if sz <= 0 {
+						sz = 1
+					}
+					st.promptBuf = st.promptBuf[:len(st.promptBuf)-sz]
+				}
+				raw = raw[1:]
+			case 27: // Embedded escape sequence inside burst -> stop
+				return false
+			default:
+				r, sz := utf8.DecodeRune(raw)
+				if sz <= 0 {
+					return false
+				}
+				raw = raw[sz:]
+				if r != utf8.RuneError && r >= 32 && r != 127 && utf8.RuneCountInString(st.promptBuf) < maxPromptRunes {
+					st.promptBuf += string(r)
+				}
 			}
 		}
 		return false
 	}
 
 	if st.showHelp {
-		if raw[0] == '?' || raw[0] == 27 || raw[0] == 'q' {
+		if raw[0] == '?' || raw[0] == 27 || raw[0] == 'q' || raw[0] == 'Q' {
 			st.showHelp = false
 		}
 		return false
 	}
 
-	// Arrow escape sequences
+	// CSI escape sequences (arrows, Shift+Tab, PgUp/PgDn, Home/End)
 	if len(raw) >= 3 && raw[0] == 27 && raw[1] == '[' {
 		switch raw[2] {
 		case 'A': // Up
@@ -294,6 +498,21 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 		case 'D': // Left
 			st.tab = (st.tab + len(tabNames) - 1) % len(tabNames)
 			st.sel, st.subView = 0, 0
+		case 'Z': // Shift+Tab
+			st.tab = (st.tab + len(tabNames) - 1) % len(tabNames)
+			st.sel, st.subView = 0, 0
+		case 'H': // Home
+			st.sel = 0
+		case 'F': // End
+			if n := st.maxSel(); n > 0 {
+				st.sel = n - 1
+			}
+		case '5': // PgUp (\x1b[5~)
+			st.sel -= 10
+			st.clampSel()
+		case '6': // PgDn (\x1b[6~)
+			st.sel += 10
+			st.clampSel()
 		}
 		return false
 	}
@@ -315,6 +534,28 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 	case 'k':
 		st.sel--
 		st.clampSel()
+	case 'g': // Top of list OR Set Pilot Au Balance on Conquest->Pilots
+		if st.tab == 3 && st.subView == 1 && st.sel < len(st.worldDet.Pilots) {
+			p := st.worldDet.Pilots[st.sel]
+			st.startPromptDefault(fmt.Sprintf("Set Au balance for %s (#%d) (0..999999999)", p.OnlineID, p.ID), "", strconv.FormatUint(p.Money, 10), func(in string) (string, string, error) {
+				amt, err := strconv.ParseUint(strings.TrimSpace(in), 10, 64)
+				if err != nil {
+					return "", "", fmt.Errorf("enter numeric Au amount (0..999999999)")
+				}
+				var out struct {
+					Pilot world.AdminPilotInfo `json:"pilot"`
+				}
+				_, err = st.cli.DoJSON("POST", "/admin/v1/world/pilots/money", map[string]any{"pilot": p.OnlineID, "money": amt}, &out)
+				return fmt.Sprintf("overedlink admin world pilots set-money %s %d --yes", p.OnlineID, amt),
+					fmt.Sprintf("Set %s balance -> %d Au.", p.OnlineID, out.Pilot.Money), err
+			})
+		} else {
+			st.sel = 0
+		}
+	case 'G': // Bottom of list
+		if n := st.maxSel(); n > 0 {
+			st.sel = n - 1
+		}
 	case 'r':
 		st.refresh()
 		st.statusMsg = "Refreshed."
@@ -324,12 +565,36 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 		st.statusMsg = boolLabel(st.paused, "Auto-refresh PAUSED.", "Auto-refresh RESUMED.")
 		st.statusErr = false
 	case 's':
-		if st.tab == 1 {
+		switch st.tab {
+		case 1:
 			st.subView = (st.subView + 1) % 3
 			st.sel = 0
-		} else if st.tab == 3 {
+		case 2:
+			st.subView = (st.subView + 1) % 3
+			st.sel = 0
+		case 3:
+			st.subView = (st.subView + 1) % 3
+			st.sel = 0
+		case 5:
 			st.subView = (st.subView + 1) % 2
 			st.sel = 0
+			if st.subView == 1 && len(st.logs) > 0 {
+				st.sel = len(st.logs) - 1
+			}
+		}
+	case 'm': // Set MOTD (Overview or World tab)
+		if st.tab == 0 || st.tab == 2 {
+			st.startMOTDWizard()
+		}
+	case 'M': // Clear MOTD (Overview or World tab)
+		if st.tab == 0 || st.tab == 2 {
+			st.startClearMOTDPrompt()
+		}
+	case 't': // Send Team News (RPC 1064) notice
+		if st.tab == 2 && st.worldOn {
+			st.startSendNoticePrompt("all")
+		} else if st.tab == 3 && st.subView == 1 && st.sel < len(st.worldDet.Pilots) {
+			st.startSendNoticePrompt(st.worldDet.Pilots[st.sel].OnlineID)
 		}
 	case 'x': // Close selected room (Relay tab)
 		if st.tab == 1 && st.subView == 0 && st.sel < len(st.rooms) {
@@ -339,26 +604,56 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 				return fmt.Sprintf("overedlink admin rooms close %d --yes", rid), fmt.Sprintf("Closed room #%d.", rid), err
 			})
 		}
-	case 'K': // Kick selected pilot (Relay tab)
+	case 'X': // Clear Junk Shop (World -> Junk Shop subview)
+		if st.tab == 2 && st.subView == 2 && st.worldOn && len(st.worldDet.JunkShop) > 0 {
+			n := len(st.worldDet.JunkShop)
+			st.startPrompt(fmt.Sprintf("Clear ALL %d Used/Junk Shop listing(s)? Type 'clear'", n), "clear", func(_ string) (string, string, error) {
+				var out struct {
+					Removed int `json:"removed"`
+				}
+				_, err := st.cli.DoJSON("POST", "/admin/v1/world/junk/clear", map[string]any{}, &out)
+				return "overedlink admin world junk clear --yes", fmt.Sprintf("Cleared Used/Junk Shop (%d listing(s) removed).", out.Removed), err
+			})
+		}
+	case 'K': // Kick selected pilot (Relay tab or Conquest -> Pilots subview)
 		if st.tab == 1 && st.subView == 1 && st.sel < len(st.pilots) {
 			nm := st.pilots[st.sel].Name
-			st.startPrompt(fmt.Sprintf("Kick pilot %s? Type '%s'", nm, nm), nm, func(_ string) (string, string, error) {
+			st.startPrompt(fmt.Sprintf("Kick relay pilot %s? Type '%s'", nm, nm), nm, func(_ string) (string, string, error) {
 				_, err := st.cli.DoJSON("POST", "/admin/v1/pilots/kick", map[string]any{"name": nm}, nil)
 				return fmt.Sprintf("overedlink admin pilots kick %s --yes", nm), fmt.Sprintf("Kicked %s.", nm), err
 			})
+		} else if st.tab == 3 && st.subView == 1 && st.sel < len(st.worldDet.Pilots) {
+			p := st.worldDet.Pilots[st.sel]
+			st.startPrompt(fmt.Sprintf("Kick World session for %s? Type '%s'", p.OnlineID, p.OnlineID), p.OnlineID, func(_ string) (string, string, error) {
+				var out struct {
+					Kicked int `json:"kicked"`
+				}
+				_, err := st.cli.DoJSON("POST", "/admin/v1/world/pilots/kick", map[string]any{"pilot": p.OnlineID}, &out)
+				return fmt.Sprintf("overedlink admin world pilots kick %s --yes", p.OnlineID),
+					fmt.Sprintf("Dropped %d active World session(s) for %s.", out.Kicked, p.OnlineID), err
+			})
 		}
-	case 'b': // Ban pilot (Relay or RPCN tab)
+	case 'b': // Ban pilot (Relay/RPCN) OR Pin Single Boss (World -> Schedule)
 		if st.tab == 1 {
 			def := ""
 			if st.subView == 1 && st.sel < len(st.pilots) {
 				def = st.pilots[st.sel].Name
 			}
-			st.startPrompt(fmt.Sprintf("Ban relay callsign (enter name%s)", nonEmptyWrap(def)), "", func(in string) (string, string, error) {
+			st.startPromptDefault("Ban relay callsign", "", def, func(in string) (string, string, error) {
 				if in == "" {
 					in = def
 				}
 				_, err := st.cli.DoJSON("POST", "/admin/v1/bans/add", map[string]any{"name": in}, nil)
 				return fmt.Sprintf("overedlink admin pilots ban %s --yes", in), fmt.Sprintf("Banned %s on relay.", in), err
+			})
+		} else if st.tab == 2 && st.subView == 0 && st.worldOn {
+			st.startPrompt("Pin single World Boss ID (1=Exusia 2=Type-D 3=LiV 4=Raijin 5=St.Elmo 6=LLL)", "", func(in string) (string, string, error) {
+				bid, err := strconv.ParseUint(strings.TrimSpace(in), 10, 32)
+				if err != nil || bid < 1 || bid > 6 {
+					return "", "", fmt.Errorf("enter numeric boss ID 1..6")
+				}
+				_, err = st.cli.DoJSON("POST", "/admin/v1/world/boss/override", map[string]any{"mode": "single", "boss_id": uint32(bid)}, nil)
+				return fmt.Sprintf("overedlink admin world boss set %d", bid), fmt.Sprintf("Pinned World Boss #%d.", bid), err
 			})
 		} else if st.tab == 4 && st.sel < len(st.rpcnUsers) {
 			u := st.rpcnUsers[st.sel].Username
@@ -372,60 +667,75 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 			nm := st.bans[st.sel].Callsign
 			_, err := st.cli.DoJSON("POST", "/admin/v1/bans/remove", map[string]any{"name": nm}, nil)
 			st.lastCLICmd = fmt.Sprintf("overedlink admin pilots unban %s", nm)
-			if err != nil {
-				st.statusMsg, st.statusErr = err.Error(), true
-			} else {
-				st.statusMsg, st.statusErr = fmt.Sprintf("Unbanned %s.", nm), false
-				st.refresh()
-			}
+			st.applyResult(fmt.Sprintf("Unbanned %s.", nm), err)
 		} else if st.tab == 4 && st.sel < len(st.rpcnUsers) {
 			u := st.rpcnUsers[st.sel].Username
 			_, err := st.cli.DoJSON("POST", "/admin/v1/rpcn/unban", map[string]any{"username": u}, nil)
 			st.lastCLICmd = fmt.Sprintf("overedlink admin rpcn unban %s", u)
-			if err != nil {
-				st.statusMsg, st.statusErr = err.Error(), true
-			} else {
-				st.statusMsg, st.statusErr = fmt.Sprintf("Unbanned RPCN user %s.", u), false
-				st.refresh()
-			}
+			st.applyResult(fmt.Sprintf("Unbanned RPCN user %s.", u), err)
 		}
 	case 'a': // Boss All Surge (World tab)
-		if st.tab == 2 && st.worldOn {
+		if st.tab == 2 && st.subView == 0 && st.worldOn {
 			_, err := st.cli.DoJSON("POST", "/admin/v1/world/boss/override", map[string]any{"mode": "all"}, nil)
 			st.lastCLICmd = "overedlink admin world boss set all"
 			st.applyResult("All World Bosses Surge activated.", err)
 		}
 	case 'o': // Boss Auto Rotation (World tab)
-		if st.tab == 2 && st.worldOn {
+		if st.tab == 2 && st.subView == 0 && st.worldOn {
 			_, err := st.cli.DoJSON("POST", "/admin/v1/world/boss/override", map[string]any{"mode": "auto"}, nil)
 			st.lastCLICmd = "overedlink admin world boss set auto"
 			st.applyResult("World Bosses returned to automatic rotation.", err)
 		}
 	case 'w': // Toggle Weekend Surge (World tab)
-		if st.tab == 2 && st.worldOn {
+		if st.tab == 2 && st.subView == 0 && st.worldOn {
 			nv := !st.worldDet.AllBossWeekend
 			_, err := st.cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"all_boss_weekend": nv}, nil)
 			st.lastCLICmd = "overedlink admin world boss weekend " + boolLabel(nv, "on", "off")
 			st.applyResult("Toggled Weekend All-Bosses Surge.", err)
 		}
 	case 'p': // Toggle RPC 1131 Publish (World tab)
-		if st.tab == 2 && st.worldOn {
+		if st.tab == 2 && st.subView == 0 && st.worldOn {
 			nv := !st.worldDet.PublishBosses
 			_, err := st.cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"publish_bosses": nv}, nil)
 			st.lastCLICmd = "overedlink admin world boss publish " + boolLabel(nv, "on", "off")
 			st.applyResult("Toggled RPC 1131 Boss Publish.", err)
 		}
-	case 'n': // Advance Season (World tab)
-		if st.tab == 2 && st.worldOn {
+	case 'n': // Advance Season (keep territories)
+		if st.tab == 2 && st.subView == 0 && st.worldOn {
 			cur := st.worldDet.Status.Season.Number
 			exp := fmt.Sprintf("season %d", cur)
-			st.startPrompt(fmt.Sprintf("End Season %d & archive Hall of Fame? Type '%s'", cur, exp), exp, func(_ string) (string, string, error) {
+			st.startPrompt(fmt.Sprintf("End Season %d (keep map) & archive HoF? Type '%s'", cur, exp), exp, func(_ string) (string, string, error) {
 				_, err := st.cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"reset_territories": false}, nil)
 				return "overedlink admin world season advance --yes", fmt.Sprintf("Advanced to Season %d (backup saved).", cur+1), err
 			})
 		}
-	case 'd': // Delete team (Conquest tab) or RPCN account (RPCN tab)
-		if st.tab == 3 && st.subView == 0 && st.sel < len(st.worldDet.Teams) {
+	case 'N': // Advance Season + Reset Territories
+		if st.tab == 2 && st.subView == 0 && st.worldOn {
+			cur := st.worldDet.Status.Season.Number
+			exp := fmt.Sprintf("reset season %d", cur)
+			st.startPrompt(fmt.Sprintf("End Season %d + RESET MAP? Type '%s'", cur, exp), exp, func(_ string) (string, string, error) {
+				_, err := st.cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"reset_territories": true}, nil)
+				return "overedlink admin world season advance --reset-territories --yes", fmt.Sprintf("Advanced to Season %d with territory reset (backup saved).", cur+1), err
+			})
+		}
+	case 'd': // Set Season Days (World->Schedule) | Delete Junk Listing (World->Junk) | Delete Team (Conquest->Teams) | Delete RPCN User
+		if st.tab == 2 && st.subView == 0 && st.worldOn {
+			st.startPromptDefault("Set season duration in days (1..365)", "", strconv.Itoa(st.worldDet.SeasonDays), func(in string) (string, string, error) {
+				days, err := strconv.Atoi(strings.TrimSpace(in))
+				if err != nil || days < 1 || days > 365 {
+					return "", "", fmt.Errorf("days must be 1..365")
+				}
+				_, err = st.cli.DoJSON("POST", "/admin/v1/world/season/days", map[string]any{"days": days}, nil)
+				return fmt.Sprintf("overedlink admin world season set-days %d", days), fmt.Sprintf("Season duration set to %d days.", days), err
+			})
+		} else if st.tab == 2 && st.subView == 2 && st.sel < len(st.worldDet.JunkShop) {
+			jl := st.worldDet.JunkShop[st.sel]
+			exp := fmt.Sprintf("junk %d", jl.LineupID)
+			st.startPrompt(fmt.Sprintf("Remove Junk listing #%d (%s)? Type '%s'", jl.LineupID, nonEmptyStr(jl.CustomName, fmt.Sprintf("pid=%d", jl.PartsID)), exp), exp, func(_ string) (string, string, error) {
+				_, err := st.cli.DoJSON("POST", "/admin/v1/world/junk/delete", map[string]any{"lineup_id": jl.LineupID}, nil)
+				return fmt.Sprintf("overedlink admin world junk delete %d --yes", jl.LineupID), fmt.Sprintf("Removed Junk listing #%d.", jl.LineupID), err
+			})
+		} else if st.tab == 3 && st.subView == 0 && st.sel < len(st.worldDet.Teams) {
 			tm := st.worldDet.Teams[st.sel]
 			st.startPrompt(fmt.Sprintf("Delete team #%d (%s)? Type '%s'", tm.ID, tm.Name, tm.Name), tm.Name, func(_ string) (string, string, error) {
 				_, err := st.cli.DoJSON("POST", "/admin/v1/world/teams/delete", map[string]any{"id": tm.ID}, nil)
@@ -439,7 +749,7 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 			})
 		}
 	case 'A': // Assign selected territory block to team ID
-		if st.tab == 3 && st.subView == 1 {
+		if st.tab == 3 && st.subView == 2 {
 			blocks := st.allBlocks()
 			if st.sel < len(blocks) {
 				bid := blocks[st.sel].ID
@@ -464,18 +774,45 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 				return "overedlink admin world territories reset --yes", "Reset all Conquest territories to NPC.", err
 			})
 		}
-	case 'c': // Create atomic World backup immediately (Overview or Logs/Backups tab)
+	case 'c': // Create atomic World JSON backup immediately (Overview or Logs/Backups tab)
 		if st.tab == 0 || st.tab == 5 {
 			var out struct {
 				Path string `json:"path"`
 			}
 			_, err := st.cli.DoJSON("POST", "/admin/v1/backup", map[string]any{}, &out)
 			st.lastCLICmd = "overedlink admin backup create"
-			st.applyResult("Backup created: "+out.Path, err)
+			st.applyResult("World backup created: "+out.Path, err)
+		}
+	case 'C': // Create Full Verified Snapshot archive (.tar.gz)
+		if st.tab == 0 || st.tab == 5 {
+			st.runFullSnapshot()
+		}
+	case 'v': // Verify selected .tar.gz full snapshot (Logs/Backups -> Backups subview)
+		if st.tab == 5 && st.subView == 0 && st.sel < len(st.backups) {
+			bk := st.backups[st.sel]
+			if !strings.HasSuffix(bk.Name, ".tar.gz") {
+				st.statusMsg = "Only .tar.gz full snapshots have verification manifests."
+				st.statusErr = true
+				return false
+			}
+			var out struct {
+				OK       bool             `json:"ok"`
+				Manifest *backup.Manifest `json:"manifest"`
+			}
+			_, err := st.cli.WithTimeout(snapshotCallTimeout).DoJSON("POST", "/admin/v1/backup/verify", map[string]any{"name": bk.Name}, &out)
+			st.lastCLICmd = "overedlink admin backup verify " + bk.Path
+			if err != nil {
+				st.applyResult("", err)
+			} else if out.Manifest != nil {
+				st.applyResult(fmt.Sprintf("VERIFIED %s: %d files, world=%v rpcn_db=%v keys=%v",
+					bk.Name, len(out.Manifest.Files), out.Manifest.World, out.Manifest.RPCNDB, out.Manifest.Keys), nil)
+			} else {
+				st.applyResult("VERIFIED "+bk.Name, nil)
+			}
 		}
 	case 'f': // Cycle log service filter
 		if st.tab == 5 {
-			order := []string{"", "relay", "world", "admin", "rpcn"}
+			order := []string{"", "relay", "world", "admin", "rpcn", "backup"}
 			idx := 0
 			for i, v := range order {
 				if v == st.logFilter {
@@ -485,10 +822,13 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 			}
 			st.logFilter = order[idx]
 			st.refresh()
+			if st.subView == 1 && len(st.logs) > 0 {
+				st.sel = len(st.logs) - 1
+			}
 		}
 	case '/': // Search RPCN users
 		if st.tab == 4 && st.health.RPCN.Available {
-			st.startPrompt("Filter RPCN callsigns (empty = all)", "", func(in string) (string, string, error) {
+			st.startPromptDefault("Filter RPCN callsigns (empty = all)", "", st.rpcnQuery, func(in string) (string, string, error) {
 				st.rpcnQuery = in
 				return fmt.Sprintf("overedlink admin rpcn list %s", in), "Filter updated.", nil
 			})
@@ -506,18 +846,35 @@ func (st *tuiState) applyResult(okMsg string, err error) {
 	}
 }
 
-func nonEmptyWrap(s string) string {
-	if s == "" {
-		return ""
-	}
-	return ", default: " + s
-}
-
 func (st *tuiState) c(code, s string) string {
 	if st.noColor {
 		return s
 	}
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+// windowRange computes a clean scrolling [start, end) window around sel.
+func windowRange(sel, total, avail int) (start, end int) {
+	if total <= 0 || avail <= 0 {
+		return 0, 0
+	}
+	if total <= avail {
+		return 0, total
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= total {
+		sel = total - 1
+	}
+	start = sel - avail/2
+	if start < 0 {
+		start = 0
+	}
+	if start+avail > total {
+		start = total - avail
+	}
+	return start, start + avail
 }
 
 // renderFrame renders one complete ANSI frame sized cleanly to cols x rows.
@@ -538,37 +895,44 @@ func (st *tuiState) renderFrame(cols, rows int) string {
 	}
 	hdr := fmt.Sprintf(" OVEREDLINK ADMIN // %s ", st.cli.Target())
 	right := fmt.Sprintf(" %s | updated %s ", boolLabel(st.paused, "PAUSED", "LIVE"), syncAge)
-	pad := cols - len(hdr) - len(right)
+	pad := cols - utf8.RuneCountInString(hdr) - utf8.RuneCountInString(right)
 	if pad < 1 {
 		pad = 1
 	}
-	b.WriteString(st.c("1;38;5;208", hdr) + strings.Repeat(" ", pad) + st.c("36", right) + "\r\n")
+	b.WriteString(truncateANSI(st.c("1;38;5;208", hdr)+strings.Repeat(" ", pad)+st.c("36", right), cols) + "\r\n")
 
 	// Tab strip
+	var tabLine strings.Builder
 	for i, name := range tabNames {
 		if i == st.tab {
-			b.WriteString(st.c("1;30;48;5;208", " "+name+" "))
+			tabLine.WriteString(st.c("1;30;48;5;208", " "+name+" "))
 		} else {
-			b.WriteString(st.c("37", " "+name+" "))
+			tabLine.WriteString(st.c("37", " "+name+" "))
 		}
 	}
-	b.WriteString("\r\n" + st.c("38;5;240", strings.Repeat("─", cols)) + "\r\n")
+	b.WriteString(truncateANSI(tabLine.String(), cols) + "\r\n")
+	b.WriteString(st.c("38;5;240", strings.Repeat("─", cols)) + "\r\n")
 
 	bodyRows := rows - 7
 	var lines []string
 	if st.showHelp {
 		lines = []string{
 			st.c("1;36", "KEYBOARD REFERENCE"),
-			"  1..6 / Tab / Left-Right  Switch views",
-			"  j / k / Up-Down          Move row selection",
-			"  s                        Switch sub-table (Rooms/Pilots/Bans or Teams/Territories)",
-			"  r / Space                Refresh now / Pause auto-refresh",
-			"  Relay tab:               [x] Close room  [K] Kick pilot  [b] Ban  [u] Unban",
-			"  World/Boss tab:          [a] All Bosses  [o] Auto  [w] Weekend  [p] Publish  [n] Next Season",
-			"  Conquest tab:            [s] Teams/Blocks  [d] Delete team  [A] Assign block  [R] Reset map",
-			"  RPCN tab:                [/] Search  [b] Ban  [u] Unban  [d] Delete",
-			"  Logs/Backups tab:        [c] Create backup now  [f] Filter service",
-			"  ? / Esc / q              Close help / Quit cleanly",
+			"  1..6 / Tab / Shift+Tab / ←→  Switch views",
+			"  ↑↓ / j k / PgUp PgDn / g G   Move selection / scroll lists",
+			"  s                            Cycle sub-views inside Relay / World / Conquest / Logs",
+			"  r / Space                    Refresh now / Pause auto-refresh",
+			"  Overview (1):                [m] Set MOTD  [M] Clear MOTD  [c] World Backup  [C] Full Snapshot",
+			"  Relay (2):                   [s] Rooms/Pilots/Bans  [x] Close  [K] Kick  [b] Ban  [u] Unban",
+			"  World (3) Schedule:          [a] All Bosses [o] Auto [b] Pin 1..6 [w] Weekend [p] Publish [d] Days [n/N] Season",
+			"  World (3) @Welcome/Notices:  [m] Set MOTD (Page 1)  [M] Clear MOTD  [t] Broadcast Team News (1064)",
+			"  World (3) Junk Shop:         [d] Remove listing  [X] Clear all listings",
+			"  Conquest (4) Teams/Pilots:   [s] Teams/Pilots/Blocks  [d] Del Team  [g] Set Au  [t] Notice  [K] Kick",
+			"  Conquest (4) Territories:    [A] Assign block -> team ID (0=NPC)  [R] Reset all blocks",
+			"  RPCN (5):                    [/] Search  [b] Ban  [u] Unban  [d] Delete account",
+			"  Logs/Backups (6):            [s] Backups/Logs  [c] World JSON  [C] Full .tar.gz  [v] Verify  [f] Filter",
+			"  Prompt editing:              Enter confirm  Esc cancel  Ctrl+U clear  Paste supported",
+			"  ? / Esc / q                  Close help / Quit cleanly",
 		}
 	} else {
 		lines = st.renderActiveTab(cols, bodyRows)
@@ -584,22 +948,32 @@ func (st *tuiState) renderFrame(cols, rows int) string {
 
 	b.WriteString(st.c("38;5;240", strings.Repeat("─", cols)) + "\r\n")
 	if st.promptMode {
-		b.WriteString(st.c("1;33", " CONFIRM: "+st.promptTitle+" > ") + st.promptBuf + "_\r\n")
+		prefix := " INPUT: " + st.promptTitle + " > "
+		if st.promptExpect != "" {
+			prefix = " CONFIRM: " + st.promptTitle + " > "
+		}
+		avail := cols - utf8.RuneCountInString(prefix) - 2
+		visBuf := st.promptBuf
+		if avail > 4 && utf8.RuneCountInString(visBuf) > avail {
+			rs := []rune(visBuf)
+			visBuf = "…" + string(rs[len(rs)-(avail-1):])
+		}
+		b.WriteString(truncateANSI(st.c("1;33", prefix)+visBuf+"_", cols) + "\r\n")
 	} else {
 		msgCol := "32"
 		if st.statusErr {
 			msgCol = "1;31"
 		}
-		b.WriteString(" " + st.c(msgCol, st.statusMsg) + "\r\n")
+		b.WriteString(truncateANSI(" "+st.c(msgCol, st.statusMsg), cols) + "\r\n")
 	}
 	cliHint := st.lastCLICmd
 	if cliHint == "" {
-		cliHint = "CLI fallback: overedlink admin <status|rooms|pilots|world|backup|rpcn|logs> [--json]"
+		cliHint = "CLI fallback: overedlink admin <status|rooms|pilots|world|motd|backup|rpcn|logs> [--json]"
 	} else {
 		cliHint = "CLI equiv: " + cliHint
 	}
 	b.WriteString(" " + st.c("36", truncatePlain(cliHint, cols-2)) + "\r\n")
-	b.WriteString(" " + st.c("2", "1-6 Tabs  ↑↓/jk Move  s Subview  r Refresh  Space Pause  ? Help  q Quit"))
+	b.WriteString(truncateANSI(" "+st.c("2", "1-6 Tabs  ↑↓/jk Move  s Subview  m MOTD  r Refresh  Space Pause  ? Help  q Quit"), cols))
 	return b.String()
 }
 
@@ -607,7 +981,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 	var out []string
 	switch st.tab {
 	case 0: // OVERVIEW
-		out = append(out, st.c("1;36", "SERVICE HEALTH & OVERVIEW"))
+		out = append(out, st.c("1;36", "SERVICE HEALTH & OVERVIEW")+"  "+st.c("2", "[m] Set MOTD  [M] Clear  [c] World Bak  [C] Full Snap"))
 		if st.health.Relay != nil {
 			r := st.health.Relay
 			out = append(out, fmt.Sprintf("  INDEPENDENT Relay  %-10s  addr=%-18s  pilots=%d  rooms=%d  sorties=%d  up=%s",
@@ -624,16 +998,28 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			if w.Conquest != nil {
 				claimed, total, cont = w.Conquest.ClaimedBlocks, w.Conquest.TotalBlocks, w.Conquest.Contested
 			}
-			out = append(out, fmt.Sprintf("  ACVSV World Mode   %s  epoch=%s  pilots=%d/%d  teams=%d",
-				st.badge(true, "ONLINE", "OFF"), w.WorldEpoch, w.OnlinePilots, w.RegisteredPilots, w.Teams))
+			out = append(out, fmt.Sprintf("  ACVSV World Mode   %s  epoch=%s  pilots=%d/%d  teams=%d  mercs=%d  sess=%d",
+				st.badge(true, "ONLINE", "OFF"), w.WorldEpoch, w.OnlinePilots, w.RegisteredPilots, w.Teams, w.ActiveMercenaries, w.ActiveSessions))
 			out = append(out, fmt.Sprintf("  Season & Conquest  %s  |  blocks=%d/%d claimed (%d contested)  |  active bosses=%d",
 				w.Season.Name, claimed, total, cont, len(w.ActiveBosses)))
+			cat := st.worldDet.Catalog
+			catBadge := st.badge(cat.Loaded, "LOADED", "NONE")
+			out = append(out, fmt.Sprintf("  Shop & Rewards     %s  parts=%d (+%d OW)  keys=%d  subq=%d  junk=%d  @Welcome=%dp",
+				catBadge, cat.Parts, cat.RewardParts, cat.KeyItems, cat.SubQuests, len(st.worldDet.JunkShop), len(st.worldDet.WelcomePages)))
 		} else {
 			out = append(out, "  ACVSV World Mode   "+st.c("2", "DISABLED"))
 		}
 		if st.health.Disk.Available {
-			out = append(out, fmt.Sprintf("  Disk & Backups     %d MB free (%d%% used)  |  %d backups (last: %s)  |  [c] Backup now",
-				st.health.Disk.FreeMB, st.health.Disk.UsedPct, st.health.BackupCount, fmtAgeUnix(st.health.LastBackupUnix)))
+			snapInfo := ""
+			if sn := st.health.Snapshots; sn != nil {
+				if sn.LastError != "" {
+					snapInfo = "  |  " + st.c("1;31", "SNAP ERR")
+				} else if sn.LastSuccessUnix > 0 {
+					snapInfo = fmt.Sprintf("  |  full snap: %s", fmtAgeUnix(sn.LastSuccessUnix))
+				}
+			}
+			out = append(out, fmt.Sprintf("  Disk & Backups     %d MB free (%d%% used)  |  %d backups (last: %s)%s",
+				st.health.Disk.FreeMB, st.health.Disk.UsedPct, st.health.BackupCount, fmtAgeUnix(st.health.LastBackupUnix), snapInfo))
 		}
 		out = append(out, fmt.Sprintf("  Data Directory     %s", nonEmptyStr(st.health.DataDir, "(memory)")))
 		if a := st.health.Announcement; a != nil {
@@ -650,109 +1036,268 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			if a.Title != "" {
 				body = a.Title + ": " + body
 			}
-			out = append(out, fmt.Sprintf("  MOTD Banner        %s %s", st.c(col, "["+strings.ToUpper(a.Level)+"]"), body))
+			bridge := ""
+			if st.worldOn {
+				bridge = " [-> @Welcome P1]"
+			}
+			out = append(out, fmt.Sprintf("  MOTD Banner        %s %s%s", st.c(col, "["+strings.ToUpper(a.Level)+"]"), body, st.c("2", bridge)))
+		} else {
+			out = append(out, "  MOTD Banner        "+st.c("2", "(none set — press [m] to publish to Web, Launcher & @Welcome)"))
 		}
 		out = append(out, "")
 		out = append(out, st.c("1;36", "RECENT EVENTS"))
 		if len(st.health.RecentEvents) == 0 {
 			out = append(out, "  (no events recorded yet)")
-		}
-		for _, e := range st.health.RecentEvents {
-			ts := time.Unix(e.TimeUnix, 0).UTC().Format("15:04:05")
-			out = append(out, fmt.Sprintf("  %s [%-5s] %s", ts, strings.ToUpper(e.Service), e.Message))
+		} else {
+			rem := maxRows - len(out)
+			if rem > 0 {
+				evs := st.health.RecentEvents
+				if len(evs) > rem {
+					evs = evs[len(evs)-rem:]
+				}
+				for _, e := range evs {
+					ts := time.Unix(e.TimeUnix, 0).UTC().Format("15:04:05")
+					out = append(out, fmt.Sprintf("  %s [%-6s] %s", ts, strings.ToUpper(e.Service), e.Message))
+				}
+			}
 		}
 
 	case 1: // RELAY & ROOMS
-		subLabels := []string{"ROOMS", "PILOTS", "BANS"}
-		out = append(out, fmt.Sprintf("%s  [s] View: %s  |  [x] Close Room  [K] Kick  [b] Ban  [u] Unban",
+		subLabels := []string{
+			fmt.Sprintf("ROOMS (%d)", len(st.rooms)),
+			fmt.Sprintf("PILOTS (%d)", len(st.pilots)),
+			fmt.Sprintf("BANS (%d)", len(st.bans)),
+		}
+		out = append(out, fmt.Sprintf("%s  [s] %s  |  [x] Close  [K] Kick  [b] Ban  [u] Unban",
 			st.c("1;36", "INDEPENDENT RELAY"), st.c("1;33", subLabels[st.subView])))
-		if st.subView == 0 {
+		avail := maxRows - len(out)
+		switch st.subView {
+		case 0:
 			if len(st.rooms) == 0 {
 				out = append(out, "  No open Independent rooms.")
-			}
-			for i, r := range st.rooms {
-				prefix := "  "
-				if i == st.sel {
-					prefix = st.c("1;38;5;208", "> ")
+			} else {
+				s, e := windowRange(st.sel, len(st.rooms), avail)
+				for i := s; i < e; i++ {
+					r := st.rooms[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					out = append(out, fmt.Sprintf("%s#%-4d %-6s [%d/%d] owner=%-16s members=%s",
+						prefix, r.ID, boolLabel(r.InMatch, "SORTIE", "LOBBY"), len(r.Members), r.MaxPlayers, r.Owner, strings.Join(r.Members, ",")))
 				}
-				out = append(out, fmt.Sprintf("%s#%-4d %-6s [%d/%d] owner=%-16s members=%s",
-					prefix, r.ID, boolLabel(r.InMatch, "SORTIE", "LOBBY"), len(r.Members), r.MaxPlayers, r.Owner, strings.Join(r.Members, ",")))
 			}
-		} else if st.subView == 1 {
+		case 1:
 			if len(st.pilots) == 0 {
 				out = append(out, "  No pilots connected to relay.")
-			}
-			for i, p := range st.pilots {
-				prefix := "  "
-				if i == st.sel {
-					prefix = st.c("1;38;5;208", "> ")
+			} else {
+				s, e := windowRange(st.sel, len(st.pilots), avail)
+				for i := s; i < e; i++ {
+					p := st.pilots[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					out = append(out, fmt.Sprintf("%sid=%-5d %-16s region=%-16s rooms=%v", prefix, p.ID, p.Name, p.Region, p.Rooms))
 				}
-				out = append(out, fmt.Sprintf("%sid=%-5d %-16s region=%-16s rooms=%v", prefix, p.ID, p.Name, p.Region, p.Rooms))
 			}
-		} else {
+		default:
 			if len(st.bans) == 0 {
 				out = append(out, "  No callsigns banned on relay.")
-			}
-			for i, bn := range st.bans {
-				prefix := "  "
-				if i == st.sel {
-					prefix = st.c("1;38;5;208", "> ")
+			} else {
+				s, e := windowRange(st.sel, len(st.bans), avail)
+				for i := s; i < e; i++ {
+					bn := st.bans[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					out = append(out, fmt.Sprintf("%s%-16s banned %s", prefix, bn.Callsign, time.Unix(bn.BannedUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
 				}
-				out = append(out, fmt.Sprintf("%s%-16s banned %s", prefix, bn.Callsign, time.Unix(bn.BannedUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
 			}
 		}
 
-	case 2: // WORLD & BOSSES
-		out = append(out, st.c("1;36", "WORLD MODE — SEASONS & BOSS SCHEDULE"))
+	case 2: // WORLD OPS (Schedule/Catalog | @Welcome/Notices | Junk Shop)
+		subLabels := []string{
+			"SCHEDULE & CATALOG",
+			fmt.Sprintf("@WELCOME (%d) & NOTICES", len(st.worldDet.WelcomePages)),
+			fmt.Sprintf("JUNK SHOP (%d)", len(st.worldDet.JunkShop)),
+		}
+		out = append(out, fmt.Sprintf("%s  [s] %s",
+			st.c("1;36", "WORLD MODE OPS"), st.c("1;33", subLabels[st.subView])))
 		if !st.worldOn {
 			out = append(out, "  World Mode is disabled on this node (start overedlink serve with -world).")
 			return out
 		}
 		d := st.worldDet
-		out = append(out, fmt.Sprintf("  Season     : %s (duration %d days, ends %s)",
-			d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
-		out = append(out, fmt.Sprintf("  Gate/Game  : %s  |  %s", d.GateAddr, d.GameAddr))
-		out = append(out, fmt.Sprintf("  Boss Flags : override=%s  weekend_surge=%v  publish_rpc1131=%v",
-			nonEmptyStr(d.BossOverride.Mode, "auto"), d.AllBossWeekend, d.PublishBosses))
-		out = append(out, "  Actions    : [a] All-Boss Surge  [o] Auto Rotate  [w] Weekend  [p] Publish  [n] Advance Season")
-		out = append(out, "")
-		out = append(out, st.c("1;33", "ACTIVE WORLD BOSSES"))
-		for _, b := range d.Status.ActiveBosses {
-			out = append(out, fmt.Sprintf("  #%-2d %-14s active until %s", b.ID, b.Name, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
-		}
-		if len(d.Status.UpcomingBosses) > 0 {
-			out = append(out, st.c("36", "UPCOMING"))
-			for _, b := range d.Status.UpcomingBosses {
-				out = append(out, fmt.Sprintf("  #%-2d %-14s starts %s", b.ID, b.Name, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
+		switch st.subView {
+		case 0: // SCHEDULE & CATALOG
+			out = append(out, fmt.Sprintf("  Season     : %s (%dd, ends %s)  |  Mercs=%d  Sessions=%d",
+				d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC"),
+				d.Status.ActiveMercenaries, d.Status.ActiveSessions))
+			out = append(out, fmt.Sprintf("  Gate/Game  : %s  |  %s", d.GateAddr, d.GameAddr))
+			cat := d.Catalog
+			out = append(out, fmt.Sprintf("  Catalog    : %s  parts=%d  OW=%d  keys=%d  exp=%d  meta=%d  clears=%d  subq=%d  npc=%d  cannons=%d",
+				st.badge(cat.Loaded, "LOADED", "NONE"), cat.Parts, cat.RewardParts, cat.KeyItems, cat.ExpansionTiers,
+				cat.MetaAchievements, cat.MissionClears, cat.SubQuests, cat.NPCMercs, cat.DefenseCannons))
+			ovStr := nonEmptyStr(d.BossOverride.Mode, "auto")
+			if ovStr == "single" && d.BossOverride.BossID > 0 {
+				ovStr = fmt.Sprintf("single (#%d)", d.BossOverride.BossID)
+			}
+			out = append(out, fmt.Sprintf("  Boss Flags : override=%s  weekend_surge=%v  publish_rpc1131=%v",
+				ovStr, d.AllBossWeekend, d.PublishBosses))
+			out = append(out, st.c("2", "  Actions    : [a] All  [o] Auto  [b] Pin 1..6  [w] Weekend  [p] Publish  [d] Days  [n/N] Advance Season"))
+			out = append(out, "")
+			out = append(out, st.c("1;33", "ACTIVE WORLD BOSSES"))
+			if len(d.Status.ActiveBosses) == 0 {
+				out = append(out, "  (none active)")
+			}
+			for _, b := range d.Status.ActiveBosses {
+				out = append(out, fmt.Sprintf("  #%-2d %-14s active until %s", b.ID, b.Name, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
+			}
+			if len(d.Status.UpcomingBosses) > 0 {
+				out = append(out, st.c("36", "UPCOMING"))
+				for _, b := range d.Status.UpcomingBosses {
+					out = append(out, fmt.Sprintf("  #%-2d %-14s starts %s", b.ID, b.Name, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
+				}
+			}
+
+		case 1: // @WELCOME & NOTICES
+			out = append(out, st.c("2", "  Actions: [m] Set MOTD (-> @Welcome P1)  [M] Clear MOTD  [t] Send Team News (RPC 1064)"))
+			out = append(out, st.c("2", "  Notice codes: 1011=New Shop Parts  1018=Team Rank Up  2003=Au Arrived  2004=Parts Arrived  1004/1005=Territory"))
+			out = append(out, "")
+			out = append(out, st.c("1;33", fmt.Sprintf("LIVE IN-GAME @WELCOME CAROUSEL (RPC 1093 — %d PAGE(S))", len(d.WelcomePages))))
+			if len(d.WelcomePages) == 0 {
+				out = append(out, "  (no pages)")
+			} else {
+				// Start from selected page (or 0) so all up to 8 pages remain inspectable even on 80x24 terminals.
+				start := st.sel
+				if start < 0 || start >= len(d.WelcomePages) {
+					start = 0
+				}
+				for i := start; i < len(d.WelcomePages) && len(out) < maxRows; i++ {
+					pg := d.WelcomePages[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					imgTag := ""
+					if pg.ImageID > 0 {
+						imgTag = fmt.Sprintf(" [PNG #%d]", pg.ImageID)
+					}
+					out = append(out, fmt.Sprintf("%s%s %s%s", prefix, st.c("1;36", fmt.Sprintf("Page %d/%d:", i+1, len(d.WelcomePages))), pg.Title, st.c("33", imgTag)))
+					bodyLines := strings.Split(strings.TrimSpace(pg.Body), "\n")
+					maxBody := 3
+					if maxRows < 18 {
+						maxBody = 2
+					}
+					for j, bl := range bodyLines {
+						if len(out) >= maxRows {
+							break
+						}
+						if j >= maxBody {
+							out = append(out, st.c("2", fmt.Sprintf("    ... (+%d more line(s))", len(bodyLines)-maxBody)))
+							break
+						}
+						if strings.TrimSpace(bl) != "" {
+							out = append(out, "    "+bl)
+						}
+					}
+				}
+			}
+
+		default: // JUNK SHOP (shop_id=2)
+			out = append(out, st.c("2", "  Actions: [d] Remove selected listing  [X] Clear all Used/Junk Shop listings"))
+			avail := maxRows - len(out)
+			if len(d.JunkShop) == 0 {
+				out = append(out, "  Used/Junk Shop pool is currently empty (player-sold Arm Units appear here).")
+			} else {
+				s, e := windowRange(st.sel, len(d.JunkShop), avail)
+				for i := s; i < e; i++ {
+					jl := d.JunkShop[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					cname := nonEmptyStr(jl.CustomName, "(stock)")
+					creator := nonEmptyStr(jl.CreatorName, "-")
+					out = append(out, fmt.Sprintf("%s#%-4d pid=%-4d %-18s %d/%d T%d  by=%-12s %7d Au  %s",
+						prefix, jl.LineupID, jl.PartsID, truncatePlain(cname, 18),
+						jl.CurGrow, jl.MaxGrow, jl.GrowType, truncatePlain(creator, 12), jl.Price, fmtAgeUnix(jl.ListedUnix)))
+				}
 			}
 		}
 
-	case 3: // TEAMS & CONQUEST
-		out = append(out, fmt.Sprintf("%s  [s] View: %s  |  [d] Delete Team  [A] Assign Block  [R] Reset Map",
-			st.c("1;36", "TEAMS & CONQUEST"), st.c("1;33", boolLabel(st.subView == 0, "TEAMS", "TERRITORIES"))))
+	case 3: // TEAMS, PILOTS & CONQUEST
+		subLabels := []string{
+			fmt.Sprintf("TEAMS (%d)", len(st.worldDet.Teams)),
+			fmt.Sprintf("PILOTS (%d)", len(st.worldDet.Pilots)),
+			fmt.Sprintf("TERRITORIES (%d)", len(st.allBlocks())),
+		}
+		var hint string
+		switch st.subView {
+		case 0:
+			hint = "[d] Delete Team  [R] Reset Map"
+		case 1:
+			hint = "[g] Set Au  [t] Send Notice  [K] Kick Session"
+		default:
+			hint = "[A] Assign Block  [R] Reset Map"
+		}
+		out = append(out, fmt.Sprintf("%s  [s] %s  |  %s",
+			st.c("1;36", "CONQUEST & PILOTS"), st.c("1;33", subLabels[st.subView]), hint))
 		if !st.worldOn {
 			out = append(out, "  World Mode is disabled.")
 			return out
 		}
-		if st.subView == 0 {
+		avail := maxRows - len(out)
+		switch st.subView {
+		case 0: // TEAMS
 			if len(st.worldDet.Teams) == 0 {
 				out = append(out, "  No teams registered yet.")
-			}
-			for i, tm := range st.worldDet.Teams {
-				prefix := "  "
-				if i == st.sel {
-					prefix = st.c("1;38;5;208", "> ")
+			} else {
+				s, e := windowRange(st.sel, len(st.worldDet.Teams), avail)
+				for i := s; i < e; i++ {
+					tm := st.worldDet.Teams[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					emb := ""
+					if tm.HasEmblem {
+						emb = " [EMB]"
+					}
+					out = append(out, fmt.Sprintf("%s#%-4d %-20s [%-6s] mem=%-2d blk=%-2d wins=%-3d%s",
+						prefix, tm.ID, truncatePlain(tm.Name, 20), truncatePlain(tm.Tag, 6), len(tm.Members), tm.Blocks, tm.Wins, emb))
 				}
-				out = append(out, fmt.Sprintf("%s#%-4d %-20s [%-6s] members=%-2d blocks=%-2d wins=%d",
-					prefix, tm.ID, tm.Name, tm.Tag, len(tm.Members), tm.Blocks, tm.Wins))
 			}
-		} else {
+		case 1: // WORLD PILOTS
+			if len(st.worldDet.Pilots) == 0 {
+				out = append(out, "  No World Mode pilots registered yet.")
+			} else {
+				s, e := windowRange(st.sel, len(st.worldDet.Pilots), avail)
+				for i := s; i < e; i++ {
+					p := st.worldDet.Pilots[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					stateBadge := st.c("2", "off")
+					if p.Online {
+						stateBadge = st.c("1;32", "ON ")
+					}
+					tlabel := "-"
+					if p.TeamID != 0 {
+						tlabel = fmt.Sprintf("#%d %s", p.TeamID, p.TeamName)
+					}
+					out = append(out, fmt.Sprintf("%s#%-3d %s %-14s %-14s %9d Au  pts=%d(%dg) k=%d n=%d",
+						prefix, p.ID, stateBadge, truncatePlain(p.OnlineID, 14), truncatePlain(tlabel, 14),
+						p.Money, p.PartsCount, p.GrownParts, p.KeyItemsCount, p.NoticesCount))
+				}
+			}
+		default: // TERRITORIES
 			blocks := st.allBlocks()
-			start := 0
-			if st.sel >= maxRows-2 {
-				start = st.sel - (maxRows - 3)
-			}
-			for i := start; i < len(blocks) && len(out) < maxRows; i++ {
+			s, e := windowRange(st.sel, len(blocks), avail)
+			for i := s; i < e; i++ {
 				b := blocks[i]
 				prefix := "  "
 				if i == st.sel {
@@ -779,43 +1324,84 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			out = append(out, "  RPCN DB unavailable: "+st.health.RPCN.Error)
 			return out
 		}
-		out = append(out, fmt.Sprintf("  Total: %d  |  Verified: %d  |  Banned: %d  |  Filter: %q",
-			st.health.RPCN.Users, st.health.RPCN.Verified, st.health.RPCN.Banned, st.rpcnQuery))
-		for i, u := range st.rpcnUsers {
-			prefix := "  "
-			if i == st.sel {
-				prefix = st.c("1;38;5;208", "> ")
+		out = append(out, fmt.Sprintf("  Total: %d  |  Verified: %d  |  Banned: %d  |  Filter: %q  |  Showing: %d",
+			st.health.RPCN.Users, st.health.RPCN.Verified, st.health.RPCN.Banned, st.rpcnQuery, len(st.rpcnUsers)))
+		avail := maxRows - len(out)
+		if len(st.rpcnUsers) == 0 {
+			out = append(out, "  No matching RPCN accounts.")
+		} else {
+			s, e := windowRange(st.sel, len(st.rpcnUsers), avail)
+			for i := s; i < e; i++ {
+				u := st.rpcnUsers[i]
+				prefix := "  "
+				if i == st.sel {
+					prefix = st.c("1;38;5;208", "> ")
+				}
+				out = append(out, fmt.Sprintf("%s%-18s verified=%-5v banned=%v", prefix, u.Username, u.Verified, u.Banned))
 			}
-			out = append(out, fmt.Sprintf("%s%-18s verified=%-5v banned=%v", prefix, u.Username, u.Verified, u.Banned))
 		}
 
 	case 5: // BACKUPS & LOGS
-		out = append(out, fmt.Sprintf("%s  [c] Create Backup  [f] Service Filter (%s)",
-			st.c("1;36", "BACKUPS & EVENT LOG"), nonEmptyStr(st.logFilter, "ALL")))
-		if sn := st.health.Snapshots; sn != nil {
-			sched := "on-demand only"
-			if sn.Scheduled {
-				sched = fmt.Sprintf("every %s, next %s", time.Duration(sn.IntervalSec)*time.Second, fmtUntilUnix(sn.NextRunUnix))
-			}
-			line := fmt.Sprintf("  Full snapshots: %s  |  last good %s  |  rpcn_db=%v", sched, fmtAgeUnix(sn.LastSuccessUnix), sn.RPCNDB)
-			out = append(out, line)
-			if sn.LastError != "" {
-				out = append(out, st.c("1;31", "  SNAPSHOT FAILED: "+sn.LastError))
-			} else if len(sn.LastWarnings) > 0 {
-				out = append(out, st.c("1;33", "  SNAPSHOT INCOMPLETE: "+sn.LastWarnings[0]))
-			}
+		subLabels := []string{
+			fmt.Sprintf("BACKUPS (%d)", len(st.backups)),
+			fmt.Sprintf("EVENT LOG (%d)", len(st.logs)),
 		}
-		out = append(out, fmt.Sprintf("  Snapshots (%d):", len(st.backups)))
-		for i, bk := range st.backups {
-			if i >= 4 {
-				break
-			}
-			out = append(out, fmt.Sprintf("    %-32s %7d B  %s", bk.Name, bk.SizeBytes, fmtAgeUnix(bk.ModifiedSec)))
+		var hint string
+		if st.subView == 0 {
+			hint = "[c] World JSON  [C] Full .tar.gz  [v] Verify .tar.gz"
+		} else {
+			hint = fmt.Sprintf("[f] Filter (%s)", nonEmptyStr(st.logFilter, "ALL"))
 		}
-		out = append(out, st.c("1;33", "  Event Log:"))
-		for _, e := range st.logs {
-			ts := time.Unix(e.TimeUnix, 0).UTC().Format("15:04:05")
-			out = append(out, fmt.Sprintf("    %s [%-5s] %-5s %s", ts, strings.ToUpper(e.Service), strings.ToUpper(e.Level), e.Message))
+		out = append(out, fmt.Sprintf("%s  [s] %s  |  %s",
+			st.c("1;36", "BACKUPS & EVENT LOG"), st.c("1;33", subLabels[st.subView]), hint))
+		if st.subView == 0 {
+			if sn := st.health.Snapshots; sn != nil {
+				sched := "on-demand only"
+				if sn.Scheduled {
+					sched = fmt.Sprintf("every %s, next %s", time.Duration(sn.IntervalSec)*time.Second, fmtUntilUnix(sn.NextRunUnix))
+				}
+				out = append(out, fmt.Sprintf("  Full snapshots: %s  |  last good %s  |  rpcn_db=%v  keys=%v",
+					sched, fmtAgeUnix(sn.LastSuccessUnix), sn.RPCNDB, sn.Keys))
+				if sn.LastError != "" {
+					out = append(out, st.c("1;31", "  SNAPSHOT FAILED: "+sn.LastError))
+				} else if len(sn.LastWarnings) > 0 {
+					out = append(out, st.c("1;33", "  SNAPSHOT INCOMPLETE: "+sn.LastWarnings[0]))
+				}
+			}
+			avail := maxRows - len(out)
+			if len(st.backups) == 0 {
+				out = append(out, "  No backups on disk yet. Press [c] (World JSON) or [C] (Full Snapshot).")
+			} else {
+				s, e := windowRange(st.sel, len(st.backups), avail)
+				for i := s; i < e; i++ {
+					bk := st.backups[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					kind := "WORLD "
+					if strings.HasSuffix(bk.Name, ".tar.gz") {
+						kind = "SNAP  "
+					}
+					out = append(out, fmt.Sprintf("%s%s %-36s %9d B  %s", prefix, kind, truncatePlain(bk.Name, 36), bk.SizeBytes, fmtAgeUnix(bk.ModifiedSec)))
+				}
+			}
+		} else {
+			avail := maxRows - len(out)
+			if len(st.logs) == 0 {
+				out = append(out, "  No events recorded for this filter.")
+			} else {
+				s, e := windowRange(st.sel, len(st.logs), avail)
+				for i := s; i < e; i++ {
+					ev := st.logs[i]
+					prefix := "  "
+					if i == st.sel {
+						prefix = st.c("1;38;5;208", "> ")
+					}
+					ts := time.Unix(ev.TimeUnix, 0).UTC().Format("15:04:05")
+					out = append(out, fmt.Sprintf("%s%s [%-6s] %-5s %s", prefix, ts, strings.ToUpper(ev.Service), strings.ToUpper(ev.Level), ev.Message))
+				}
+			}
 		}
 	}
 	return out
@@ -839,14 +1425,18 @@ func (st *tuiState) badge(ok bool, up, down string) string {
 	return st.c("1;31", down)
 }
 
-func truncatePlain(s string, maxLen int) string {
-	if maxLen <= 0 || len(s) <= maxLen {
+func truncatePlain(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	rs := []rune(s)
+	if len(rs) <= maxRunes {
 		return s
 	}
-	if maxLen <= 3 {
-		return s[:maxLen]
+	if maxRunes <= 3 {
+		return string(rs[:maxRunes])
 	}
-	return s[:maxLen-3] + "..."
+	return string(rs[:maxRunes-3]) + "..."
 }
 
 func truncateANSI(s string, maxCols int) string {
@@ -856,11 +1446,14 @@ func truncateANSI(s string, maxCols int) string {
 	var out strings.Builder
 	vis := 0
 	inEsc := false
-	for i := 0; i < len(s); i++ {
+	sawColor := false
+	for i := 0; i < len(s); {
 		ch := s[i]
 		if ch == 0x1b {
 			inEsc = true
+			sawColor = true
 			out.WriteByte(ch)
+			i++
 			continue
 		}
 		if inEsc {
@@ -868,13 +1461,22 @@ func truncateANSI(s string, maxCols int) string {
 			if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') {
 				inEsc = false
 			}
+			i++
 			continue
 		}
-		if vis >= maxCols {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if sz <= 0 {
 			break
 		}
-		out.WriteByte(ch)
+		if vis >= maxCols {
+			if sawColor {
+				out.WriteString("\x1b[0m")
+			}
+			break
+		}
+		out.WriteRune(r)
 		vis++
+		i += sz
 	}
 	return out.String()
 }

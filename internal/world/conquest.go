@@ -1649,28 +1649,37 @@ func (s *Server) TerritoriesSnapshot() ConquestSnapshot {
 
 // AdminWorldDetail holds full operator state for the Admin TUI & CLI.
 type AdminWorldDetail struct {
-	Status          WorldStatus      `json:"status"`
-	SeasonDays      int              `json:"season_days"`
-	BossRotateHours int              `json:"boss_rotate_hours"`
-	AllBossWeekend  bool             `json:"all_boss_weekend"`
-	PublishBosses   bool             `json:"publish_bosses"`
-	BossOverride    BossOverride     `json:"boss_override"`
-	DataDir         string           `json:"data_dir,omitempty"`
-	GateAddr        string           `json:"gate_addr"`
-	GameAddr        string           `json:"game_addr"`
-	Pilots          []AdminPilotInfo `json:"pilots"`
-	Teams           []AdminTeamInfo  `json:"teams"`
-	Conquest        ConquestSnapshot `json:"conquest"`
+	Status          WorldStatus             `json:"status"`
+	SeasonDays      int                     `json:"season_days"`
+	BossRotateHours int                     `json:"boss_rotate_hours"`
+	AllBossWeekend  bool                    `json:"all_boss_weekend"`
+	PublishBosses   bool                    `json:"publish_bosses"`
+	BossOverride    BossOverride            `json:"boss_override"`
+	DataDir         string                  `json:"data_dir,omitempty"`
+	GateAddr        string                  `json:"gate_addr"`
+	GameAddr        string                  `json:"game_addr"`
+	Catalog         AdminShopCatalogSummary `json:"catalog"`
+	WelcomePages    []AdminWelcomePageView  `json:"welcome_pages,omitempty"`
+	JunkShop        []AdminJunkListingView  `json:"junk_shop,omitempty"`
+	Pilots          []AdminPilotInfo        `json:"pilots"`
+	Teams           []AdminTeamInfo         `json:"teams"`
+	Conquest        ConquestSnapshot        `json:"conquest"`
 }
 
 type AdminPilotInfo struct {
-	ID           uint32 `json:"id"`
-	OnlineID     string `json:"online_id"`
-	TeamID       uint32 `json:"team_id"`
-	TeamName     string `json:"team_name,omitempty"`
-	Money        uint64 `json:"money"`
-	Online       bool   `json:"online"`
-	LastSeenUnix int64  `json:"last_seen_unix,omitempty"`
+	ID             uint32 `json:"id"`
+	OnlineID       string `json:"online_id"`
+	TeamID         uint32 `json:"team_id"`
+	TeamName       string `json:"team_name,omitempty"`
+	Money          uint64 `json:"money"`
+	Online         bool   `json:"online"`
+	LastSeenUnix   int64  `json:"last_seen_unix,omitempty"`
+	PartsCount     int    `json:"parts_count"`
+	GrownParts     int    `json:"grown_parts"`
+	KeyItemsCount  int    `json:"key_items_count"`
+	NoticesCount   int    `json:"notices_count"`
+	ClaimedRewards int    `json:"claimed_rewards"`
+	InventoryCap   int    `json:"inventory_cap"`
 }
 
 type AdminTeamInfo struct {
@@ -1695,20 +1704,7 @@ func (s *Server) AdminDetail() AdminWorldDetail {
 	}
 	pilots := make([]AdminPilotInfo, 0, len(s.players))
 	for k, p := range s.players {
-		tname, _ := s.teamNameAndTagLocked(p.info.F3)
-		name := string(p.info.F2)
-		if name == "" {
-			name = k
-		}
-		pilots = append(pilots, AdminPilotInfo{
-			ID:           p.info.F1,
-			OnlineID:     name,
-			TeamID:       p.info.F3,
-			TeamName:     tname,
-			Money:        p.money,
-			Online:       onlineMap[k],
-			LastSeenUnix: p.lastSeenUnix,
-		})
+		pilots = append(pilots, s.buildAdminPilotInfoLocked(k, p, onlineMap[k]))
 	}
 	sort.Slice(pilots, func(i, j int) bool {
 		if pilots[i].Online != pilots[j].Online {
@@ -1772,6 +1768,9 @@ func (s *Server) AdminDetail() AdminWorldDetail {
 		DataDir:         s.cfg.DataDir,
 		GateAddr:        gateStr,
 		GameAddr:        gameStr,
+		Catalog:         s.adminShopCatalogSummaryLocked(),
+		WelcomePages:    s.adminWelcomePagesLocked(now),
+		JunkShop:        s.adminJunkShopLocked(),
 		Pilots:          pilots,
 		Teams:           teams,
 		Conquest:        conquest,

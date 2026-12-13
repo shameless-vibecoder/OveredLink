@@ -630,6 +630,116 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 		s.logEvent("world", "warn", "Reset all Conquest territories to NPC control")
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "backup": bak})
 	})
+	mux.HandleFunc("/admin/v1/world/pilots/money", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Pilot string `json:"pilot"`
+			Money uint64 `json:"money"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		pinfo, err := s.cfg.World.AdminSetPilotMoney(req.Pilot, req.Money)
+		if err != nil {
+			code := http.StatusBadRequest
+			if strings.Contains(err.Error(), "not found") {
+				code = http.StatusNotFound
+			}
+			writeAdminJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("world", "warn", fmt.Sprintf("Set World pilot %s (#%d) balance -> %d Au", pinfo.OnlineID, pinfo.ID, pinfo.Money))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "pilot": pinfo})
+	})
+	mux.HandleFunc("/admin/v1/world/pilots/kick", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Pilot string `json:"pilot"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		kicked, err := s.cfg.World.AdminKickWorldSession(req.Pilot)
+		if err != nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("world", "warn", fmt.Sprintf("Kicked World session(s) for pilot %q (%d dropped)", req.Pilot, kicked))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "pilot": req.Pilot, "kicked": kicked})
+	})
+	mux.HandleFunc("/admin/v1/world/notices/send", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Pilot string `json:"pilot"`
+			Type  uint32 `json:"type"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		delivered, err := s.cfg.World.AdminSendNotice(req.Pilot, req.Type)
+		if err != nil {
+			code := http.StatusBadRequest
+			if strings.Contains(err.Error(), "not found") {
+				code = http.StatusNotFound
+			}
+			writeAdminJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		targetLabel := strings.TrimSpace(req.Pilot)
+		if targetLabel == "" {
+			targetLabel = "all"
+		}
+		s.logEvent("world", "info", fmt.Sprintf("Queued Team News notice #%d -> %s (%d pilot(s))", req.Type, targetLabel, delivered))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "type": req.Type, "target": targetLabel, "delivered": delivered})
+	})
+	mux.HandleFunc("/admin/v1/world/junk/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			LineupID uint32 `json:"lineup_id"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		if err := s.cfg.World.AdminDeleteJunkListing(req.LineupID); err != nil {
+			code := http.StatusBadRequest
+			if strings.Contains(err.Error(), "not found") {
+				code = http.StatusNotFound
+			}
+			writeAdminJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("world", "warn", fmt.Sprintf("Removed Junk Shop listing #%d", req.LineupID))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_lineup_id": req.LineupID})
+	})
+	mux.HandleFunc("/admin/v1/world/junk/clear", func(w http.ResponseWriter, r *http.Request) {
+		var dummy map[string]any
+		if !decodeAdminBody(w, r, &dummy) {
+			return
+		}
+		if s.cfg.World == nil {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "world server not enabled"})
+			return
+		}
+		n, err := s.cfg.World.AdminClearJunkShop()
+		if err != nil {
+			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.logEvent("world", "warn", fmt.Sprintf("Cleared Used/Junk Shop (%d listing(s) removed)", n))
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": n})
+	})
 
 	// ---- Backups ----
 	mux.HandleFunc("/admin/v1/backups", func(w http.ResponseWriter, r *http.Request) {
@@ -672,6 +782,37 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 		}
 		s.logEvent("admin", "info", fmt.Sprintf("Created atomic World backup: %s", filepath.Base(path)))
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
+	})
+	mux.HandleFunc("/admin/v1/backup/verify", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if !decodeAdminBody(w, r, &req) {
+			return
+		}
+		want := strings.TrimSpace(req.Name)
+		if want == "" || !strings.HasSuffix(want, ".tar.gz") {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "select a .tar.gz full snapshot archive to verify"})
+			return
+		}
+		var targetPath string
+		for _, bk := range s.listBackups() {
+			if bk.Name == want {
+				targetPath = bk.Path
+				break
+			}
+		}
+		if targetPath == "" {
+			writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": fmt.Sprintf("snapshot %q not found", want)})
+			return
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(snapshotCallTimeout))
+		man, err := backup.Verify(targetPath)
+		if err != nil {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "name": want, "error": err.Error()})
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "name": want, "manifest": man})
 	})
 
 	// ---- RPCN DB Accounts ----
@@ -776,7 +917,7 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "active": !ann.IsExpiredAt(time.Now().UTC()), "announcement": ann})
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "active": !ann.IsExpiredAt(time.Now().UTC()), "announcement": ann, "world_welcome_bridged": s.cfg.World != nil})
 	})
 	mux.HandleFunc("/admin/v1/motd/clear", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{}
@@ -791,7 +932,7 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": true})
+		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": true, "world_welcome_bridged": s.cfg.World != nil})
 	})
 
 	// ---- Logs ----

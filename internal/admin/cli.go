@@ -211,9 +211,13 @@ Usage:
   overedlink admin status                          Show live server health overview
   overedlink admin rooms list|close <id>           Manage Independent relay lobbies
   overedlink admin pilots list|kick|ban|unban|bans Manage relay pilots & bans
-  overedlink admin world status                    Show World Mode details
+  overedlink admin world status                    Show World Mode details & catalog status
   overedlink admin world season advance [--reset-territories] | set-days <1..365>
   overedlink admin world boss list | set <auto|all|1..6> | weekend <on|off> | publish <on|off>
+  overedlink admin world pilots list | set-money <pilot|id> <au> | kick <pilot|id>
+  overedlink admin world notices codes | send <all|pilot|id> <code:1000..2004>
+  overedlink admin world welcome                   Preview live in-game @Welcome (RPC 1093) pages
+  overedlink admin world junk list | delete <lineup_id> | clear
   overedlink admin world teams list | delete <team_id>
   overedlink admin world territories list | set <block_id> <team_id> | reset
   overedlink admin backup list | create [dest.json]   List backups / write a World state JSON now
@@ -468,6 +472,11 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 				d.Conquest.ClaimedBlocks, d.Conquest.TotalBlocks, d.Conquest.Contested)
 			fmt.Fprintf(opts.stdout, "Bosses      : override=%s weekend_surge=%v publish_rpc1131=%v\n",
 				nonEmptyStr(d.BossOverride.Mode, "auto"), d.AllBossWeekend, d.PublishBosses)
+			fmt.Fprintf(opts.stdout, "Shop Catalog: loaded=%v parts=%d (+%d OW) keys=%d exp=%d meta=%d clears=%d subquests=%d npc_mercs=%d cannons=%d\n",
+				d.Catalog.Loaded, d.Catalog.Parts, d.Catalog.RewardParts, d.Catalog.KeyItems, d.Catalog.ExpansionTiers,
+				d.Catalog.MetaAchievements, d.Catalog.MissionClears, d.Catalog.SubQuests, d.Catalog.NPCMercs, d.Catalog.DefenseCannons)
+			fmt.Fprintf(opts.stdout, "Junk & News : %d Used/Junk Shop listing(s), %d active @Welcome page(s)\n",
+				len(d.JunkShop), len(d.WelcomePages))
 		})
 	}
 	switch args[0] {
@@ -664,8 +673,206 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			return emitResult(opts, raw, func() { fmt.Fprintln(opts.stdout, "Reset all Conquest territories to NPC control.") })
 		}
 		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world territories list | set <block_id> <team_id> | reset"}
+	case "pilots":
+		if len(args) < 2 || args[1] == "list" {
+			var resp struct {
+				Enabled bool                   `json:"enabled"`
+				Detail  world.AdminWorldDetail `json:"detail"`
+			}
+			raw, err := cli.DoJSON("GET", "/admin/v1/world", nil, &resp)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() {
+				if len(resp.Detail.Pilots) == 0 {
+					fmt.Fprintln(opts.stdout, "No World Mode pilots registered.")
+					return
+				}
+				for _, p := range resp.Detail.Pilots {
+					team := "-"
+					if p.TeamID != 0 {
+						team = fmt.Sprintf("#%d %s", p.TeamID, p.TeamName)
+					}
+					fmt.Fprintf(opts.stdout, "#%-4d %-3s %-16s team=%-18s %9d Au  parts=%d(%d grown) keys=%d cap=%d notices=%d\n",
+						p.ID, boolLabel(p.Online, "ON", "off"), p.OnlineID, team, p.Money,
+						p.PartsCount, p.GrownParts, p.KeyItemsCount, p.InventoryCap, p.NoticesCount)
+				}
+			})
+		}
+		switch args[1] {
+		case "set-money", "money":
+			if len(args) < 4 {
+				return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world pilots set-money <pilot|id> <amount>"}
+			}
+			amt, err := strconv.ParseUint(args[3], 10, 64)
+			if err != nil {
+				return &CLIError{Code: ExitUsage, Msg: "amount must be a non-negative integer (0..999999999)"}
+			}
+			if err := confirmDestructive(opts, fmt.Sprintf("set World pilot %q balance to %d Au", args[2], amt)); err != nil {
+				if ce, ok := err.(*CLIError); ok && ce.Code == ExitOK {
+					return nil
+				}
+				return err
+			}
+			var out struct {
+				Pilot world.AdminPilotInfo `json:"pilot"`
+			}
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/pilots/money", map[string]any{"pilot": args[2], "money": amt}, &out)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() {
+				fmt.Fprintf(opts.stdout, "Set World pilot %s (#%d) balance -> %d Au.\n", out.Pilot.OnlineID, out.Pilot.ID, out.Pilot.Money)
+			})
+		case "kick":
+			if len(args) < 3 {
+				return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world pilots kick <pilot|id>"}
+			}
+			if err := confirmDestructive(opts, fmt.Sprintf("kick active World session(s) for pilot %q", args[2])); err != nil {
+				if ce, ok := err.(*CLIError); ok && ce.Code == ExitOK {
+					return nil
+				}
+				return err
+			}
+			var out struct {
+				Kicked int `json:"kicked"`
+			}
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/pilots/kick", map[string]any{"pilot": args[2]}, &out)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() {
+				fmt.Fprintf(opts.stdout, "Dropped %d active World session(s) for %q.\n", out.Kicked, args[2])
+			})
+		default:
+			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world pilots list | set-money <pilot|id> <au> | kick <pilot|id>"}
+		}
+	case "notices", "notice":
+		if len(args) < 2 || args[1] == "codes" || args[1] == "list" {
+			codes := world.RetailNoticeCodes()
+			raw, _ := json.Marshal(map[string]any{"codes": codes})
+			return emitResult(opts, raw, func() {
+				fmt.Fprintln(opts.stdout, "Retail ACV Team News / @SystemMsg Notice Codes (RPC 1064):")
+				for _, c := range codes {
+					fmt.Fprintf(opts.stdout, "  %-5d %s\n", c.Code, c.Description)
+				}
+			})
+		}
+		if args[1] == "send" && len(args) >= 4 {
+			target := strings.TrimSpace(args[2])
+			code, err := strconv.ParseUint(args[3], 10, 32)
+			if err != nil || code == 0 {
+				return &CLIError{Code: ExitUsage, Msg: "provide a valid numeric retail notice code (run `overedlink admin world notices codes`)"}
+			}
+			if strings.EqualFold(target, "all") {
+				if err := confirmDestructive(opts, fmt.Sprintf("broadcast Team News notice #%d to ALL registered World pilots", code)); err != nil {
+					if ce, ok := err.(*CLIError); ok && ce.Code == ExitOK {
+						return nil
+					}
+					return err
+				}
+			} else if opts.dryRun {
+				fmt.Fprintf(opts.stdout, "[DRY-RUN] Would send Team News notice #%d to %q\n", code, target)
+				return nil
+			}
+			var out struct {
+				Delivered int `json:"delivered"`
+			}
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/notices/send", map[string]any{"pilot": target, "type": uint32(code)}, &out)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() {
+				fmt.Fprintf(opts.stdout, "Queued Team News notice #%d -> %s (%d pilot(s)).\n", code, target, out.Delivered)
+			})
+		}
+		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world notices codes | send <all|pilot|id> <code:1000..2004>"}
+	case "welcome":
+		var resp struct {
+			Enabled bool                   `json:"enabled"`
+			Detail  world.AdminWorldDetail `json:"detail"`
+		}
+		raw, err := cli.DoJSON("GET", "/admin/v1/world", nil, &resp)
+		if err != nil {
+			return err
+		}
+		return emitResult(opts, raw, func() {
+			if !resp.Enabled {
+				fmt.Fprintln(opts.stdout, "World Mode is disabled on this server.")
+				return
+			}
+			fmt.Fprintf(opts.stdout, "Active in-game @Welcome carousel (RPC 1093): %d page(s)\n", len(resp.Detail.WelcomePages))
+			for i, pg := range resp.Detail.WelcomePages {
+				img := ""
+				if pg.ImageID > 0 {
+					img = fmt.Sprintf(" [PNG #%d]", pg.ImageID)
+				}
+				fmt.Fprintf(opts.stdout, "\n--- Page %d: %s%s ---\n%s\n", i+1, pg.Title, img, pg.Body)
+			}
+		})
+	case "junk", "junkshop":
+		if len(args) < 2 || args[1] == "list" {
+			var resp struct {
+				Enabled bool                   `json:"enabled"`
+				Detail  world.AdminWorldDetail `json:"detail"`
+			}
+			raw, err := cli.DoJSON("GET", "/admin/v1/world", nil, &resp)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() {
+				if len(resp.Detail.JunkShop) == 0 {
+					fmt.Fprintln(opts.stdout, "Used/Junk Shop pool is currently empty.")
+					return
+				}
+				for _, jl := range resp.Detail.JunkShop {
+					fmt.Fprintf(opts.stdout, "#%-4d pid=%-4d name=%-20q grow=%d/%d (T%d) creator=%-14s price=%7d Au  %s\n",
+						jl.LineupID, jl.PartsID, nonEmptyStr(jl.CustomName, "(stock)"),
+						jl.CurGrow, jl.MaxGrow, jl.GrowType, nonEmptyStr(jl.CreatorName, "-"),
+						jl.Price, fmtAgeUnix(jl.ListedUnix))
+				}
+			})
+		}
+		switch args[1] {
+		case "delete", "rm", "remove":
+			if len(args) < 3 {
+				return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world junk delete <lineup_id>"}
+			}
+			id, err := strconv.ParseUint(args[2], 10, 32)
+			if err != nil || id == 0 {
+				return &CLIError{Code: ExitUsage, Msg: "provide a valid numeric lineup ID"}
+			}
+			if err := confirmDestructive(opts, fmt.Sprintf("remove Used/Junk Shop listing #%d", id)); err != nil {
+				if ce, ok := err.(*CLIError); ok && ce.Code == ExitOK {
+					return nil
+				}
+				return err
+			}
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/junk/delete", map[string]any{"lineup_id": uint32(id)}, nil)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Removed Used/Junk Shop listing #%d.\n", id) })
+		case "clear":
+			if err := confirmDestructive(opts, "clear ALL Used/Junk Shop listings"); err != nil {
+				if ce, ok := err.(*CLIError); ok && ce.Code == ExitOK {
+					return nil
+				}
+				return err
+			}
+			var out struct {
+				Removed int `json:"removed"`
+			}
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/junk/clear", map[string]any{}, &out)
+			if err != nil {
+				return err
+			}
+			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Cleared Used/Junk Shop (%d listing(s) removed).\n", out.Removed) })
+		default:
+			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world junk list | delete <lineup_id> | clear"}
+		}
 	default:
-		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world status|season|boss|teams|territories"}
+		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world status|season|boss|pilots|notices|welcome|junk|teams|territories"}
 	}
 }
 
