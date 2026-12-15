@@ -309,6 +309,188 @@ func (s *Server) AdminDeleteJunkListing(lineupID uint32) error {
 	return nil
 }
 
+// ResetPlayerResult summarizes a server-side World Mode player reset performed
+// before force-uploading a local GPROG.DAT save.
+type ResetPlayerResult struct {
+	Existed        bool   `json:"existed"`
+	OnlineID       string `json:"online_id"`
+	PrevPlayerID   uint32 `json:"prev_player_id,omitempty"`
+	PrevMoney      uint64 `json:"prev_money,omitempty"`
+	PrevPartsCount int    `json:"prev_parts_count,omitempty"`
+	PrevGrownParts int    `json:"prev_grown_parts,omitempty"`
+	PrevTeamName   string `json:"prev_team_name,omitempty"`
+	TeamDissolved  bool   `json:"team_dissolved,omitempty"`
+	KickedSessions int    `json:"kicked_sessions,omitempty"`
+	BackupTaken    bool   `json:"backup_taken,omitempty"`
+}
+
+// ResetPlayerForUpload removes a pilot's server-side World Mode record so the
+// retail ACV client receives RPC 1001 USER_NOT_FOUND (0x1C) on next connect and
+// runs its native offline-to-online upload (1073 -> 1145 -> 1144 -> 1109) from
+// the player's chosen local GPROG.DAT. A pre-reset world backup snapshot is
+// written automatically when disk persistence is enabled.
+func (s *Server) ResetPlayerForUpload(target string) (ResetPlayerResult, error) {
+	clean := cleanIdentity([]byte(target))
+	if clean == "" {
+		return ResetPlayerResult{}, fmt.Errorf("invalid pilot identity")
+	}
+
+	// Best-effort pre-reset snapshot before mutating live state.
+	backupTaken := false
+	s.mu.Lock()
+	hasPlayer := s.lookupPlayer(clean) != nil
+	dataDir := s.cfg.DataDir
+	s.mu.Unlock()
+	if !hasPlayer {
+		return ResetPlayerResult{Existed: false, OnlineID: clean}, nil
+	}
+	if dataDir != "" {
+		if _, berr := s.AdminBackup(""); berr == nil {
+			backupTaken = true
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key, p := s.lookupAdminPilotLocked(clean)
+	if p == nil {
+		return ResetPlayerResult{Existed: false, OnlineID: clean}, nil
+	}
+
+	pid := p.info.F1
+	prevName := string(p.info.F2)
+	if prevName == "" {
+		prevName = clean
+	}
+	prevTeamID := p.info.F3
+	prevTeamName, _ := s.teamNameAndTagLocked(prevTeamID)
+	grown := 0
+	for _, it := range p.items {
+		if it.CurGrow > 0 {
+			grown++
+		}
+	}
+
+	// 1. Kick any live World UDP session for this identity.
+	kicked := 0
+	for sid, ss := range s.sessions {
+		if ss != nil && strings.EqualFold(ss.identity, key) {
+			s.deleteSessionLocked(sid, ss)
+			kicked++
+		}
+	}
+
+	// 2. Remove from team (promoting a new leader or dissolving if last member).
+	tid, rollbackTeam := s.removePlayerFromTeamLocked(p)
+	teamDissolved := tid != 0 && s.teams[tid].F1 == 0
+	var clearedTerritories []TerritoryBlock
+	if teamDissolved {
+		for _, b := range s.territories {
+			if b != nil && (b.OwnerTeamID == tid || b.LockedByTeamID == tid) {
+				clearedTerritories = append(clearedTerritories, *b)
+				if b.OwnerTeamID == tid {
+					b.OwnerTeamID = 0
+					b.Durability = defaultBlockDurability
+					b.HasCustomDefense = false
+					s.clearLandBlobLocked(b.ID)
+				}
+				if b.LockedByTeamID == tid {
+					b.LockedByTeamID = 0
+					b.LockExpiresUnix = 0
+				}
+			}
+		}
+	}
+
+	// 3. Remove player from maps, mercenary tables, junk pool, pending team requests, and UGC ownership.
+	prevMercListing := s.mercenaries[pid]
+	prevMercProfile := s.mercProfiles[pid]
+	prevJunk := append([]JunkListing(nil), s.junkPool...)
+	var ownedUGCs []uint64
+	for ugcID, owner := range s.ugcOwners {
+		if owner == pid {
+			ownedUGCs = append(ownedUGCs, ugcID)
+		}
+	}
+
+	delete(s.players, key)
+	delete(s.playersByID, pid)
+	delete(s.mercenaries, pid)
+	delete(s.mercProfiles, pid)
+	if len(s.junkPool) > 0 {
+		kept := s.junkPool[:0]
+		for _, jl := range s.junkPool {
+			if !strings.EqualFold(jl.Part.CreatorPSN, prevName) {
+				kept = append(kept, jl)
+			}
+		}
+		s.junkPool = kept
+	}
+	for _, ex := range s.teamExtras {
+		if ex == nil {
+			continue
+		}
+		ex.JoinRequests = removeUint32Slice(ex.JoinRequests, pid)
+		ex.ApprovedApplicants = removeUint32Slice(ex.ApprovedApplicants, pid)
+		if ex.JoinVotes != nil {
+			delete(ex.JoinVotes, pid)
+		}
+		if ex.Comments != nil {
+			delete(ex.Comments, pid)
+		}
+		if ex.KickVoteTarget == pid {
+			ex.KickVoteTarget = 0
+		}
+	}
+	for _, ugcID := range ownedUGCs {
+		delete(s.ugcOwners, ugcID)
+		delete(s.ugcMemBlobs, ugcID)
+		s.queueDeleteBlob64Locked("ugc", ugcID)
+	}
+	s.queueDeleteBlobLocked("emblems", pid)
+	s.queueDeleteBlobLocked("acdata", pid)
+
+	if err := s.persistStateWhileUnlocking(); err != nil {
+		s.players[key] = p
+		s.playersByID[pid] = p
+		if prevMercListing != nil {
+			s.mercenaries[pid] = prevMercListing
+		}
+		if prevMercProfile != nil {
+			s.mercProfiles[pid] = prevMercProfile
+		}
+		s.junkPool = prevJunk
+		for _, ugcID := range ownedUGCs {
+			s.ugcOwners[ugcID] = pid
+		}
+		for _, tb := range clearedTerritories {
+			cp := tb
+			s.territories[tb.ID] = &cp
+		}
+		if rollbackTeam != nil {
+			rollbackTeam()
+		}
+		return ResetPlayerResult{}, err
+	}
+
+	s.cfg.Logger.Printf("world: reset player %q (pid=%d money=%d parts=%d grown=%d team=%q dissolved=%v backup=%v)",
+		prevName, pid, p.money, len(p.items), grown, prevTeamName, teamDissolved, backupTaken)
+
+	return ResetPlayerResult{
+		Existed:        true,
+		OnlineID:       prevName,
+		PrevPlayerID:   pid,
+		PrevMoney:      p.money,
+		PrevPartsCount: len(p.items),
+		PrevGrownParts: grown,
+		PrevTeamName:   prevTeamName,
+		TeamDissolved:  teamDissolved,
+		KickedSessions: kicked,
+		BackupTaken:    backupTaken,
+	}, nil
+}
+
 // AdminClearJunkShop purges all listings from the public Used/Junk Shop (shop_id=2).
 func (s *Server) AdminClearJunkShop() (int, error) {
 	s.mu.Lock()

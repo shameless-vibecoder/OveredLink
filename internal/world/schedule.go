@@ -70,12 +70,15 @@ type TeamSummary struct {
 
 // PilotCardSummary is a public read-only summary for shareable pilot cards.
 type PilotCardSummary struct {
-	Found    bool   `json:"found"`
-	Pilot    string `json:"pilot"`
-	TeamID   uint32 `json:"team_id,omitempty"`
-	TeamName string `json:"team_name,omitempty"`
-	TeamTag  string `json:"team_tag,omitempty"`
-	Online   bool   `json:"online"`
+	Found        bool   `json:"found"`
+	Pilot        string `json:"pilot"`
+	TeamID       uint32 `json:"team_id,omitempty"`
+	TeamName     string `json:"team_name,omitempty"`
+	TeamTag      string `json:"team_tag,omitempty"`
+	Online       bool   `json:"online"`
+	PartsCount   int    `json:"parts_count,omitempty"`
+	GrownParts   int    `json:"grown_parts,omitempty"`
+	LastSeenUnix int64  `json:"last_seen_unix,omitempty"`
 }
 
 // WorldStatus is exported to /api/world/status and /api/stats.
@@ -614,11 +617,20 @@ func (s *Server) LookupPilotCard(name string) PilotCardSummary {
 	if p == nil {
 		return PilotCardSummary{Found: false, Pilot: clean, Online: online}
 	}
+	grown := 0
+	for _, it := range p.items {
+		if it.CurGrow > 0 {
+			grown++
+		}
+	}
 	card := PilotCardSummary{
-		Found:  true,
-		Pilot:  string(p.info.F2),
-		TeamID: p.info.F3,
-		Online: online,
+		Found:        true,
+		Pilot:        string(p.info.F2),
+		TeamID:       p.info.F3,
+		Online:       online,
+		PartsCount:   len(p.items),
+		GrownParts:   grown,
+		LastSeenUnix: p.lastSeenUnix,
 	}
 	if card.Pilot == "" {
 		card.Pilot = clean

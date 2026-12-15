@@ -245,6 +245,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		cfg.WorldStatusFn = func() any { return ws.StatusSnapshot() }
 		cfg.WorldTerritoriesFn = func() any { return ws.TerritoriesSnapshot() }
 		cfg.PilotLookupFn = func(name string) any { return ws.LookupPilotCard(name) }
+		cfg.WorldResetPlayerFn = func(username string) (any, error) { return ws.ResetPlayerForUpload(username) }
 		cfg.WorldPubKeyPEM = world.PublicKeyPEM(&priv.PublicKey)
 		pubHost := strings.TrimSpace(*worldPublicHost)
 		if pubHost == "" {

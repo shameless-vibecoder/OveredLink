@@ -1656,4 +1656,92 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/rpcn/friends/remove", func(w http.ResponseWriter, r *http.Request) {
 		handleFriendMutation(w, r, rpcnCmdRemoveFriend)
 	})
+
+	mux.HandleFunc("/api/rpcn/world/reset-save", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username        string `json:"username"`
+			Password        string `json:"password"`
+			ConfirmUsername string `json:"confirm_username"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		if s.cfg.WorldResetPlayerFn == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "World Mode is not enabled on this server"})
+			return
+		}
+		req.Username = strings.TrimSpace(req.Username)
+		req.ConfirmUsername = strings.TrimSpace(req.ConfirmUsername)
+		if !validRPCNUsername(req.Username) || !validRPCNPassword(req.Password) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter your valid callsign and password"})
+			return
+		}
+		if !strings.EqualFold(req.Username, req.ConfirmUsername) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Confirmation callsign does not match account"})
+			return
+		}
+		if s.rpcnWeb.isUserLocked(req.Username) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many failed attempts — wait a few minutes"})
+			return
+		}
+		if !s.rpcnWeb.allowUser(req.Username) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many requests — wait a minute"})
+			return
+		}
+		attemptAuth := func(wirePass string) (byte, rpcnWebSession, int, string) {
+			body, encErr := rpcnEncodeCStrings(req.Username, wirePass, "")
+			if encErr != nil {
+				return 0, rpcnWebSession{}, http.StatusBadRequest, "Invalid characters in request"
+			}
+			if pCode, pSess, handled, pErr := s.rpcnPortalCall(r.Context(), "/login", body); handled {
+				if pErr != nil {
+					return 0, rpcnWebSession{}, http.StatusBadGateway, pErr.Error()
+				}
+				return pCode, pSess, 0, ""
+			}
+			c, rep, callErr := s.rpcnCall(r.Context(), rpcnCmdLogin, body)
+			if callErr != nil {
+				return 0, rpcnWebSession{}, http.StatusBadGateway, callErr.Error()
+			}
+			if c == 0 {
+				parsed, parseErr := parseRPCNLoginProfile(req.Username, rep)
+				if parseErr != nil {
+					return 0, rpcnWebSession{}, http.StatusBadGateway, "Failed verifying account"
+				}
+				return 0, parsed, 0, ""
+			}
+			return c, rpcnWebSession{}, 0, ""
+		}
+		derivedPass := deriveRPCNPassword(req.Password)
+		code, sess, errStatus, errMsg := attemptAuth(derivedPass)
+		if errStatus == 0 && code == 8 && req.Password != derivedPass {
+			code, sess, errStatus, errMsg = attemptAuth(req.Password)
+		}
+		if errStatus != 0 {
+			writeJSON(w, errStatus, map[string]any{"ok": false, "error": errMsg})
+			return
+		}
+		if code != 0 {
+			if code != 9 {
+				s.rpcnWeb.recordUserFailure(req.Username)
+			}
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": rpcnErrorText(code)})
+			return
+		}
+		s.rpcnWeb.clearUserFailures(req.Username)
+		target := sess.Username
+		if target == "" {
+			target = req.Username
+		}
+		res, err := s.cfg.WorldResetPlayerFn(target)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"result":  res,
+			"message": "Server World Mode record cleared. Launch ACV with your chosen local save to upload it cleanly.",
+		})
+	})
 }

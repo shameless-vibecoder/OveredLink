@@ -37,6 +37,7 @@ type Config struct {
 	WorldStatusFn          func() any
 	WorldTerritoriesFn     func() any
 	PilotLookupFn          func(name string) any
+	WorldResetPlayerFn     func(username string) (any, error)
 	WorldPubKeyPEM         []byte
 	WorldPublicHost        string
 	WorldGatePort          uint16

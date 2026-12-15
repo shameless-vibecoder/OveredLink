@@ -1156,3 +1156,158 @@ func TestClientReleaseEndpoint(t *testing.T) {
 		t.Fatalf("invalid tag should fallback, got %+v", got4)
 	}
 }
+
+func TestRPCNWorldResetSaveEndpoint(t *testing.T) {
+	const rawPass = "Hunter2!"
+	wantDerived := deriveRPCNPassword(rawPass)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(99),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				var ver [4]byte
+				binary.LittleEndian.PutUint32(ver[:], rpcnProtoVersion)
+				if err := writeFakePacket(c, rpcnPktServerInfo, 0, 0, ver[:]); err != nil {
+					return
+				}
+				for {
+					pt, cmd, id, payload, err := rpcnReadPacket(c)
+					if err != nil || pt != rpcnPktRequest {
+						return
+					}
+					parts := bytes.Split(bytes.TrimSuffix(payload, []byte{0}), []byte{0})
+					strAt := func(i int) string {
+						if i < len(parts) {
+							return string(parts[i])
+						}
+						return ""
+					}
+					if cmd == rpcnCmdTerminate {
+						return
+					}
+					if cmd == rpcnCmdLogin {
+						user, pass := strAt(0), strAt(1)
+						if user != "Gilgamesh" || pass != wantDerived {
+							_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{8})
+							continue
+						}
+						var b bytes.Buffer
+						b.WriteByte(0)
+						b.WriteString(user)
+						b.WriteByte(0)
+						b.WriteString("https://overed.link/avatar.png")
+						b.WriteByte(0)
+						_ = binary.Write(&b, binary.LittleEndian, int64(42))
+						for range 4 {
+							_ = binary.Write(&b, binary.LittleEndian, uint32(0))
+						}
+						_ = writeFakePacket(c, rpcnPktReply, cmd, id, b.Bytes())
+						continue
+					}
+					_ = writeFakePacket(c, rpcnPktReply, cmd, id, []byte{0})
+				}
+			}(c)
+		}
+	}()
+
+	var resetCalledWith string
+	cfg := DefaultConfig()
+	cfg.DataDir = t.TempDir()
+	cfg.RPCNAddr = ln.Addr().String()
+	cfg.RPCNInsecureTLS = true
+	cfg.WorldResetPlayerFn = func(username string) (any, error) {
+		resetCalledWith = username
+		return map[string]any{"existed": true, "online_id": username, "prev_money": 234993}, nil
+	}
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	doReset := func(body map[string]string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/rpcn/world/reset-save", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "127.0.0.1:41900"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Mismatched confirm_username must reject 400.
+	if rec := doReset(map[string]string{
+		"username": "Gilgamesh", "password": rawPass, "confirm_username": "Other",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("mismatch confirm = %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Wrong password must reject 401 and NOT invoke WorldResetPlayerFn.
+	if rec := doReset(map[string]string{
+		"username": "Gilgamesh", "password": "WrongPassword", "confirm_username": "Gilgamesh",
+	}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad pass = %d, want 401 (%s)", rec.Code, rec.Body.String())
+	}
+	if resetCalledWith != "" {
+		t.Fatalf("reset called on bad password: %q", resetCalledWith)
+	}
+
+	// Valid native POST (no browser Origin/cookies) succeeds 200 and calls WorldResetPlayerFn.
+	rec := doReset(map[string]string{
+		"username": "Gilgamesh", "password": rawPass, "confirm_username": "gilgamesh",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid reset = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if resetCalledWith != "Gilgamesh" {
+		t.Fatalf("resetCalledWith = %q, want Gilgamesh", resetCalledWith)
+	}
+
+	// Disabled World Mode returns 503.
+	cfg2 := DefaultConfig()
+	cfg2.DataDir = t.TempDir()
+	cfg2.RPCNAddr = ln.Addr().String()
+	cfg2.RPCNInsecureTLS = true
+	srv2, err := New(cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]string{"username": "Gilgamesh", "password": rawPass, "confirm_username": "Gilgamesh"})
+	req := httptest.NewRequest(http.MethodPost, "/api/rpcn/world/reset-save", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:41901"
+	rec2 := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled world reset = %d, want 503", rec2.Code)
+	}
+}
