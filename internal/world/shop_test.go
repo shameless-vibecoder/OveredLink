@@ -779,3 +779,76 @@ func TestRPC1078ClientSlotCategoriesAndRPC1144LargeKeyItemSync(t *testing.T) {
 		t.Fatalf("1144 with 650 offline key items failed: %d", st)
 	}
 }
+
+func TestLoadStateNormalizesLegacyClientPartCategories(t *testing.T) {
+	dir := t.TempDir()
+	cat := &ShopCatalog{
+		Version: 1,
+		Parts: []ShopPartEntry{
+			{ShopID: 1, LineupID: 10, Category: 10, PartsID: 420, Price: 10000},
+			{ShopID: 1, LineupID: 12, Category: 12, PartsID: 600, Price: 10000},
+			{ShopID: 1, LineupID: 13, Category: 13, PartsID: 700, Price: 10000},
+		},
+	}
+	srv := newShopTestServer(t, dir, cat)
+	pid := registerPilotWithAu(t, srv, "LegacyPilot", 500000)
+
+	// Inject pre-1e7d4ae raw client slot categories (9=Recon, 14=Shoulder, 15/16=Hanger Arm)
+	// directly into persisted state, then restart the server and verify auto-repair.
+	srv.mu.Lock()
+	p := srv.players["legacypilot"]
+	p.items = []OwnedPart{
+		{ItemID: 10001, Category: 9, PartsID: 700, Price: 10000},  // Recon -> 13
+		{ItemID: 10002, Category: 14, PartsID: 600, Price: 10000}, // Shoulder -> 12
+		{ItemID: 10003, Category: 15, PartsID: 420, Price: 10000}, // Hanger R -> 10
+		{ItemID: 10004, Category: 16, PartsID: 420, Price: 10000}, // Hanger L -> 10
+		{ItemID: 10005, Category: 10, PartsID: 420, Price: 10000}, // Already valid ArmUnit -> 10
+	}
+	srv.junkPool = []JunkListing{
+		{LineupID: 1, Part: OwnedPart{ItemID: 10099, Category: 15, PartsID: 420, Price: 5000}},
+	}
+	srv.stateGen++
+	if err := srv.persistSnapshot(srv.snapshotPersistedStateLocked(), srv.stateGen); err != nil {
+		srv.mu.Unlock()
+		t.Fatalf("persist legacy snapshot: %v", err)
+	}
+	srv.mu.Unlock()
+	_ = srv.Close()
+
+	// Reload from disk.
+	srv2 := newShopTestServer(t, dir, cat)
+	defer srv2.Close()
+
+	st, body := callRPCTest(t, srv2, "LegacyPilot", 1029, RequestGetItemDataList{
+		F1: []uint64{10001, 10002, 10003, 10004, 10005},
+	})
+	_ = pid
+	if st != 0 {
+		t.Fatalf("1029 after reload failed: %d", st)
+	}
+	var list ItemDataList
+	if err := UnmarshalProto(body, &list); err != nil {
+		t.Fatalf("unmarshal 1029: %v", err)
+	}
+	want := map[uint64]uint32{
+		10001: 13,
+		10002: 12,
+		10003: 10,
+		10004: 10,
+		10005: 10,
+	}
+	if len(list.F1) != len(want) {
+		t.Fatalf("got %d items, want %d", len(list.F1), len(want))
+	}
+	for _, it := range list.F1 {
+		if it.F2 != want[it.F1] {
+			t.Fatalf("item %d got category %d, want %d", it.F1, it.F2, want[it.F1])
+		}
+	}
+	srv2.mu.Lock()
+	if len(srv2.junkPool) != 1 || srv2.junkPool[0].Part.Category != 10 {
+		srv2.mu.Unlock()
+		t.Fatalf("junk pool legacy category not normalized: %+v", srv2.junkPool)
+	}
+	srv2.mu.Unlock()
+}

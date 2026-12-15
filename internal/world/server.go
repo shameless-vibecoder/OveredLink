@@ -318,6 +318,15 @@ func New(cfg Config) (*Server, error) {
 		srv.bossOverride = normalizeBossOverride(loaded.BossOverride, srv.bossCatalog())
 		srv.headlines = append([]HeadlineEvent(nil), loaded.Headlines...)
 		srv.junkPool = cloneJunkPool(loaded.JunkPool)
+		repairedLegacyCats := false
+		for i := range srv.junkPool {
+			if !validPartCategory(srv.junkPool[i].Part.Category) {
+				if mapped, ok := clientPartCatToServer(srv.junkPool[i].Part.Category); ok {
+					srv.junkPool[i].Part.Category = mapped
+					repairedLegacyCats = true
+				}
+			}
+		}
 		for k, pp := range loaded.Players {
 			key := strings.ToLower(k)
 			money := pp.Money
@@ -327,6 +336,15 @@ func New(cfg Config) (*Server, error) {
 			money = clampMoney(money)
 			info := normalizeUserInfo(pp.Info)
 			info.F11 = money
+			items := cloneOwnedParts(pp.Items)
+			for i := range items {
+				if !validPartCategory(items[i].Category) {
+					if mapped, ok := clientPartCatToServer(items[i].Category); ok {
+						items[i].Category = mapped
+						repairedLegacyCats = true
+					}
+				}
+			}
 			p := &player{
 				info:                info,
 				money:               money,
@@ -334,7 +352,7 @@ func New(cfg Config) (*Server, error) {
 				lastMoneySyncTS:     pp.LastMoneySyncTS,
 				emblemUGC:           pp.EmblemUGC,
 				lastSeenUnix:        pp.LastSeenUnix,
-				items:               cloneOwnedParts(pp.Items),
+				items:               items,
 				keyItems:            cloneOwnedKeyItems(pp.KeyItems),
 				garageThemeID:       pp.GarageThemeID,
 				garagePropsMask:     pp.GaragePropsMask,
@@ -373,6 +391,10 @@ func New(cfg Config) (*Server, error) {
 			if blob := st.loadBlob("land", bid, maxLandDataBytes); len(blob) > 0 {
 				srv.landMemBlobs[bid] = blob
 			}
+		}
+		if repairedLegacyCats {
+			srv.stateGen++
+			_ = srv.persistSnapshot(srv.snapshotPersistedStateLocked(), srv.stateGen)
 		}
 	}
 	nowInit := time.Now().UTC()
