@@ -320,8 +320,11 @@ func TestArmUnitWeaponGrowthAllSixTiersAndArbitrationIdempotency(t *testing.T) {
 	srv2.arbitrations[7777] = &arbitrationSession{
 		key:            7777,
 		ownerPlayerID:  pid,
+		isAttacker:     true,
 		attackerTeamID: tm.F1,
 		areaID:         srv2.territories[blockID].AreaID,
+		districtID:     srv2.territories[blockID].DistrictID,
+		sectionID:      srv2.territories[blockID].SectionID,
 		blockID:        blockID,
 		started:        true,
 		expiresAt:      time.Now().UTC().Add(10 * time.Minute),
@@ -331,7 +334,10 @@ func TestArmUnitWeaponGrowthAllSixTiersAndArbitrationIdempotency(t *testing.T) {
 	arbReq := RequestRegisterArbitrationBattleResult{
 		F1:  pid,
 		F2:  7777,
-		F3:  1, // won -> captures NPC block!
+		F3:  tm.F1, // attackerTeamID
+		F4:  0,     // NPC defender
+		F5:  1,     // attacker WIN -> captures NPC block!
+		F6:  2,     // defender LOSE
 		F16: []uint64{wArb.F1},
 	}
 	if st, _ := callRPCTest(t, srv2, "Tuner", 1090, RequestCalcArbitrateBattleResult{F1: arbReq}); st != 0 {

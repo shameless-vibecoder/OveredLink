@@ -116,10 +116,11 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected lot result: %+v", lot)
 	}
 
-	// 3. Prepare -> Start -> Arbitrate capture of NPC block by Team A
+	// 3. Prepare -> Start -> Arbitrate capture of NPC block by Team A (binary-verified 1083/1090 fields)
 	var arbKey ArbitrationBattleSessionKey
 	if err := UnmarshalProto(call(sA, 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: uA.F1, F2: uA.F3, F3: 1, F4: true, F6: lot.F2, F7: lot.F3, F8: lot.F5,
+		F1: uA.F1, F2: uA.F3, F3: 1, F4: true,
+		F6: defaultConquestWorldID, F7: lot.F2, F8: lot.F3, F10: lot.F4, F11: lot.F5,
 	}), &arbKey); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,8 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 	var reward BattleRewardInfo
 	if err := UnmarshalProto(call(sA, 1090, RequestCalcArbitrateBattleResult{
 		F1: RequestRegisterArbitrationBattleResult{
-			F1: uA.F1, F2: arbKey.F1, F3: 1, F4: lot.F2, F5: lot.F3, F7: lot.F5, F8: uA.F3,
+			F1: uA.F1, F2: arbKey.F1, F3: uA.F3, F4: 0, F5: 1, F6: 2,
+			F7: defaultConquestWorldID, F8: lot.F2, F9: lot.F3, F10: lot.F4, F11: lot.F5,
 		},
 	}), &reward); err != nil {
 		t.Fatal(err)
@@ -140,13 +142,13 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("expected victory reward, got %+v", reward)
 	}
 
-	// Verify Team A now owns the territory (1087 F7=UpdateDateInfo, F14=DateTime) and 1088 DistrictRankingInfo F1=teamID
+	// Verify Team A now owns the territory (1087 F1=WorldID 13, F2=Area, F3=Dist, F4=Sec, F5=BlockID; F3/F4 req=offset/limit)
 	var own OwnTeamBlockInfoList
-	if err := UnmarshalProto(call(sA, 1087, RequestGetTeamOwnBlockInfoList{F1: uA.F1, F2: uA.F3, F3: 13}), &own); err != nil {
+	if err := UnmarshalProto(call(sA, 1087, RequestGetTeamOwnBlockInfoList{F1: uA.F1, F2: uA.F3, F3: 0, F4: 100}), &own); err != nil {
 		t.Fatal(err)
 	}
-	if len(own.F1) != 1 || own.F1[0].F4 != lot.F5 {
-		t.Fatalf("expected Team A to own block %d, got %+v", lot.F5, own.F1)
+	if len(own.F1) != 1 || own.F1[0].F1 != defaultConquestWorldID || own.F1[0].F5 != lot.F5 {
+		t.Fatalf("expected Team A to own block %d in world 13, got %+v", lot.F5, own.F1)
 	}
 	if own.F1[0].F7.F4.F1 < 2020 || own.F1[0].F14.F1 < 2020 {
 		t.Fatalf("OwnTeamBlockInfo F7(UpdateDateInfo)/F14(DateTime) not populated: F7=%+v F14=%+v", own.F1[0].F7, own.F1[0].F14)
@@ -174,38 +176,55 @@ func TestPhase3ConquestLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected headline article: %+v", articles.F1)
 	}
 
-	// 4. Custom Defense Layout: non-owner Team B rejected, owner Team A succeeds and persists
+	// 4. Custom Defense Layout (1059: F2=teamID, F3=worldID, F4=areaID, F5=sectionID, F6=blockID, F7=blob, F8=districtID)
 	defenseBlob := []byte("ACV-TURRET-LAYOUT-V1-TEST")
 	callExpectErr(sB, 1059, RequestUpdateBlockLandData{
-		F1: uB.F1, F2: 1, F3: lot.F2, F4: lot.F3, F5: 1, F6: lot.F5, F7: defenseBlob, F8: 450,
+		F1: uB.F1, F2: uB.F3, F3: defaultConquestWorldID, F4: lot.F2, F5: lot.F4, F6: lot.F5, F7: defenseBlob, F8: lot.F3,
 	})
 	call(sA, 1059, RequestUpdateBlockLandData{
-		F1: uA.F1, F2: 1, F3: lot.F2, F4: lot.F3, F5: 1, F6: lot.F5, F7: defenseBlob, F8: 450,
+		F1: uA.F1, F2: uA.F3, F3: defaultConquestWorldID, F4: lot.F2, F5: lot.F4, F6: lot.F5, F7: defenseBlob, F8: lot.F3,
 	})
 	var land BlockLandData
-	if err := UnmarshalProto(call(sB, 1058, RequestGetBlockLandData{F1: uB.F1, F2: 1, F3: lot.F2, F4: lot.F3, F5: 1, F6: lot.F5}), &land); err != nil {
+	if err := UnmarshalProto(call(sB, 1058, RequestGetBlockLandData{F1: uB.F1, F2: defaultConquestWorldID, F3: lot.F2, F4: lot.F3, F5: lot.F4, F6: lot.F5}), &land); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(land.F1, defenseBlob) {
 		t.Fatalf("defense blob mismatch: got %q", land.F1)
 	}
+	// Verify 1059 did NOT clobber DefensePoints with DistrictID (F8).
+	srv.mu.Lock()
+	if dp := srv.territories[lot.F5].DefensePoints; dp != 200 {
+		srv.mu.Unlock()
+		t.Fatalf("1059 clobbered DefensePoints=%d with districtID %d", dp, lot.F3)
+	}
+	srv.mu.Unlock()
 
-	// 5. Attack Mission Lot by Team B against Team A's block -> Defender Lot finds it!
+	// 5. Attack Mission Lot (1139) -> Attacker waits (1123 F2=true, 512B blob) -> Defender Lot (1138) matches!
 	var attLot AttackMissionBattleLotResult
 	if err := UnmarshalProto(call(sB, 1139, RequestAttackMissionBattleLot{
-		F1: uB.F1, F2: uB.F3, F4: lot.F2, F5: lot.F3, F7: lot.F5, F9: false,
+		F1: uB.F1, F2: uB.F3, F3: []uint32{uB.F1}, F4: defaultConquestWorldID, F5: lot.F2, F6: 1, F7: 4, F8: 1,
 	}), &attLot); err != nil {
 		t.Fatal(err)
 	}
-	if attLot.F8 != 0 || attLot.F4 != lot.F5 || !attLot.F6.F11 {
+	// Area 1 District 1 is owned by Team A (custom defense set); Area 1 Districts 2/3 are NPC.
+	// Attacking Team A's area with waiting Attacker registration pairs cleanly with Team A's 1138!
+	if attLot.F2 != defaultConquestWorldID || attLot.F3 != lot.F2 || attLot.F6.F1 == 0 {
 		t.Fatalf("unexpected attack lot result: %+v", attLot)
 	}
+	roomBlob := bytes.Repeat([]byte{0xA5}, matchingSessionBlobSize)
+	call(sB, 1123, RequestRegisterMatchingSession{
+		F1: 1, F2: true, F3: uB.F1, F4: 70001, F5: uB.F3,
+		F6: defaultConquestWorldID, F7: lot.F2, F11: roomBlob, F12: 4, F14: 1,
+	})
 	var defLot DefenderDecisiveBattleLotResult
-	if err := UnmarshalProto(call(sA, 1138, RequestDefenderDecisiveBattleLot{F1: uA.F1, F2: uA.F3}), &defLot); err != nil {
+	if err := UnmarshalProto(call(sA, 1138, RequestDefenderDecisiveBattleLot{
+		F1: uA.F1, F2: uA.F3, F3: defaultConquestWorldID, F4: lot.F2, F5: lot.F3, F6: lot.F4, F7: lot.F5, F8: 4,
+	}), &defLot); err != nil {
 		t.Fatal(err)
 	}
-	if !defLot.F1 || defLot.F6 != lot.F5 || defLot.F7 != uB.F3 {
-		t.Fatalf("expected defender lot for contested block %d, got %+v", lot.F5, defLot)
+	if !defLot.F1 || !bytes.Equal(defLot.F2, roomBlob) || defLot.F3 != defaultConquestWorldID || defLot.F4 != lot.F2 || defLot.F7 != lot.F5 {
+		t.Fatalf("expected defender lot match with 512B attacker blob for block %d, got F1=%v len=%d coords=(%d,%d,%d,%d,%d)",
+			lot.F5, defLot.F1, len(defLot.F2), defLot.F3, defLot.F4, defLot.F5, defLot.F6, defLot.F7)
 	}
 
 	// 6. Area Ranking (RPC 1119: F1=caller, F2=13, F3=areaID, F5=limit, F6=offset) puts Team A at rank 1
@@ -539,5 +558,171 @@ func TestRegisterBattleNormalResultMultiMember(t *testing.T) {
 	}
 	if len(fallback.F1) != 1 || fallback.F1[0].F1 != uHost.F1 || fallback.F1[0].F2 != uHost.F3 {
 		t.Fatalf("unexpected empty-F10 fallback: %+v", fallback.F1)
+	}
+}
+
+func TestPvPConquestMatchmakingAndArbitrationFullFlow(t *testing.T) {
+	key, err := LoadOrGenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             key,
+		DataDir:                t.TempDir(),
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	call := func(ss *session, rpcID uint32, req any) []byte {
+		t.Helper()
+		body, err := MarshalProto(req)
+		if err != nil {
+			t.Fatalf("marshal rpc %d: %v", rpcID, err)
+		}
+		srv.mu.Lock()
+		resp, _ := srv.dispatch(ss, RPC{ID: rpcID, Body: body})
+		srv.mu.Unlock()
+		b, err := ResponseBody(resp)
+		if err != nil {
+			t.Fatalf("rpc %d failed: %v", rpcID, err)
+		}
+		return b
+	}
+
+	sDef := &session{id: 10, identity: "DefHostPSN"}
+	sAtt := &session{id: 11, identity: "AttGuestPSN"}
+
+	var uDef, uAtt UserInfo
+	_ = UnmarshalProto(call(sDef, 1006, CreateTeam{F3: []byte("Defenders"), F4: []byte("DEF")}), &uDef)
+	_ = UnmarshalProto(call(sAtt, 1006, CreateTeam{F3: []byte("Attackers"), F4: []byte("ATT")}), &uAtt)
+
+	// Give Defenders ownership of Area 2 District 1 (block 21).
+	srv.mu.Lock()
+	srv.ensureTerritoriesInitializedLocked(time.Now().UTC())
+	blk := srv.territories[21]
+	blk.OwnerTeamID = uDef.F3
+	blk.Durability = defaultBlockDurability
+	srv.mu.Unlock()
+
+	// 1. Both hosts create BattleSessions via 1100 (F1=ownPID, F2=ownPSNOnlineID).
+	call(sDef, 1100, RequestCreateBattleSession{F1: uDef.F1, F2: []byte("DefHostPSN")})
+	call(sAtt, 1100, RequestCreateBattleSession{F1: uAtt.F1, F2: []byte("AttGuestPSN")})
+
+	// 2. Defender queues via 1138 (no attacker yet -> F1=false), then registers 1123 (F2=false, 512B blob).
+	var defPre DefenderDecisiveBattleLotResult
+	_ = UnmarshalProto(call(sDef, 1138, RequestDefenderDecisiveBattleLot{
+		F1: uDef.F1, F2: uDef.F3, F3: defaultConquestWorldID, F4: 2, F5: 1, F6: 1, F7: 21, F8: 4,
+	}), &defPre)
+	if defPre.F1 {
+		t.Fatalf("expected no match before attacker queues, got %+v", defPre)
+	}
+	defBlob := bytes.Repeat([]byte{0x5C}, matchingSessionBlobSize)
+	call(sDef, 1123, RequestRegisterMatchingSession{
+		F1: 1, F2: false, F3: uDef.F1, F4: 90001, F5: uDef.F3,
+		F6: defaultConquestWorldID, F7: 2, F8: 1, F9: 1, F10: 21, F11: defBlob, F12: 4, F14: 0,
+	})
+
+	// 3. Attacker calls 1139 (F5=Area 2, F8=1) -> instant PvP match (F1=4) with Defender's 512B blob!
+	var attMatch AttackMissionBattleLotResult
+	_ = UnmarshalProto(call(sAtt, 1139, RequestAttackMissionBattleLot{
+		F1: uAtt.F1, F2: uAtt.F3, F3: []uint32{uAtt.F1}, F4: defaultConquestWorldID, F5: 2, F6: 1, F7: 4, F8: 1,
+	}), &attMatch)
+	if attMatch.F1 != 4 || attMatch.F2 != 13 || attMatch.F3 != 2 || attMatch.F4 != 1 || attMatch.F5 != 1 ||
+		attMatch.F6.F1 != 21 || attMatch.F6.F2 != uDef.F3 || !bytes.Equal(attMatch.F7, defBlob) || attMatch.F8 != 0 {
+		t.Fatalf("1139 PvP match mismatch: F1=%d coords=(%d,%d,%d,%d) dyn=(%d,%d) blobLen=%d F8=%d",
+			attMatch.F1, attMatch.F2, attMatch.F3, attMatch.F4, attMatch.F5,
+			attMatch.F6.F1, attMatch.F6.F2, len(attMatch.F7), attMatch.F8)
+	}
+
+	// 4. Attacker locks Defender's BattleSession via 1101 (F1=Attacker's own PID, F2=Defender's PSN!).
+	// Must lock Defender's session, NOT Attacker's own session!
+	var lockRes LockBattleSessionResult
+	_ = UnmarshalProto(call(sAtt, 1101, RequestLockBattleSession{
+		F1: uAtt.F1, F2: []byte("DefHostPSN"),
+	}), &lockRes)
+	if !lockRes.F1 || lockRes.F2 == 0 {
+		t.Fatalf("1101 failed to lock DefHostPSN: %+v", lockRes)
+	}
+	srv.mu.Lock()
+	lockedSess := srv.battleSessions[lockRes.F2]
+	srv.mu.Unlock()
+	if lockedSess == nil || lockedSess.ownerPID != uDef.F1 {
+		t.Fatalf("1101 locked wrong session (owner=%v, want DefHost %d)", lockedSess, uDef.F1)
+	}
+
+	// 5. BOTH Attacker (F4=true) and Defender (F4=false) call 1083 with binary-accurate coordinates!
+	var attKey, defKey ArbitrationBattleSessionKey
+	_ = UnmarshalProto(call(sAtt, 1083, RequestRegisterArbitrationBattlePrepare{
+		F1: uAtt.F1, F2: uAtt.F3, F3: 1, F4: true,
+		F6: 13, F7: 2, F8: 1, F9: 1, F10: 1, F11: 21,
+	}), &attKey)
+	_ = UnmarshalProto(call(sDef, 1083, RequestRegisterArbitrationBattlePrepare{
+		F1: uDef.F1, F2: uDef.F3, F3: 1, F4: false,
+		F6: 13, F7: 2, F8: 1, F9: 1, F10: 1, F11: 21,
+	}), &defKey)
+	if attKey.F1 == 0 || defKey.F1 == 0 || attKey.F1 == defKey.F1 {
+		t.Fatalf("expected distinct arbitration keys, got att=%d def=%d", attKey.F1, defKey.F1)
+	}
+
+	// 6. Defender (room host!) calls 1085 with BOTH keys (F2=attKey, F3=defKey)!
+	call(sDef, 1085, RequestArbitrationBattleStart{
+		F1: uDef.F1, F2: attKey.F1, F3: defKey.F1,
+		F4: []PlayerInfoForArbitrationBattleStart{{F1: uAtt.F1, F2: 0}},
+		F5: []PlayerInfoForArbitrationBattleStart{{F1: uDef.F1, F2: 0}},
+	})
+
+	// 7. BOTH Attacker and Defender submit 1090 + 1086 (Attacker wins: F5=1, Defender loses: F6=2).
+	// Territory durability MUST drop ONCE (-500 -> 500), Attacker gets 25k/win, Defender gets 10k/loss!
+	attResReq := RequestRegisterArbitrationBattleResult{
+		F1: uAtt.F1, F2: attKey.F1, F3: uAtt.F3, F4: uDef.F3, F5: 1, F6: 2,
+		F7: 13, F8: 2, F9: 1, F10: 1, F11: 21, F12: 1,
+	}
+	defResReq := RequestRegisterArbitrationBattleResult{
+		F1: uDef.F1, F2: defKey.F1, F3: uAtt.F3, F4: uDef.F3, F5: 1, F6: 2,
+		F7: 13, F8: 2, F9: 1, F10: 1, F11: 21, F12: 1,
+	}
+	var attRew, defRew BattleRewardInfo
+	_ = UnmarshalProto(call(sAtt, 1090, RequestCalcArbitrateBattleResult{F1: attResReq}), &attRew)
+	call(sAtt, 1086, attResReq)
+	_ = UnmarshalProto(call(sDef, 1090, RequestCalcArbitrateBattleResult{F1: defResReq}), &defRew)
+	call(sDef, 1086, defResReq)
+	if !attRew.F22 || attRew.F5 != 25000 {
+		t.Fatalf("attacker reward mismatch: %+v", attRew)
+	}
+	if defRew.F22 || defRew.F5 != 10000 {
+		t.Fatalf("defender reward mismatch: %+v", defRew)
+	}
+	srv.mu.Lock()
+	gotDur := srv.territories[21].Durability
+	gotOwner := srv.territories[21].OwnerTeamID
+	gotLock := srv.territories[21].LockedByTeamID
+	srv.mu.Unlock()
+	if gotOwner != uDef.F3 || gotDur != defaultBlockDurability-attackerWinDamage || gotLock != 0 {
+		t.Fatalf("paired PvP arbitration mutated block wrong: owner=%d dur=%d lock=%d (want owner=%d dur=%d lock=0)",
+			gotOwner, gotDur, gotLock, uDef.F3, defaultBlockDurability-attackerWinDamage)
+	}
+
+	// 8. Invasion lot (1139 F8=2) with no defender waiting MUST return F1 in 1..4 (never 0 or >=5).
+	var invLot AttackMissionBattleLotResult
+	_ = UnmarshalProto(call(sAtt, 1139, RequestAttackMissionBattleLot{
+		F1: uAtt.F1, F2: uAtt.F3, F4: 13, F5: 3, F8: 2,
+	}), &invLot)
+	if invLot.F1 < 1 || invLot.F1 > 4 || invLot.F2 != 13 {
+		t.Fatalf("invasion lot returned invalid F1=%d (client asserts 1..4): %+v", invLot.F1, invLot)
+	}
+
+	// 9. Normal lot (1139 F8=1) against NPC-only Area 3 returns F1=5 (NPC battle) with F8>0.
+	var npcLot AttackMissionBattleLotResult
+	_ = UnmarshalProto(call(sAtt, 1139, RequestAttackMissionBattleLot{
+		F1: uAtt.F1, F2: uAtt.F3, F4: 13, F5: 3, F8: 1,
+	}), &npcLot)
+	if npcLot.F1 != 5 || npcLot.F2 != 13 || npcLot.F3 != 3 || npcLot.F8 == 0 {
+		t.Fatalf("NPC normal lot mismatch: %+v", npcLot)
 	}
 }

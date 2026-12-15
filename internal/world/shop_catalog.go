@@ -193,6 +193,38 @@ func validPartCategory(cat uint32) bool {
 	}
 }
 
+// clientPartCatToServer translates ACV's client slot/category enum (PartKey+0x00)
+// to server part category (0..6, 10..13), matching EBOOT table 0x01D134A0
+// (func_00442C6C). RPC 1078 (RequestBuyPlayerShopForParts.F4) sends the raw
+// client slot category (e.g. 9=Recon, 11/15/16=Left/Hanger Arm, 12/13=Overed,
+// 14=Shoulder) without translating through 0x01D134A0.
+func clientPartCatToServer(cat uint32) (uint32, bool) {
+	switch cat {
+	case 0, 1, 2, 3, 4, 5, 6:
+		return cat, true
+	case 9:
+		return 13, true // Recon
+	case 10, 11, 15, 16:
+		return 10, true // ArmUnit (R/L/Hanger R/Hanger L)
+	case 12, 13:
+		return 11, true // Back / Overed Weapon
+	case 14:
+		return 12, true // Shoulder Unit
+	default:
+		return 0, false
+	}
+}
+
+// shopCategoryMatches accepts either the server part category or any ACV client
+// slot category that maps to serverCat via EBOOT table 0x01D134A0.
+func shopCategoryMatches(reqCat, serverCat uint32) bool {
+	if reqCat == serverCat {
+		return true
+	}
+	mapped, ok := clientPartCatToServer(reqCat)
+	return ok && mapped == serverCat
+}
+
 func expectedPartRecordSize(cat uint32) int {
 	switch cat {
 	case 0:

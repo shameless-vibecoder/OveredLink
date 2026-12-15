@@ -804,3 +804,47 @@ func TestFSDPHeartbeatAndClose(t *testing.T) {
 		t.Fatalf("%d retries", retries)
 	}
 }
+
+func TestFSDPDupACKFlushesQueuedAndTickProbesZeroWindow(t *testing.T) {
+	// 1. Duplicate DataACK carrying a cumulative ACK + open window MUST immediately
+	// flush queued outbound packets instead of stalling until the 25s Keepalive.
+	c := NewFSDPConn(10)
+	peer := &fsdpPeer{seq: 20}
+	peer.open(t, c)
+	// Shrink peer capacity so SendRPC queues >1 packet behind the first in-flight packet.
+	c.mu.Lock()
+	c.peerCapacity = 1024
+	c.mu.Unlock()
+	big := RPC{ID: 0, Correlation: 7, Body: bytes.Repeat([]byte{0x42}, 2500)}
+	first, err := c.SendRPC(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 1 {
+		t.Fatalf("expected 1 initial packet under 1024B window, got %d", len(first))
+	}
+	// Client retransmits an old DataACK (distance==0) that acknowledges `first[0].Seq`
+	// and advertises Window=255 -> Handle MUST emit [ACK, next queued packet...].
+	dup := FSDPPacket{Seq: peer.seq, Ack: first[0].Seq, Type: DataACK, Window: 255, Payload: []byte{1}}
+	out, _, closed, err := c.Handle(dup)
+	if err != nil || closed {
+		t.Fatalf("dup DataACK: closed=%v err=%v", closed, err)
+	}
+	if len(out) < 2 || out[0].Type != ACK || (out[1].Type != ContinuationACK && out[1].Type != DataACK) {
+		t.Fatalf("dup DataACK failed to flush queued outbound packets: %+v", out)
+	}
+
+	// 2. When peerWindow == 0 with queued packets and nothing in flight, Tick() emits
+	// a Heartbeat zero-window probe after 1s rather than stalling forever.
+	c2 := NewFSDPConn(30)
+	peer2 := &fsdpPeer{seq: 40}
+	peer2.open(t, c2)
+	_, _, _, _ = c2.Handle(FSDPPacket{Seq: peer2.seq, Ack: peer2.ack, Type: ACK, Window: 0})
+	if sent, err := c2.SendRPC(RPC{ID: 0, Correlation: 8, Body: []byte("blocked")}); err != nil || len(sent) != 0 {
+		t.Fatalf("expected 0 packets sent under zero window, got %d err=%v", len(sent), err)
+	}
+	probe, done := c2.Tick(time.Now().Add(2 * time.Second))
+	if done || len(probe) != 1 || probe[0].Type != Heartbeat {
+		t.Fatalf("expected 1 Heartbeat zero-window probe from Tick, got done=%v out=%+v", done, probe)
+	}
+}

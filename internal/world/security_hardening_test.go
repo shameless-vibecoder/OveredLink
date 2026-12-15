@@ -93,20 +93,20 @@ func TestConquestArbitrationAuthorizationAndIdempotency(t *testing.T) {
 
 	// 2. Preparing on behalf of another team MUST fail.
 	if st, _ := callRPCTest(t, srv, "LeaderB", 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: uB.F1, F2: uA.F3, F3: 1, F4: true, F6: npc.F3, F7: npc.F4, F8: npc.F6,
+		F1: uB.F1, F2: uA.F3, F3: 1, F4: true, F6: 13, F7: npc.F3, F8: npc.F4, F10: npc.F5, F11: npc.F6,
 	}); st == 0 {
 		t.Fatal("RPC 1083 allowed preparing arbitration on behalf of another team")
 	}
 	// Teamless player cannot prepare arbitration.
 	if st, _ := callRPCTest(t, srv, "Solo", 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: 3, F2: 0, F3: 1, F4: true, F6: npc.F3, F7: npc.F4, F8: npc.F6,
+		F1: 3, F2: 0, F3: 1, F4: true, F6: 13, F7: npc.F3, F8: npc.F4, F10: npc.F5, F11: npc.F6,
 	}); st == 0 {
 		t.Fatal("RPC 1083 allowed teamless player to prepare arbitration")
 	}
 
 	// 3. LeaderA prepares arbitration properly; submitting before Start (1085) MUST fail.
 	st, body = callRPCTest(t, srv, "LeaderA", 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: uA.F1, F2: uA.F3, F3: 1, F4: true, F6: npc.F3, F7: npc.F4, F8: npc.F6,
+		F1: uA.F1, F2: uA.F3, F3: 1, F4: true, F6: 13, F7: npc.F3, F8: npc.F4, F10: npc.F5, F11: npc.F6,
 	})
 	if st != 0 {
 		t.Fatalf("valid 1083 failed: %d", st)
@@ -115,7 +115,7 @@ func TestConquestArbitrationAuthorizationAndIdempotency(t *testing.T) {
 	_ = UnmarshalProto(body, &arbA)
 
 	if st, _ := callRPCTest(t, srv, "LeaderA", 1086, RequestRegisterArbitrationBattleResult{
-		F1: uA.F1, F2: arbA.F1, F3: 1, F4: npc.F3, F5: npc.F4, F7: npc.F6, F8: uA.F3,
+		F1: uA.F1, F2: arbA.F1, F3: uA.F3, F4: 0, F5: 1, F6: 2, F7: 13, F8: npc.F3, F9: npc.F4, F10: npc.F5, F11: npc.F6,
 	}); st == 0 {
 		t.Fatal("RPC 1086 succeeded before arbitration battle was started (1085)")
 	}
@@ -137,23 +137,23 @@ func TestConquestArbitrationAuthorizationAndIdempotency(t *testing.T) {
 		t.Fatalf("1085 failed: %d", st)
 	}
 	if st, _ := callRPCTest(t, srv, "LeaderB", 1086, RequestRegisterArbitrationBattleResult{
-		F1: uB.F1, F2: arbA.F1, F3: 1, F4: npc.F3, F5: npc.F4, F7: npc.F6, F8: uB.F3,
+		F1: uB.F1, F2: arbA.F1, F3: uB.F3, F4: 0, F5: 1, F6: 2, F7: 13, F8: npc.F3, F9: npc.F4, F10: npc.F5, F11: npc.F6,
 	}); st == 0 {
 		t.Fatal("foreign pilot consumed LeaderA's arbitration")
 	}
 	if st, _ := callRPCTest(t, srv, "LeaderA", 1090, RequestCalcArbitrateBattleResult{
 		F1: RequestRegisterArbitrationBattleResult{
-			F1: uA.F1, F2: arbA.F1, F3: 1, F4: npc.F3, F5: npc.F4, F7: npc.F6, F8: uA.F3,
+			F1: uA.F1, F2: arbA.F1, F3: uA.F3, F4: 0, F5: 1, F6: 2, F7: 13, F8: npc.F3, F9: npc.F4, F10: npc.F5, F11: npc.F6,
 		},
 	}); st != 0 {
 		t.Fatalf("valid 1090 failed: %d", st)
 	}
 
-	// 4. Now LeaderB attacks TeamA's player-owned block (Durability=1000) and sends huge F10=0xFFFFFFFF.
-	// Damage MUST be clamped to attackerWinDamage (500), so one battle cannot instant-capture,
+	// 4. Now LeaderB attacks TeamA's player-owned block (Durability=1000) and sends arbitrary F10=0xFFFFFFFF.
+	// Damage is server-authoritative (attackerWinDamage=500), so one battle cannot instant-capture,
 	// AND calling 1086 right after 1090 with the same arbKey MUST be idempotent (no double damage).
 	st, body = callRPCTest(t, srv, "LeaderB", 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: uB.F1, F2: uB.F3, F3: 1, F4: true, F6: npc.F3, F7: npc.F4, F8: npc.F6,
+		F1: uB.F1, F2: uB.F3, F3: 1, F4: true, F6: 13, F7: npc.F3, F8: npc.F4, F10: npc.F5, F11: npc.F6,
 	})
 	if st != 0 {
 		t.Fatalf("LeaderB 1083 failed: %d", st)
@@ -164,7 +164,7 @@ func TestConquestArbitrationAuthorizationAndIdempotency(t *testing.T) {
 		t.Fatalf("LeaderB 1085 failed: %d", st)
 	}
 	resB := RequestRegisterArbitrationBattleResult{
-		F1: uB.F1, F2: arbB.F1, F3: 1, F4: npc.F3, F5: npc.F4, F7: npc.F6, F8: uB.F3, F10: 0xFFFFFFFF,
+		F1: uB.F1, F2: arbB.F1, F3: uB.F3, F4: uA.F3, F5: 1, F6: 2, F7: 13, F8: npc.F3, F9: npc.F4, F10: 0xFFFFFFFF, F11: npc.F6,
 	}
 	if st, _ := callRPCTest(t, srv, "LeaderB", 1090, RequestCalcArbitrateBattleResult{F1: resB}); st != 0 {
 		t.Fatalf("LeaderB 1090 failed: %d", st)
@@ -607,7 +607,7 @@ func TestConquestLongBattleLockRefreshAndMinDuration(t *testing.T) {
 	_ = UnmarshalProto(body, &npc)
 
 	st, body = callRPCTest(t, srv, "LongPilot", 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: u.F1, F2: u.F3, F3: 1, F4: true, F6: npc.F3, F7: npc.F4, F8: npc.F6,
+		F1: u.F1, F2: u.F3, F3: 1, F4: true, F6: 13, F7: npc.F3, F8: npc.F4, F10: npc.F5, F11: npc.F6,
 	})
 	if st != 0 {
 		t.Fatalf("1083 status=%d", st)
@@ -630,7 +630,7 @@ func TestConquestLongBattleLockRefreshAndMinDuration(t *testing.T) {
 
 	// Immediate result submission (< MinArbitrationDuration) MUST be rejected.
 	if st, _ := callRPCTest(t, srv, "LongPilot", 1086, RequestRegisterArbitrationBattleResult{
-		F1: u.F1, F2: arb.F1, F3: 1, F4: npc.F3, F5: npc.F4, F7: npc.F6, F8: u.F3,
+		F1: u.F1, F2: arb.F1, F3: u.F3, F4: 0, F5: 1, F6: 2, F7: 13, F8: npc.F3, F9: npc.F4, F10: npc.F5, F11: npc.F6,
 	}); st == 0 {
 		t.Fatal("RPC 1086 succeeded before MinArbitrationDuration elapsed")
 	}
@@ -643,7 +643,7 @@ func TestConquestLongBattleLockRefreshAndMinDuration(t *testing.T) {
 	b.LockExpiresUnix = 0
 	srv.mu.Unlock()
 	if st, _ := callRPCTest(t, srv, "LongPilot", 1086, RequestRegisterArbitrationBattleResult{
-		F1: u.F1, F2: arb.F1, F3: 1, F4: npc.F3, F5: npc.F4, F7: npc.F6, F8: u.F3,
+		F1: u.F1, F2: arb.F1, F3: u.F3, F4: 0, F5: 1, F6: 2, F7: 13, F8: npc.F3, F9: npc.F4, F10: npc.F5, F11: npc.F6,
 	}); st != 0 {
 		t.Fatalf("valid post-min-duration 1086 failed: %d", st)
 	}

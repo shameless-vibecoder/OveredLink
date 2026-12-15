@@ -1183,14 +1183,21 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 	} else if !sameUDPAddr(ss.peer, peer) {
 		// Disallowing SYN and FIN prevents replayed handshakes or mismatched-port
 		// teardown packets from hijacking or closing an active session.
-		if !freshNonce || p.Type == SYN || p.Type == SYNACK || p.Type == FIN || p.Type == FINACK {
+		if p.Type == SYN || p.Type == SYNACK || p.Type == FIN || p.Type == FINACK {
 			return
 		}
 		if flag != 0 && !strings.EqualFold(cleanIdentity(np), ss.identity) {
 			return
 		}
 		crossIP := !peer.IP.Equal(ss.peer.IP)
-		if crossIP && now.Sub(ss.lastSeen) < 3*time.Second {
+		if crossIP {
+			if !freshNonce || now.Sub(ss.lastSeen) < 3*time.Second {
+				return
+			}
+		} else if !freshNonce && now.Sub(ss.lastSeen) < 2*time.Second {
+			// Same-IP NAT port rebinds may carry verbatim CWC retransmits (non-fresh
+			// nonce) when the previous NAT mapping expired; require >=2s silence on
+			// the old port so same-IP captures cannot hijack an active port.
 			return
 		}
 		// Cross-IP roam requires a strictly advancing sequenced Data/Continuation packet

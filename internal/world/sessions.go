@@ -52,14 +52,23 @@ type battleSession struct {
 	lastSeen time.Time
 }
 
+const matchingSessionBlobSize = 512 // ACV NRSessionSearchResult (func_001FAB58 strictly asserts len == 0x200)
+
 type matchingSession struct {
-	id        uint64 // RPCN/PSN room or matching session ID (F4)
-	ownerPID  uint32
-	areaID    uint32
-	matchType int32
-	mode      uint32
-	meta      []byte
-	lastSeen  time.Time
+	id           uint64   // matching session ID (F4)
+	ownerPID     uint32   // host playerID (F3 / caller)
+	teamID       uint32   // host teamID (caller team / F5)
+	isAttacker   bool     // F2: true=waiting Attacker, false=waiting Defender
+	worldID      uint32   // F6 (13)
+	areaID       uint32   // F7 (1..8)
+	districtID   uint32   // F8 (0 for Attacker, 1..3 for Defender)
+	sectionID    uint32   // F9 (0 for Attacker, 1..8 for Defender)
+	blockID      uint32   // F10 (0 for Attacker, blockID for Defender)
+	matchType    int32    // F14
+	mode         uint32   // F1
+	meta         []byte   // F11: 512-byte serialized SceNpMatching2 NRSessionSearchResult
+	participants []uint32 // F13
+	lastSeen     time.Time
 }
 
 func (s *Server) sweepExpiredSessionsLocked(now time.Time) {
@@ -108,6 +117,19 @@ func (s *Server) cleanupPlayerEphemeralLocked(playerID uint32) {
 	for id, ms := range s.matchingSessions {
 		if ms.ownerPID == playerID {
 			delete(s.matchingSessions, id)
+		}
+	}
+	// Clean up unstarted arbitration sessions & release any territory lock owned
+	// by this disconnecting player so aborted matchmaking never leaks 15m locks.
+	for key, a := range s.arbitrations {
+		if a.ownerPlayerID == playerID && !a.started {
+			if a.isAttacker && a.locked {
+				if b := s.territories[a.blockID]; b != nil && b.LockedByTeamID == a.attackerTeamID {
+					b.LockedByTeamID = 0
+					b.LockExpiresUnix = 0
+				}
+			}
+			delete(s.arbitrations, key)
 		}
 	}
 }
@@ -247,47 +269,49 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		s.sweepExpiredSessionsLocked(now)
-		// Find an unlocked battle session matching exact ownerPID first, then exact teamID
-		// (avoiding ID namespace ambiguity), then exact metadata, then caller's own session.
+		// Binary-verified (Ser 0x01796114): q.F1 is ALWAYS the caller's own playerID,
+		// and q.F2 is the target host's PSN OnlineID (UTF-8 bytes).
+		// Match host PSN OnlineID (q.F2) FIRST whenever provided — NEVER lock the
+		// caller's own session instead when a guest is trying to lock a host!
 		var chosen *battleSession
-		if q.F1 != 0 {
+		if len(q.F2) > 0 {
 			for _, bs := range s.battleSessions {
-				if bs.lockedBy != 0 && bs.lockedBy != p.info.F1 {
-					continue
-				}
-				if bs.ownerPID == q.F1 {
-					chosen = bs
+				if bytes.Equal(bs.meta, q.F2) {
+					if bs.lockedBy == 0 || bs.lockedBy == p.info.F1 {
+						chosen = bs
+					}
 					break
 				}
 			}
-			if chosen == nil {
+		} else {
+			if q.F1 != 0 {
 				for _, bs := range s.battleSessions {
 					if bs.lockedBy != 0 && bs.lockedBy != p.info.F1 {
 						continue
 					}
-					if bs.teamID != 0 && bs.teamID == q.F1 {
+					if bs.ownerPID == q.F1 {
 						chosen = bs
 						break
 					}
 				}
-			}
-		}
-		if chosen == nil && len(q.F2) > 0 {
-			for _, bs := range s.battleSessions {
-				if bs.lockedBy != 0 && bs.lockedBy != p.info.F1 {
-					continue
+				if chosen == nil {
+					for _, bs := range s.battleSessions {
+						if bs.lockedBy != 0 && bs.lockedBy != p.info.F1 {
+							continue
+						}
+						if bs.teamID != 0 && bs.teamID == q.F1 {
+							chosen = bs
+							break
+						}
+					}
 				}
-				if bytes.Equal(bs.meta, q.F2) {
-					chosen = bs
-					break
-				}
 			}
-		}
-		if chosen == nil {
-			for _, bs := range s.battleSessions {
-				if bs.ownerPID == p.info.F1 && (bs.lockedBy == 0 || bs.lockedBy == p.info.F1) {
-					chosen = bs
-					break
+			if chosen == nil {
+				for _, bs := range s.battleSessions {
+					if bs.ownerPID == p.info.F1 && (bs.lockedBy == 0 || bs.lockedBy == p.info.F1) {
+						chosen = bs
+						break
+					}
 				}
 			}
 		}
@@ -362,18 +386,44 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 		if _, exists := s.matchingSessions[mid]; !exists && len(s.matchingSessions) >= maxActiveMatchingSessions {
 			return rpcError(), false, true
 		}
-		areaID := q.F3
-		if areaID == 0 {
-			areaID = 1
+		// Binary-verified (Ser 0x017A1C70, Val2 0x017A1970):
+		// F2=isAttacker, F3=playerID, F4=sessionID, F5=teamID/mode, F6=worldID(13),
+		// F7=areaID(1..8), F8=districtID(0 or 1..3), F9=sectionID(0 or 1..8),
+		// F10=blockID, F11=512-byte NRSessionSearchResult, F13=participants, F14=matchType.
+		areaID := q.F7
+		if areaID == 0 || areaID > uint32(len(DefaultConquestAreas)) {
+			// Fallback for synthetic callers that put areaID in F3 without F7.
+			if q.F7 == 0 && q.F3 >= 1 && q.F3 <= uint32(len(DefaultConquestAreas)) && q.F3 != p.info.F1 {
+				areaID = q.F3
+			} else if areaID == 0 {
+				areaID = 1
+			}
 		}
+		worldID := q.F6
+		if worldID == 0 {
+			worldID = defaultConquestWorldID
+		}
+		teamID := p.info.F3
+		if teamID == 0 {
+			teamID = q.F5
+		}
+		participants := make([]uint32, len(q.F13))
+		copy(participants, q.F13)
 		s.matchingSessions[mid] = &matchingSession{
-			id:        mid,
-			ownerPID:  p.info.F1,
-			areaID:    areaID,
-			matchType: q.F14,
-			mode:      q.F5,
-			meta:      bytes.Clone(q.F11),
-			lastSeen:  now,
+			id:           mid,
+			ownerPID:     p.info.F1,
+			teamID:       teamID,
+			isAttacker:   q.F2,
+			worldID:      worldID,
+			areaID:       areaID,
+			districtID:   q.F8,
+			sectionID:    q.F9,
+			blockID:      q.F10,
+			matchType:    q.F14,
+			mode:         q.F1,
+			meta:         bytes.Clone(q.F11),
+			participants: participants,
+			lastSeen:     now,
 		}
 		return OKResponse(nil), false, true
 
@@ -443,14 +493,14 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 			countsByType[2][spec.ID] = 0
 		}
 		for _, ms := range s.matchingSessions {
-			if q.F2 != 0 && ms.matchType != q.F2 {
-				continue
-			}
 			bucket := uint32(2)
-			if ms.matchType == 1 || (q.F2 == 0 && ms.matchType == 0) {
+			if ms.matchType == 1 || (ms.matchType == 0 && ms.isAttacker) {
 				bucket = 1
 			}
-			if ms.areaID != 0 {
+			if q.F2 != 0 && int32(bucket) != q.F2 && ms.matchType != q.F2 {
+				continue
+			}
+			if ms.areaID >= 1 && ms.areaID <= uint32(len(DefaultConquestAreas)) {
 				countsByType[bucket][ms.areaID]++
 			}
 		}

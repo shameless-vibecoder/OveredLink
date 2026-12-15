@@ -694,3 +694,88 @@ func TestShopCatalogSecurityAndLoader(t *testing.T) {
 		t.Fatalf("expected reserved junk shop_id to fail")
 	}
 }
+
+func TestRPC1078ClientSlotCategoriesAndRPC1144LargeKeyItemSync(t *testing.T) {
+	dir := t.TempDir()
+	cat := &ShopCatalog{
+		Version: 1,
+		Parts: []ShopPartEntry{
+			{ShopID: 1, LineupID: 10, Category: 10, PartsID: 420, Price: 10000}, // ArmUnit (R=10, L=11, Hanger=15/16)
+			{ShopID: 1, LineupID: 11, Category: 11, PartsID: 500, Price: 10000}, // Overed/Bay (client 12/13)
+			{ShopID: 1, LineupID: 12, Category: 12, PartsID: 600, Price: 10000}, // Shoulder (client 14)
+			{ShopID: 1, LineupID: 13, Category: 13, PartsID: 700, Price: 10000}, // Recon (client 9)
+		},
+	}
+	srv := newShopTestServer(t, dir, cat)
+	defer srv.Close()
+
+	pid := registerPilotWithAu(t, srv, "ShopTester", 1000000)
+
+	// ACV sends client slot category bytes (EBOOT 0x01D134A0) in RPC 1078.F4!
+	cases := []struct {
+		name     string
+		lineupID uint32
+		clientF4 uint32
+		wantCat  uint32
+	}{
+		{"RightArm(10)", 10, 10, 10},
+		{"LeftArm(11)", 10, 11, 10},
+		{"HangerR(15)", 10, 15, 10},
+		{"HangerL(16)", 10, 16, 10},
+		{"OveredBay12", 11, 12, 11},
+		{"OveredBay13", 11, 13, 11},
+		{"Shoulder(14)", 12, 14, 12},
+		{"Recon(9)", 13, 9, 13},
+	}
+	var lastArmID uint64
+	for _, tc := range cases {
+		st, body := callRPCTest(t, srv, "ShopTester", 1078, RequestBuyPlayerShopForParts{
+			F1: pid, F2: 1, F3: tc.lineupID, F4: tc.clientF4, F5: 10000,
+		})
+		if st != 0 {
+			t.Fatalf("1078 %s failed with status=%d", tc.name, st)
+		}
+		var item ACVItemData
+		_ = UnmarshalProto(body, &item)
+		if item.F2 != tc.wantCat {
+			t.Fatalf("1078 %s returned cat=%d, want %d", tc.name, item.F2, tc.wantCat)
+		}
+		if tc.wantCat == 10 {
+			lastArmID = item.F1
+		}
+	}
+
+	// Sell an Arm Unit to populate Junk Shop, then buy it back using Left Arm client category F4=11.
+	if st, _ := callRPCTest(t, srv, "ShopTester", 1079, RequestSellPartsAtPlayerShop{F1: pid, F2: lastArmID}); st != 0 {
+		t.Fatalf("1079 sell arm unit failed: %d", st)
+	}
+	_, junkBody := callRPCTest(t, srv, "ShopTester", 1126, RequestGetPlayerShopLineupForJunkParts{F1: pid, F2: 1})
+	var junkList PlayerShopLineupForPartsList
+	_ = UnmarshalProto(junkBody, &junkList)
+	if len(junkList.F1) == 0 {
+		t.Fatal("expected sold arm unit in junk shop")
+	}
+	if st, _ := callRPCTest(t, srv, "ShopTester", 1078, RequestBuyPlayerShopForParts{
+		F1: pid, F2: shopIDJunk, F3: junkList.F1[0].F2, F4: 11, F5: junkList.F1[0].F5,
+	}); st != 0 {
+		t.Fatalf("1078 junk shop buy with LeftArm F4=11 failed: %d", st)
+	}
+
+	// Wrong unrelated category (e.g. buying Recon with Head=0) must still fail!
+	if st, _ := callRPCTest(t, srv, "ShopTester", 1078, RequestBuyPlayerShopForParts{
+		F1: pid, F2: 1, F3: 13, F4: 0, F5: 10000,
+	}); st == 0 {
+		t.Fatal("1078 accepted mismatched Head category for Recon lineup")
+	}
+
+	// Veteran save offline sync (RPC 1144): >512 unchunked KeyItems MUST succeed!
+	keys := make([]SyncKeyItemInfo, 650)
+	for i := range keys {
+		keys[i] = SyncKeyItemInfo{F1: keyItemPrefixDecal | 1, F2: uint32(i + 1)}
+	}
+	if st, _ := callRPCTest(t, srv, "ShopTester", 1144, RequestSyncOfflineData{
+		F1: pid, F4: keys,
+	}); st != 0 {
+		t.Fatalf("1144 with 650 offline key items failed: %d", st)
+	}
+}

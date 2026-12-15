@@ -62,29 +62,30 @@ type WorldDataTerritoryGrade struct {
 
 // ---- Territory Ownership & Custom Defense Layouts ----
 
-// RPC 1087
+// RPC 1087 (Ser 0x01774FE8, Val2 0x0177EBB0)
 type RequestGetTeamOwnBlockInfoList struct {
 	F1      uint32 `pb:"1"` // playerID
 	F2      uint32 `pb:"2"` // teamID
-	F3      uint32 `pb:"3"` // worldID
-	F4      uint32 `pb:"4"` // areaID (0 = all)
+	F3      uint32 `pb:"3"` // offset
+	F4      uint32 `pb:"4"` // limit (1..512)
 	Unknown []Field
 }
 
-// OwnTeamBlockInfo::MergePartialFromCodedStream (0x01810F10) & adapter (0x018A0FA8):
+// OwnTeamBlockInfo::MergePartialFromCodedStream (0x01810F10) & consumer (func_00FB9350 -> func_00FE42A0):
 //
+//	F1..F5 = (WorldID=13, AreaID=1..8, DistrictID=1..3, SectionID=1..8, BlockID).
 //	F7 (+0x20, tag 0x3A) = UpdateDateInfo, F14 (+0x3C, tag 0x72) = DateTime.
 type OwnTeamBlockInfo struct {
-	F1      uint32         `pb:"1"`  // areaID
-	F2      uint32         `pb:"2"`  // districtID
-	F3      uint32         `pb:"3"`  // sectionID
-	F4      uint32         `pb:"4"`  // blockID
-	F5      uint32         `pb:"5"`  // durability
-	F6      uint32         `pb:"6"`  // defensePoints
+	F1      uint32         `pb:"1"`  // worldID (13)
+	F2      uint32         `pb:"2"`  // areaID (1..8)
+	F3      uint32         `pb:"3"`  // districtID (1..3)
+	F4      uint32         `pb:"4"`  // sectionID (1..8)
+	F5      uint32         `pb:"5"`  // blockID
+	F6      uint32         `pb:"6"`  // durability
 	F7      UpdateDateInfo `pb:"7"`  // lastUpdated
-	F8      uint32         `pb:"8"`  // wins
-	F9      uint32         `pb:"9"`  // losses
-	F10     uint32         `pb:"10"` // status
+	F8      uint32         `pb:"8"`  // defensePoints
+	F9      uint32         `pb:"9"`  // wins
+	F10     uint32         `pb:"10"` // losses
 	F11     uint32         `pb:"11"` // customFlags
 	F12     uint32         `pb:"12"` // territoryGrade
 	F13     uint32         `pb:"13"` // lockState
@@ -97,15 +98,16 @@ type OwnTeamBlockInfoList struct {
 	Unknown []Field
 }
 
-// BlockDynamicInfo (nested in AttackMissionBattleLotResult.F6).
+// BlockDynamicInfo (nested in AttackMissionBattleLotResult.F6, Ser 0x01784EB0,
+// consumer func_00FBB330/func_00FBAD1C).
 type BlockDynamicInfo struct {
-	F1      uint32   `pb:"1"`  // ownerTeamID
-	F2      uint32   `pb:"2"`  // durability
-	F3      uint32   `pb:"3"`  // defensePoints
+	F1      uint32   `pb:"1"`  // blockID
+	F2      uint32   `pb:"2"`  // ownerTeamID (0 = NPC)
+	F3      uint32   `pb:"3"`  // durability / defensePoints
 	F4      DateTime `pb:"4"`  // capturedAt
 	F6      DateTime `pb:"6"`  // updatedAt
-	F7      uint32   `pb:"7"`  // wins
-	F8      uint32   `pb:"8"`  // losses
+	F7      uint32   `pb:"7"`  // wins / defensePoints
+	F8      uint32   `pb:"8"`  // losses / durability
 	F9      uint32   `pb:"9"`  // status
 	F10     bool     `pb:"10"` // locked
 	F11     bool     `pb:"11"` // hasCustomDefense
@@ -128,16 +130,16 @@ type BlockLandData struct {
 	Unknown []Field
 }
 
-// RPC 1059
+// RPC 1059 (Ser 0x01796348, sender func_0175340C — districtID is out-of-order in F8!)
 type RequestUpdateBlockLandData struct {
 	F1      uint32 `pb:"1"` // playerID
-	F2      uint32 `pb:"2"` // worldID
-	F3      uint32 `pb:"3"` // areaID
-	F4      uint32 `pb:"4"` // districtID
-	F5      uint32 `pb:"5"` // sectionID
+	F2      uint32 `pb:"2"` // teamID
+	F3      uint32 `pb:"3"` // worldID (13)
+	F4      uint32 `pb:"4"` // areaID (1..8)
+	F5      uint32 `pb:"5"` // sectionID (1..8)
 	F6      uint32 `pb:"6"` // blockID
 	F7      []byte `pb:"7"` // defense layout blob
-	F8      uint32 `pb:"8"` // defense points / cost
+	F8      uint32 `pb:"8"` // districtID (1..3)
 	Unknown []Field
 }
 
@@ -165,11 +167,11 @@ type AttackableNPCBlock struct {
 	Unknown []Field
 }
 
-// RPC 1113
+// RPC 1113 (Ser 0x01775DD8, sender func_0174A228)
 type RequestNpcDecisiveBattleLot struct {
 	F1      uint32 `pb:"1"` // playerID
-	F2      uint32 `pb:"2"` // teamID
-	F3      uint32 `pb:"3"` // areaID
+	F2      uint32 `pb:"2"` // worldID (13)
+	F3      uint32 `pb:"3"` // areaID (1..8)
 	F5      int32  `pb:"5"` // mode
 	Unknown []Field
 }
@@ -197,75 +199,79 @@ type RequestUnlockNpcDecisiveBattle struct {
 	Unknown []Field
 }
 
-// RPC 1138
+// RPC 1138 (Ser 0x017819C0, Val2 0x017858A0)
 type RequestDefenderDecisiveBattleLot struct {
-	F1      uint32   `pb:"1"`
-	F2      uint32   `pb:"2"`
-	F3      uint32   `pb:"3"`
-	F4      uint32   `pb:"4"`
-	F5      uint32   `pb:"5"`
-	F6      uint32   `pb:"6"`
-	F7      uint32   `pb:"7"`
-	F8      uint32   `pb:"8"`
-	F9      []uint32 `pb:"9"`
-	F10     []uint32 `pb:"10"`
+	F1      uint32   `pb:"1"`  // playerID
+	F2      uint32   `pb:"2"`  // teamID
+	F3      uint32   `pb:"3"`  // worldID (13)
+	F4      uint32   `pb:"4"`  // areaID (1..8)
+	F5      uint32   `pb:"5"`  // districtID (1..3)
+	F6      uint32   `pb:"6"`  // sectionID (1..8)
+	F7      uint32   `pb:"7"`  // blockID
+	F8      uint32   `pb:"8"`  // squadCount (4)
+	F9      []uint32 `pb:"9"`  // participantPlayerIDs
+	F10     []uint32 `pb:"10"` // team/excludePlayerIDs
 	Unknown []Field
 }
 
 // DefenderDecisiveBattleLotResult::IsInitialized (mask 0x7D) requires F1, F3..F7.
+// F2 MUST be the exact 512-byte NRSessionSearchResult blob (1123.F11) when F1==true.
 type DefenderDecisiveBattleLotResult struct {
-	F1      bool   `pb:"1"`
-	F2      []byte `pb:"2"`
-	F3      uint32 `pb:"3"`
-	F4      uint32 `pb:"4"`
-	F5      uint32 `pb:"5"`
-	F6      uint32 `pb:"6"`
-	F7      uint32 `pb:"7"`
+	F1      bool   `pb:"1"` // matched
+	F2      []byte `pb:"2"` // 512-byte NRSessionSearchResult of waiting Attacker
+	F3      uint32 `pb:"3"` // worldID (13)
+	F4      uint32 `pb:"4"` // areaID (1..8)
+	F5      uint32 `pb:"5"` // districtID (1..3)
+	F6      uint32 `pb:"6"` // sectionID (1..8)
+	F7      uint32 `pb:"7"` // blockID
 	Unknown []Field
 }
 
-// RPC 1139
+// RPC 1139 (Ser 0x01781798, Val2 0x017850B8)
 type RequestAttackMissionBattleLot struct {
-	F1      uint32   `pb:"1"` // playerID
-	F2      uint32   `pb:"2"` // teamID
-	F3      []uint32 `pb:"3"` // candidate areas
-	F4      uint32   `pb:"4"` // areaID
-	F5      uint32   `pb:"5"` // districtID
-	F6      uint32   `pb:"6"` // sectionID
-	F7      uint32   `pb:"7"` // blockID
-	F8      uint32   `pb:"8"` // attackType
-	F9      bool     `pb:"9"` // allowNPC
-	F10     []uint32 `pb:"10"`
+	F1      uint32   `pb:"1"`  // playerID
+	F2      uint32   `pb:"2"`  // teamID
+	F3      []uint32 `pb:"3"`  // participantPlayerIDs
+	F4      uint32   `pb:"4"`  // worldID (13)
+	F5      uint32   `pb:"5"`  // areaID (1..8)
+	F6      uint32   `pb:"6"`  // matchType
+	F7      uint32   `pb:"7"`  // squadSize / rule (4)
+	F8      uint32   `pb:"8"`  // lotKind (1=Normal Attack, 2=Invasion)
+	F9      bool     `pb:"9"`  // flag
+	F10     []uint32 `pb:"10"` // team/excludePlayerIDs
 	Unknown []Field
 }
 
+// AttackMissionBattleLotResult::IsInitialized (mask 0xBF + F6) requires F1..F6, F8.
+// F1: for F8==1: 4=PvP defender matched (join F7), 5=NPC battle (F8=npcGroupID), 1..3=unmatched (host & 1123).
+//     for F8==2: 1/4=PvP defender matched (join F7), 2/3=unmatched (host & 1123); 0 or >=5 is a client error!
 type AttackMissionBattleLotResult struct {
-	F1      uint32           `pb:"1"` // areaID
-	F2      uint32           `pb:"2"` // districtID
-	F3      uint32           `pb:"3"` // sectionID
-	F4      uint32           `pb:"4"` // blockID
-	F5      uint32           `pb:"5"` // ownerTeamID
-	F6      BlockDynamicInfo `pb:"6"` // live block state
-	F7      []byte           `pb:"7"` // matching session token / land hash
-	F8      uint32           `pb:"8"` // result code (0 = ok)
+	F1      uint32           `pb:"1"` // resultType (1..5; 1..4 for req.F8==2)
+	F2      uint32           `pb:"2"` // worldID (13)
+	F3      uint32           `pb:"3"` // areaID (1..8)
+	F4      uint32           `pb:"4"` // districtID (1..3)
+	F5      uint32           `pb:"5"` // sectionID (1..8)
+	F6      BlockDynamicInfo `pb:"6"` // target block live state (F1=blockID, F2=ownerTeamID)
+	F7      []byte           `pb:"7"` // 512-byte NRSessionSearchResult of waiting Defender
+	F8      uint32           `pb:"8"` // npcEnemyGroupID (param table 0x7A when F1==5, else 0)
 	Unknown []Field
 }
 
 // ---- Battle Arbitration & Results ----
 
-// RPC 1083
+// RPC 1083 (Ser 0x01783DF8, Val2 0x01786B28)
 type RequestRegisterArbitrationBattlePrepare struct {
-	F1      uint32   `pb:"1"` // playerID
-	F2      uint32   `pb:"2"` // teamID
-	F3      uint32   `pb:"3"` // battleType
-	F4      bool     `pb:"4"` // isAttacker
-	F5      []uint32 `pb:"5"` // participant playerIDs
-	F6      uint32   `pb:"6"` // areaID
-	F7      uint32   `pb:"7"` // districtID
-	F8      uint32   `pb:"8"` // blockID
-	F9      uint64   `pb:"9"` // battleSessionID
-	F10     uint32   `pb:"10"`
-	F11     uint32   `pb:"11"`
+	F1      uint32   `pb:"1"`  // playerID
+	F2      uint32   `pb:"2"`  // teamID
+	F3      uint32   `pb:"3"`  // battleType (1 or 2)
+	F4      bool     `pb:"4"`  // isAttacker (true=Attacker, false=Defender)
+	F5      []uint32 `pb:"5"`  // participantPlayerIDs
+	F6      uint32   `pb:"6"`  // worldID (13)
+	F7      uint32   `pb:"7"`  // areaID (1..8)
+	F8      uint32   `pb:"8"`  // districtID (1..3)
+	F9      uint64   `pb:"9"`  // districtInfo.F6
+	F10     uint32   `pb:"10"` // sectionID (1..8)
+	F11     uint32   `pb:"11"` // blockID
 	Unknown []Field
 }
 
@@ -288,13 +294,13 @@ type PlayerInfoForArbitrationBattleStart struct {
 	Unknown []Field
 }
 
-// RPC 1085
+// RPC 1085 (Ser 0x0176E8D0)
 type RequestArbitrationBattleStart struct {
-	F1      uint32                                `pb:"1"`
-	F2      uint64                                `pb:"2"` // sessionKey
-	F3      uint64                                `pb:"3"`
-	F4      []PlayerInfoForArbitrationBattleStart `pb:"4"`
-	F5      []PlayerInfoForArbitrationBattleStart `pb:"5"`
+	F1      uint32                                `pb:"1"` // caller playerID (Attacker OR Defender room host)
+	F2      uint64                                `pb:"2"` // attackerArbitrationKey
+	F3      uint64                                `pb:"3"` // defenderArbitrationKey (0 for NPC)
+	F4      []PlayerInfoForArbitrationBattleStart `pb:"4"` // attacker team players
+	F5      []PlayerInfoForArbitrationBattleStart `pb:"5"` // defender team players
 	Unknown []Field
 }
 
@@ -312,28 +318,28 @@ type BattleArbitrateInfoPerPlayer struct {
 	Unknown []Field
 }
 
-// RPC 1086
+// RPC 1086 (Ser 0x0178A688, Val2 0x017A30E0, builder func_00919FA0)
 type RequestRegisterArbitrationBattleResult struct {
 	F1      uint32                         `pb:"1"`  // playerID
-	F2      uint64                         `pb:"2"`  // sessionKey
-	F3      uint32                         `pb:"3"`  // winFlag (1 = attacker/caller win)
-	F4      uint32                         `pb:"4"`  // areaID
-	F5      uint32                         `pb:"5"`  // districtID
-	F6      uint32                         `pb:"6"`  // sectionID
-	F7      uint32                         `pb:"7"`  // blockID
-	F8      uint32                         `pb:"8"`  // attackerTeamID
-	F9      uint32                         `pb:"9"`  // defenderTeamID
-	F10     uint32                         `pb:"10"` // damageDealt
-	F11     uint32                         `pb:"11"` // battleDurationSec
-	F12     uint32                         `pb:"12"` // resultCode
-	F13     uint64                         `pb:"13"` // score
-	F14     uint64                         `pb:"14"` // moneyDelta
-	F15     []BattleArbitrateInfoPerPlayer `pb:"15"`
-	F16     []uint64                       `pb:"16"`
-	F17     uint32                         `pb:"17"`
-	F18     uint32                         `pb:"18"`
-	F19     []uint32                       `pb:"19"`
-	F20     []uint32                       `pb:"20"`
+	F2      uint64                         `pb:"2"`  // caller arbitrationSessionKey
+	F3      uint32                         `pb:"3"`  // attackerTeamID
+	F4      uint32                         `pb:"4"`  // defenderTeamID (0 for NPC)
+	F5      uint32                         `pb:"5"`  // attackerOutcome (1=WIN, 2=LOSE, 3=DRAW)
+	F6      uint32                         `pb:"6"`  // defenderOutcome (1=WIN, 2=LOSE, 3=DRAW)
+	F7      uint32                         `pb:"7"`  // worldID (13)
+	F8      uint32                         `pb:"8"`  // areaID (1..8)
+	F9      uint32                         `pb:"9"`  // districtID (1..3)
+	F10     uint32                         `pb:"10"` // sectionID (1..8)
+	F11     uint32                         `pb:"11"` // blockID
+	F12     uint32                         `pb:"12"` // battleKind (1 or 2)
+	F13     uint64                         `pb:"13"` // attackerScore
+	F14     uint64                         `pb:"14"` // defenderScore
+	F15     []BattleArbitrateInfoPerPlayer `pb:"15"` // per-player stats
+	F16     []uint64                       `pb:"16"` // equipped server Arm Unit itemIDs
+	F17     uint32                         `pb:"17"` // attackerStat
+	F18     uint32                         `pb:"18"` // defenderStat
+	F19     []uint32                       `pb:"19"` // attackerParticipantPlayerIDs
+	F20     []uint32                       `pb:"20"` // defenderParticipantPlayerIDs
 	Unknown []Field
 }
 

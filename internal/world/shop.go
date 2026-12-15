@@ -14,8 +14,8 @@ const (
 	maxCustomPartNameBytes int    = 63    // ACV UTF-16 buffer holds 31 chars
 	maxJunkPoolEntries     int    = 64    // bounded global pool of player-sold Arm Units
 	maxBatchDataQuery      int    = 64    // defensive cap on 1029 / 1154 / 1155 batch requests
-	maxSyncPartsBatch      int    = 256   // ACV chunks 1144 at 128/RPC
-	maxSyncKeyItemsBatch   int    = 512
+	maxSyncPartsBatch      int    = 1024  // ACV chunks 1144 F2/F3 at 128/RPC; generous headroom
+	maxSyncKeyItemsBatch   int    = 8192  // ACV sends all offline decals/themes unchunked in one 1144 RPC
 	maxShopPageLimit       uint32 = 1024
 	maxInventoryPageLimit  uint64 = 2048
 
@@ -435,17 +435,21 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 	case 1078: // RequestBuyPlayerShopForParts -> ACVItemData
 		var q RequestBuyPlayerShopForParts
 		if !decode(&q) {
+			s.cfg.Logger.Printf("RPC 1078 reject: decode failed (identity=%q)", ss.identity)
 			return rpcError(), false, true
 		}
 		p := s.lookupPlayer(ss.identity)
 		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
+			s.cfg.Logger.Printf("RPC 1078 reject: unknown/mismatched player (identity=%q req_pid=%d)", ss.identity, q.F1)
 			return rpcError(), false, true
 		}
 		if len(p.items) >= p.maxInventorySlots() {
+			s.cfg.Logger.Printf("RPC 1078 reject: inventory full (pid=%d items=%d cap=%d)", p.info.F1, len(p.items), p.maxInventorySlots())
 			return rpcError(), false, true
 		}
 		// Reject invalid UTF-8 custom names cleanly rather than silently corrupting.
 		if len(q.F6) > 0 && !utf8.Valid(q.F6) {
+			s.cfg.Logger.Printf("RPC 1078 reject: invalid UTF-8 custom name (pid=%d)", p.info.F1)
 			return rpcError(), false, true
 		}
 
@@ -465,14 +469,18 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 				}
 			}
 			if idx < 0 {
+				s.cfg.Logger.Printf("RPC 1078 reject: junk lineup %d not found (pid=%d)", q.F3, p.info.F1)
 				return rpcError(), false, true
 			}
 			jl := s.junkPool[idx]
-			if q.F4 != jl.Part.Category {
+			if !shopCategoryMatches(q.F4, jl.Part.Category) {
+				s.cfg.Logger.Printf("RPC 1078 reject: junk cat mismatch (pid=%d lineup=%d req_cat=%d item_cat=%d)",
+					p.info.F1, q.F3, q.F4, jl.Part.Category)
 				return rpcError(), false, true
 			}
 			price := uint64(jl.Part.Price)
 			if p.money < price {
+				s.cfg.Logger.Printf("RPC 1078 reject: insufficient Au for junk (pid=%d money=%d price=%d)", p.info.F1, p.money, price)
 				return rpcError(), false, true
 			}
 			owned = jl.Part
@@ -482,14 +490,23 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			s.junkPool = append(s.junkPool[:idx], s.junkPool[idx+1:]...)
 		} else {
 			if s.shopCatalog == nil {
+				s.cfg.Logger.Printf("RPC 1078 reject: shop catalog not loaded (pid=%d)", p.info.F1)
 				return rpcError(), false, true
 			}
 			e := s.shopCatalog.partByLineup[shopPartKey{shopID: q.F2, lineupID: q.F3}]
-			if e == nil || q.F4 != e.Category {
+			if e == nil || !shopCategoryMatches(q.F4, e.Category) {
+				var cat uint32
+				if e != nil {
+					cat = e.Category
+				}
+				s.cfg.Logger.Printf("RPC 1078 reject: part/cat mismatch (pid=%d shop=%d lineup=%d req_cat=%d found=%v cat=%d)",
+					p.info.F1, q.F2, q.F3, q.F4, e != nil, cat)
 				return rpcError(), false, true
 			}
 			price := uint64(e.Price)
 			if p.money < price {
+				s.cfg.Logger.Printf("RPC 1078 reject: insufficient Au (pid=%d money=%d price=%d part=%d:%d)",
+					p.info.F1, p.money, price, e.Category, e.PartsID)
 				return rpcError(), false, true
 			}
 			growType := int32(0)
@@ -978,6 +995,8 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		if len(q.F2) > maxSyncPartsBatch || len(q.F3) > maxSyncPartsBatch || len(q.F4) > maxSyncKeyItemsBatch {
+			s.cfg.Logger.Printf("RPC 1144 reject: batch too large (pid=%d f2=%d f3=%d f4=%d)",
+				p.info.F1, len(q.F2), len(q.F3), len(q.F4))
 			return rpcError(), false, true
 		}
 

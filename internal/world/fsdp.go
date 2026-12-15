@@ -258,6 +258,7 @@ type FSDPConn struct {
 	assembly            fragmentAssembly
 	pending             []pendingPacket
 	queued              []FSDPPacket
+	lastProbe           time.Time
 	assemblyID          uint32
 	maxInboundSize      int
 }
@@ -375,10 +376,13 @@ func (c *FSDPConn) Handle(p FSDPPacket) (out []FSDPPacket, rpcs []RPC, closed bo
 	}
 	distance := seqDistance(p.Seq, c.recv)
 	if distance == 0 || distance >= 2048 {
-		return []FSDPPacket{c.packet(ACK, nil)}, nil, false, nil
+		// Duplicate/retransmitted DataACK may have acknowledged pending packets or
+		// reopened peerWindow above; flush any queued outbound packets immediately
+		// rather than stalling until the next Keepalive.
+		return append([]FSDPPacket{c.packet(ACK, nil)}, c.flush(now)...), nil, false, nil
 	}
 	if distance > 64 || c.reorderBytes+len(p.Payload) > receiveCapacity {
-		return []FSDPPacket{c.packet(ACK, nil)}, nil, false, nil
+		return append([]FSDPPacket{c.packet(ACK, nil)}, c.flush(now)...), nil, false, nil
 	}
 	if _, ok := c.reorder[p.Seq]; !ok {
 		p.Payload = bytes.Clone(p.Payload)
@@ -536,6 +540,16 @@ func (c *FSDPConn) Tick(now time.Time) ([]FSDPPacket, bool) {
 			p.sent = now
 			p.packet.Ack = c.recv
 			out = append(out, p.packet)
+		}
+	}
+	if c.state == 2 && len(c.queued) > 0 {
+		out = append(out, c.flush(now)...)
+		// If queued packets remain blocked with nothing in flight (e.g., lost peer
+		// window-reopen ACK), probe with a Heartbeat once per second so the peer
+		// re-advertises its current window instead of timing out the active RPC.
+		if len(c.queued) > 0 && len(c.pending) == 0 && (c.lastProbe.IsZero() || now.Sub(c.lastProbe) >= time.Second) {
+			c.lastProbe = now
+			out = append(out, c.packet(Heartbeat, nil))
 		}
 	}
 	return out, false

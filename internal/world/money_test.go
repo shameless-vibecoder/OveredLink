@@ -431,7 +431,7 @@ func TestArbitrationBattleCreditsMoneyIdempotently(t *testing.T) {
 
 	// 1083 prepare -> 1085 start -> 1090 calc -> 1086 register (idempotent: credit +25000 ONCE).
 	st, prepBody := callRPCTest(t, srv, "ArbPilot", 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: uA.F1, F2: uA.F3, F3: 1, F4: true, F6: 1, F7: 1, F8: 11,
+		F1: uA.F1, F2: uA.F3, F3: 1, F4: true, F6: 13, F7: 1, F8: 1, F10: 1, F11: 11,
 	})
 	if st != 0 {
 		t.Fatalf("1083 failed: %#x", st)
@@ -445,7 +445,7 @@ func TestArbitrationBattleCreditsMoneyIdempotently(t *testing.T) {
 		t.Fatalf("1085 failed: %#x", st)
 	}
 	arbReq := RequestRegisterArbitrationBattleResult{
-		F1: uA.F1, F2: arbKey.F1, F3: 1, F4: 1, F5: 1, F7: 11, F8: uA.F3, F10: 500,
+		F1: uA.F1, F2: arbKey.F1, F3: uA.F3, F4: 0, F5: 1, F6: 2, F7: 13, F8: 1, F9: 1, F10: 1, F11: 11,
 	}
 	st, r1090 := callRPCTest(t, srv, "ArbPilot", 1090, RequestCalcArbitrateBattleResult{F1: arbReq})
 	if st != 0 {
@@ -470,9 +470,9 @@ func TestArbitrationBattleCreditsMoneyIdempotently(t *testing.T) {
 		t.Fatalf("post-arbitration UserInfo.F11 = %d, want 125000", ui.F11)
 	}
 
-	// Second arbitration battle (loss: F3=0) credits +10000 ONCE -> 135000.
+	// Second arbitration battle (loss: F5=2, F6=1) credits +10000 ONCE -> 135000.
 	st, prepBody2 := callRPCTest(t, srv, "ArbPilot", 1083, RequestRegisterArbitrationBattlePrepare{
-		F1: uA.F1, F2: uA.F3, F3: 1, F4: true, F6: 1, F7: 2, F8: 12,
+		F1: uA.F1, F2: uA.F3, F3: 1, F4: true, F6: 13, F7: 1, F8: 2, F10: 1, F11: 12,
 	})
 	if st != 0 {
 		t.Fatalf("second 1083 failed: %#x", st)
@@ -483,7 +483,7 @@ func TestArbitrationBattleCreditsMoneyIdempotently(t *testing.T) {
 		t.Fatalf("second 1085 failed: %#x", st)
 	}
 	arbLoss := RequestRegisterArbitrationBattleResult{
-		F1: uA.F1, F2: arbKey2.F1, F3: 0, F4: 1, F5: 2, F7: 12, F8: uA.F3,
+		F1: uA.F1, F2: arbKey2.F1, F3: uA.F3, F4: 0, F5: 2, F6: 1, F7: 13, F8: 1, F9: 2, F10: 1, F11: 12,
 	}
 	st, r1090Loss := callRPCTest(t, srv, "ArbPilot", 1090, RequestCalcArbitrateBattleResult{F1: arbLoss})
 	if st != 0 {
