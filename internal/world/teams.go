@@ -28,14 +28,19 @@ const (
 	teamPwOpMaxPerMin       = 10
 	teamPwOpWindow          = time.Minute
 
-	teamJoinAuto     int32 = 0
+	// Binary-verified ACV JoinType enum (func_008B9918 @ 0x008B9918 + menu.fmg 46780..46783):
+	//   0 = Closed    ("Closed" — exempt from searches, no enlistment)
+	//   1 = Approval  ("Screening" — RPC 1014 RequestJoinTeam)
+	//   2 = Auto/Free ("Free" — RPC 1040 RequestJoinTeamForAutoType / RPC 1015 RequestMoveTeam)
+	//   3 = Password  ("Password" — RPC 1039 RequestJoinTeamForPasswordType)
+	teamJoinClosed   int32 = 0
 	teamJoinApproval int32 = 1
-	teamJoinPassword int32 = 2
-	teamJoinClosed   int32 = 3
+	teamJoinAuto     int32 = 2
+	teamJoinPassword int32 = 3
 )
 
 func validTeamJoinMode(mode int32) bool {
-	return mode >= teamJoinAuto && mode <= teamJoinClosed
+	return mode >= teamJoinClosed && mode <= teamJoinPassword
 }
 
 func (s *Server) allowTeamPasswordOpLocked(playerID uint32, now time.Time) bool {
@@ -1543,7 +1548,7 @@ func (s *Server) filterTeamIDsLocked(q RequestSearchTeamIDList) []uint32 {
 			if cond.F7 > 0 {
 				bases = append(bases, cond.F7)
 			}
-		case 7: // JoinType (0..3, 0=Auto is a real value; ACV omits F1==7 when unset) -> TeamInfo.F16
+		case 7: // JoinType (0=Closed, 1=Screening/Approval, 2=Free/Auto, 3=Password; ACV omits F1==7 when unset) -> TeamInfo.F16
 			joinTypes = append(joinTypes, cond.F8)
 		case 8: // Activity (1=Active teams only)
 			if cond.F9 != 0 {
@@ -1554,6 +1559,10 @@ func (s *Server) filterTeamIDsLocked(q RequestSearchTeamIDList) []uint32 {
 
 	ids := make([]uint32, 0, len(s.teams))
 	for id, tm := range s.teams {
+		// ACV Tip 88 / linehelp 16673: Closed teams (F16 == 0) are exempt from searches.
+		if tm.F16 == teamJoinClosed {
+			continue
+		}
 		if len(names) > 0 && !nameWildcard {
 			teamName := strings.ToLower(strings.TrimSpace(strings.TrimRight(string(tm.F3), "\x00")))
 			matched := false

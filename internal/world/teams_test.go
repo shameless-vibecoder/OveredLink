@@ -388,31 +388,38 @@ func TestSearchTeamIDListPredicatesAndWireFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, id := range []string{"LeadA", "LeadB", "LeadC", "Searcher"} {
+	for _, id := range []string{"LeadA", "LeadB", "LeadC", "LeadClosed", "Searcher"} {
 		if st, _ := callRPCTest(t, srv, id, 1003, CreateUserInfo{}); st != 0 {
 			t.Fatalf("CreateUserInfo(%s) status=%d", id, st)
 		}
 	}
 
-	// Team 1: "Ur" (Auto join=0, default unset attrs 0) — exact live repro case
+	// Team 1: "Ur" (Free/Auto join=2, default unset attrs 0) — exact live repro case
 	if st, _ := callRPCTest(t, srv, "LeadA", 1006, CreateTeam{
-		F3: []byte("Ur"), F4: []byte("UR"), F7: 0, F14: 1, F15: 1, F20: 1,
+		F3: []byte("Ur"), F4: []byte("UR"), F7: teamJoinAuto, F14: 1, F15: 1, F20: 1,
 	}); st != 0 {
 		t.Fatalf("CreateTeam Ur failed: %d", st)
 	}
-	// Team 2: "RavenNest" (Password join=2, Lang=2, Nat=3, Stance=4, Base=5)
+	// Team 2: "RavenNest" (Password join=3, Lang=2, Nat=3, Stance=4, Base=5)
 	if st, _ := callRPCTest(t, srv, "LeadB", 1006, CreateTeam{
-		F3: []byte("RavenNest"), F4: []byte("RVN"), F7: 2, F8: []byte("pw"),
+		F3: []byte("RavenNest"), F4: []byte("RVN"), F7: teamJoinPassword, F8: []byte("pw"),
 		F9: 2, F10: 3, F11: 4, F14: 1, F15: 1, F20: 1, F22: 5,
 	}); st != 0 {
 		t.Fatalf("CreateTeam RavenNest failed: %d", st)
 	}
-	// Team 3: "Anatolia" (Approval join=1, Lang=2, Nat=7, Stance=4, Base=9)
+	// Team 3: "Anatolia" (Screening/Approval join=1, Lang=2, Nat=7, Stance=4, Base=9)
 	if st, _ := callRPCTest(t, srv, "LeadC", 1006, CreateTeam{
-		F3: []byte("Anatolia"), F4: []byte("ANA"), F7: 1,
+		F3: []byte("Anatolia"), F4: []byte("ANA"), F7: teamJoinApproval,
 		F9: 2, F10: 7, F11: 4, F14: 1, F15: 1, F20: 1, F22: 9,
 	}); st != 0 {
 		t.Fatalf("CreateTeam Anatolia failed: %d", st)
+	}
+	// Team 4: "BlackOut" (Closed join=0) — exempt from SearchTeamIDList per ACV Tip 88
+	if st, _ := callRPCTest(t, srv, "LeadClosed", 1006, CreateTeam{
+		F3: []byte("BlackOut"), F4: []byte("BLK"), F7: teamJoinClosed,
+		F9: 2, F10: 3, F11: 4, F14: 1, F15: 1, F20: 1, F22: 5,
+	}); st != 0 {
+		t.Fatalf("CreateTeam BlackOut failed: %d", st)
 	}
 
 	// Helper to send raw ACV-style wire bytes to RPC 1019 and decode SearchTeamIDList.
@@ -461,21 +468,21 @@ func TestSearchTeamIDListPredicatesAndWireFormat(t *testing.T) {
 		t.Fatalf("name search 'ur' returned %v, want [1]", got)
 	}
 
-	// 3. Exact wire bytes for multi-checkbox JoinType OR (0=Auto OR 2=Password):
+	// 3. Exact wire bytes for multi-checkbox JoinType OR (2=Free/Auto OR 3=Password):
 	var joinWire ProtoWriter
 	joinWire.Varint(1, 32)
 	joinWire.Varint(2, 0)
 	var jAuto, jPass ProtoWriter
 	jAuto.Varint(1, 7)
-	jAuto.Varint(8, 0)
+	jAuto.Varint(8, uint64(teamJoinAuto))
 	jPass.Varint(1, 7)
-	jPass.Varint(8, 2)
+	jPass.Varint(8, uint64(teamJoinPassword))
 	joinWire.Bytes(3, jAuto)
 	joinWire.Bytes(3, jPass)
 	joinWire.Varint(4, 0) // ascending ID order
 	got = searchRaw(joinWire)
 	if len(got) != 2 || got[0] != 1 || got[1] != 2 {
-		t.Fatalf("joinType (0 OR 2) returned %v, want [1 2]", got)
+		t.Fatalf("joinType (2 OR 3) returned %v, want [1 2]", got)
 	}
 
 	// 4. Combined AND across distinct filter kinds: Language=2 AND Base=5 -> [2] (RavenNest)

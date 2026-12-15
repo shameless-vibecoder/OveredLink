@@ -446,7 +446,7 @@ func TestRegisterBattleNormalResultMultiMember(t *testing.T) {
 
 	var uHost, uGuest, uMerc UserInfo
 	// Host creates Team 1; Guest joins Team 1; Merc creates Team 2.
-	if err := UnmarshalProto(call(sHost, 1006, CreateTeam{F3: []byte("TestTeamPlsIgnore"), F4: []byte("TST")}), &uHost); err != nil {
+	if err := UnmarshalProto(call(sHost, 1006, CreateTeam{F3: []byte("TestTeamPlsIgnore"), F4: []byte("TST"), F7: teamJoinAuto}), &uHost); err != nil {
 		t.Fatal(err)
 	}
 	if err := UnmarshalProto(call(sGuest, 1003, CreateUserInfo{}), &uGuest); err != nil {

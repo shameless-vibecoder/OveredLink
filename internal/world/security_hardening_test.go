@@ -224,7 +224,7 @@ func TestTeamJoinModeEnforcementAndPBKDF2Throttle(t *testing.T) {
 	var uApp UserInfo
 	_ = UnmarshalProto(body, &uApp)
 
-	// Team 2: Closed / Invite-only (F7=3)
+	// Team 2: Closed / Invite-only (F7=0)
 	st, body = callRPCTest(t, srv, "LeadClosed", 1006, CreateTeam{F3: []byte("ClosedTeam"), F4: []byte("CLS"), F7: teamJoinClosed})
 	if st != 0 {
 		t.Fatalf("CreateTeam closed failed: %d", st)
@@ -232,7 +232,7 @@ func TestTeamJoinModeEnforcementAndPBKDF2Throttle(t *testing.T) {
 	var uClosed UserInfo
 	_ = UnmarshalProto(body, &uClosed)
 
-	// Team 3: Auto-join (F7=0)
+	// Team 3: Free/Auto-join (F7=2)
 	st, body = callRPCTest(t, srv, "LeadAuto", 1006, CreateTeam{F3: []byte("AutoTeam"), F4: []byte("AUT"), F7: teamJoinAuto})
 	if st != 0 {
 		t.Fatalf("CreateTeam auto failed: %d", st)
@@ -258,7 +258,7 @@ func TestTeamJoinModeEnforcementAndPBKDF2Throttle(t *testing.T) {
 			t.Fatalf("1015 move bypassed join mode on team %d", tid)
 		}
 	}
-	// Approval request (1014) is rejected on Closed (3), accepted on Approval-only (1).
+	// Approval request (1014) is rejected on Closed (0), accepted on Approval-only (1).
 	if st, _ := callRPCTest(t, srv, "Joiner", 1014, RequestJoinTeam{F2: uClosed.F3}); st == 0 {
 		t.Fatal("1014 allowed join request on closed team")
 	}

@@ -1640,7 +1640,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		joinMode := q.F7
 		var pwSalt, pwHash string
 		if len(q.F8) > 0 {
-			if joinMode == teamJoinAuto {
+			if joinMode == teamJoinClosed || joinMode == teamJoinAuto {
 				joinMode = teamJoinPassword
 			}
 			if !s.allowTeamPasswordOpLocked(p.info.F1, time.Now().UTC()) {
