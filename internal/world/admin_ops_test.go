@@ -150,9 +150,9 @@ func TestResetPlayerForUploadSoloAndTeamHandoff(t *testing.T) {
 	}
 	srv.mu.Lock()
 	tr, ok := srv.teams[tid2]
-	if !ok || len(tr.F7) != 1 || tr.F7[0].F1 != pidB || tr.F7[0].F2 != 1 {
+	if !ok || len(tr.F7) != 1 || tr.F7[0].F1 != pidB || tr.F8 != pidB {
 		srv.mu.Unlock()
-		t.Fatalf("expected team %d handed off to pid %d (leader), got ok=%v %+v", tid2, pidB, ok, tr.F7)
+		t.Fatalf("expected team %d handed off to pid %d (leader F8=%d), got ok=%v F8=%d %+v", tid2, pidB, pidB, ok, tr.F8, tr.F7)
 	}
 	srv.mu.Unlock()
 }

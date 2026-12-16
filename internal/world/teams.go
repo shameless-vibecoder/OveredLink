@@ -249,8 +249,64 @@ func findTeamMember(tm TeamInfo, playerID uint32) (int, TeamMemberInfo) {
 }
 
 func isTeamLeader(tm TeamInfo, playerID uint32) bool {
-	idx, m := findTeamMember(tm, playerID)
-	return idx >= 0 && m.F2 == 1
+	if playerID == 0 || tm.F8 != playerID {
+		return false
+	}
+	idx, _ := findTeamMember(tm, playerID)
+	return idx >= 0
+}
+
+// teamLevelSnapshotLocked returns a team's current (totalPoints, level, thresholds[curFloor, nextThresh]).
+func (s *Server) teamLevelSnapshotLocked(teamID uint32) (uint64, uint32, []uint64) {
+	if teamID == 0 {
+		return 0, 0, []uint64{0, s.teamLevelThresholdLocked(1)}
+	}
+	tm, ok := s.teams[teamID]
+	if !ok {
+		return 0, 0, []uint64{0, s.teamLevelThresholdLocked(1)}
+	}
+	lv, curFloor, nextThresh := s.teamLevelForPointsLocked(tm.F21)
+	return tm.F21, lv, []uint64{curFloor, nextThresh}
+}
+
+// addTeamPointsLocked adds pts to teamID's real cumulative Team Points (TeamInfo.F21),
+// updates Team Level (F22), floor (F31), and next threshold (F32), pushes noticeTypeTeamRankUp
+// on level-up, and returns (prevLevel, newLevel, newTotalPoints, levelThresholdsSlice).
+func (s *Server) addTeamPointsLocked(teamID uint32, pts uint64, now time.Time) (uint32, uint32, uint64, []uint64) {
+	if teamID == 0 {
+		return 0, 0, 0, []uint64{0, s.teamLevelThresholdLocked(1)}
+	}
+	tm, ok := s.teams[teamID]
+	if !ok {
+		return 0, 0, 0, []uint64{0, s.teamLevelThresholdLocked(1)}
+	}
+	prevLv, _, _ := s.teamLevelForPointsLocked(tm.F21)
+	if pts > 0 {
+		if ^uint64(0)-tm.F21 < pts {
+			tm.F21 = ^uint64(0)
+		} else {
+			tm.F21 += pts
+		}
+	}
+	newLv, curFloor, nextThresh := s.teamLevelForPointsLocked(tm.F21)
+	tm.F22 = newLv
+	tm.F31 = curFloor
+	tm.F32 = nextThresh
+	s.teams[teamID] = normalizeTeamInfo(tm)
+	if newLv > prevLv {
+		s.pushTeamNoticeLocked(teamID, noticeTypeTeamRankUp, now)
+	}
+	// Build thresholds [exp[prevLv], ..., exp[newLv], exp[newLv+1]] (capped to <=32 entries).
+	startLv := prevLv
+	if newLv > startLv+30 {
+		startLv = newLv - 30
+	}
+	thresholds := make([]uint64, 0, (newLv-startLv)+2)
+	for lv := startLv; lv <= newLv; lv++ {
+		thresholds = append(thresholds, s.teamLevelThresholdLocked(lv))
+	}
+	thresholds = append(thresholds, nextThresh)
+	return prevLv, newLv, tm.F21, thresholds
 }
 
 func removeUint32Slice(xs []uint32, target uint32) []uint32 {
@@ -286,11 +342,10 @@ func (s *Server) addPlayerToTeamLocked(teamID uint32, p *player) bool {
 	if idx, _ := findTeamMember(tm, p.info.F1); idx >= 0 {
 		return false
 	}
-	role := uint32(0)
-	if len(tm.F7) == 0 {
-		role = 1
+	if len(tm.F7) == 0 || tm.F8 == 0 {
+		tm.F8 = p.info.F1
 	}
-	tm.F7 = append(tm.F7, TeamMemberInfo{F1: p.info.F1, F2: role, F3: 0})
+	tm.F7 = append(tm.F7, TeamMemberInfo{F1: p.info.F1, F2: 0, F3: 0})
 	tm.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
 	s.teams[teamID] = normalizeTeamInfo(tm)
 	p.info.F3 = teamID
@@ -325,15 +380,15 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 	prevTeamCopy.F7 = append([]TeamMemberInfo(nil), prevTeam.F7...)
 	prevExtra := cloneTeamExtra(s.teamExtras[tid])
 
+	var prevBlocks map[uint32]TerritoryBlock
+	var prevLand map[uint32][]byte
+
 	p.info.F3 = 0
 	if hadTeam {
 		members := make([]TeamMemberInfo, 0, len(prevTeam.F7))
-		wasLeader := false
+		wasLeader := prevTeam.F8 == p.info.F1
 		for _, m := range prevTeam.F7 {
 			if m.F1 == p.info.F1 {
-				if m.F2 == 1 {
-					wasLeader = true
-				}
 				continue
 			}
 			members = append(members, m)
@@ -342,18 +397,38 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 			delete(s.teams, tid)
 			delete(s.teamExtras, tid)
 			s.queueDeleteBlobLocked("team_emblems", tid)
-		} else {
-			if wasLeader {
-				hasLeader := false
-				for _, m := range members {
-					if m.F2 == 1 {
-						hasLeader = true
-						break
+			nowUnix := time.Now().Unix()
+			for bid, b := range s.territories {
+				if b == nil || (b.OwnerTeamID != tid && b.LockedByTeamID != tid) {
+					continue
+				}
+				if prevBlocks == nil {
+					prevBlocks = make(map[uint32]TerritoryBlock)
+				}
+				prevBlocks[bid] = *b
+				if b.OwnerTeamID == tid {
+					if raw, ok := s.landMemBlobs[bid]; ok {
+						if prevLand == nil {
+							prevLand = make(map[uint32][]byte)
+						}
+						prevLand[bid] = bytes.Clone(raw)
 					}
+					b.OwnerTeamID = 0
+					b.Durability = defaultBlockDurability
+					b.DefensePoints = 200
+					b.HasCustomDefense = false
+					b.CapturedUnix = 0
+					b.UpdatedUnix = nowUnix
+					s.clearLandBlobLocked(bid)
 				}
-				if !hasLeader {
-					members[0].F2 = 1
+				if b.LockedByTeamID == tid {
+					b.LockedByTeamID = 0
+					b.LockExpiresUnix = 0
 				}
+			}
+		} else {
+			if wasLeader || prevTeam.F8 == 0 {
+				prevTeam.F8 = members[0].F1
 			}
 			prevTeam.F7 = members
 			prevTeam.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
@@ -371,6 +446,13 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 		}
 		if prevExtra != nil {
 			s.teamExtras[tid] = prevExtra
+		}
+		for bid, pb := range prevBlocks {
+			cp := pb
+			s.territories[bid] = &cp
+		}
+		for bid, raw := range prevLand {
+			s.landMemBlobs[bid] = bytes.Clone(raw)
 		}
 	}
 	return tid, rollback
@@ -469,18 +551,32 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		prev := tm
-		// ModifyMemberChangableTeamInfo (0x017A0C84) maps:
-		// F8=Language->TeamInfo.F9, F9=Nationality->TeamInfo.F10,
-		// F23=Base->TeamInfo.F24, F10=Stance->TeamInfo.F11,
-		// F11=Color->TeamInfo.F12, F13->F14, F14->F15, F20->F20, F24->F17.
-		tm.F9 = q.F8
-		tm.F10 = q.F9
-		tm.F24 = q.F23
-		tm.F11 = q.F10
-		tm.F12 = q.F11
-		tm.F14 = q.F13
-		tm.F15 = q.F14
-		tm.F20 = q.F20
+		// ModifyMemberChangableTeamInfo (func_016EDF78) serializes ONLY the single edited field
+		// and omits untouched fields; apply non-nil pointer fields only so untouched Team Data persists.
+		if q.F8 != nil {
+			tm.F9 = *q.F8
+		}
+		if q.F9 != nil {
+			tm.F10 = *q.F9
+		}
+		if q.F23 != nil {
+			tm.F24 = *q.F23
+		}
+		if q.F10 != nil {
+			tm.F11 = *q.F10
+		}
+		if q.F11 != nil {
+			tm.F12 = *q.F11
+		}
+		if q.F13 != nil {
+			tm.F14 = *q.F13
+		}
+		if q.F14 != nil {
+			tm.F15 = *q.F14
+		}
+		if q.F20 != nil {
+			tm.F20 = *q.F20
+		}
 		if q.F24 != nil {
 			tm.F17 = trimField(q.F24, maxTeamCommentBytes)
 		}
@@ -514,7 +610,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		var newSalt, newHash string
-		setNewPassword := q.F7 != nil && len(q.F7) > 0
+		setNewPassword := q.F6 == teamJoinPassword && q.F7 != nil && len(q.F7) > 0
 		if setNewPassword {
 			now := time.Now().UTC()
 			if !s.allowTeamPasswordOpLocked(p.info.F1, now) {
@@ -546,7 +642,15 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		tm.F33 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
 		tm = normalizeTeamInfo(tm)
 		s.teams[tid] = tm
-		if q.F7 != nil {
+		if tm.F16 != teamJoinPassword {
+			// Non-password enlistment modes (Closed, Screening, Free/Auto) must never
+			// retain or accept a password hash — ACV can still transmit a non-empty
+			// cached password buffer in q.F7 when switching a team back to Free Enlistment.
+			if ex := s.teamExtras[tid]; ex != nil && (ex.PasswordHash != "" || ex.PasswordSalt != "") {
+				ex.PasswordSalt = ""
+				ex.PasswordHash = ""
+			}
+		} else if q.F7 != nil {
 			ex := s.ensureTeamExtraLocked(tid)
 			if len(q.F7) == 0 {
 				ex.PasswordSalt = ""
@@ -554,11 +658,6 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			} else {
 				ex.PasswordSalt = newSalt
 				ex.PasswordHash = newHash
-			}
-		} else if tm.F16 != teamJoinPassword {
-			if ex := s.teamExtras[tid]; ex != nil && ex.PasswordHash != "" {
-				ex.PasswordSalt = ""
-				ex.PasswordHash = ""
 			}
 		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
@@ -616,13 +715,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		return marshalOK(normalizeTeamInfo(s.teams[tid])), false, true
 
-	case 1014: // RequestJoinTeam (approval-based request)
+	case 1014: // RequestJoinTeam (approval-based request; allowed while already in another team)
 		var q RequestJoinTeam
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
 		p := s.getOrCreatePlayer(ss.identity)
-		if p == nil || p.info.F3 != 0 {
+		if p == nil || q.F2 == 0 || q.F2 == p.info.F3 {
 			return rpcError(), false, true
 		}
 		tm, ok := s.teams[q.F2]
@@ -645,13 +744,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		return OKResponse(nil), false, true
 
-	case 1040: // RequestJoinTeamForAutoType
+	case 1040: // RequestJoinTeamForAutoType (func_008A5F60 sends 1040 directly even while in another team)
 		var q RequestJoinTeamForAutoType
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
 		p := s.getOrCreatePlayer(ss.identity)
-		if p == nil || p.info.F3 != 0 {
+		if p == nil || q.F2 == 0 || q.F2 == p.info.F3 {
 			return rpcError(), false, true
 		}
 		tm, ok := s.teams[q.F2]
@@ -664,7 +763,11 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		prevTeam := tm
 		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
 		prevExtra := cloneTeamExtra(s.teamExtras[q.F2])
+		_, leaveRollback := s.removePlayerFromTeamLocked(p)
 		if !s.addPlayerToTeamLocked(q.F2, p) {
+			if leaveRollback != nil {
+				leaveRollback()
+			}
 			return rpcError(), false, true
 		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
@@ -673,17 +776,20 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 				s.teamExtras[q.F2] = prevExtra
 			}
 			p.info.F3 = 0
+			if leaveRollback != nil {
+				leaveRollback()
+			}
 			return rpcError(), false, true
 		}
 		return OKResponse(nil), false, true
 
-	case 1039: // RequestJoinTeamForPasswordType
+	case 1039: // RequestJoinTeamForPasswordType (client sends 1039 directly even while in another team)
 		var q RequestJoinTeamForPasswordType
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
 		p := s.getOrCreatePlayer(ss.identity)
-		if p == nil || p.info.F3 != 0 {
+		if p == nil || q.F2 == 0 || q.F2 == p.info.F3 {
 			return rpcError(), false, true
 		}
 		tm, ok := s.teams[q.F2]
@@ -714,7 +820,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		p = s.lookupPlayer(ss.identity)
 		tm, ok = s.teams[q.F2]
 		curEx := s.teamExtras[q.F2]
-		if p == nil || p.info.F3 != 0 || !ok || len(tm.F7) >= maxTeamMembers ||
+		if p == nil || q.F2 == p.info.F3 || !ok || len(tm.F7) >= maxTeamMembers ||
 			tm.F16 != teamJoinPassword || curEx == nil || curEx.PasswordHash != exSnap.PasswordHash {
 			return rpcError(), false, true
 		}
@@ -722,7 +828,11 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		prevTeam := tm
 		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
 		prevExtra := cloneTeamExtra(s.teamExtras[q.F2])
+		_, leaveRollback := s.removePlayerFromTeamLocked(p)
 		if !s.addPlayerToTeamLocked(q.F2, p) {
+			if leaveRollback != nil {
+				leaveRollback()
+			}
 			return rpcError(), false, true
 		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
@@ -731,6 +841,9 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 				s.teamExtras[q.F2] = prevExtra
 			}
 			p.info.F3 = 0
+			if leaveRollback != nil {
+				leaveRollback()
+			}
 			return rpcError(), false, true
 		}
 		return OKResponse(nil), false, true
@@ -789,10 +902,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			return rpcError(), false, true
 		}
 		dstTeam, ok := s.teams[q.F2]
-		if !ok || len(dstTeam.F7) >= maxTeamMembers || dstTeam.F16 != teamJoinAuto {
+		if !ok || len(dstTeam.F7) >= maxTeamMembers {
 			return rpcError(), false, true
 		}
-		if ex := s.teamExtras[q.F2]; ex != nil && ex.PasswordHash != "" {
+		ex := s.teamExtras[q.F2]
+		approvedMove := dstTeam.F16 == teamJoinApproval && ex != nil && containsUint32(ex.ApprovedApplicants, p.info.F1)
+		autoMove := dstTeam.F16 == teamJoinAuto && (ex == nil || ex.PasswordHash == "")
+		if !approvedMove && !autoMove {
 			return rpcError(), false, true
 		}
 		prevDst := dstTeam
@@ -846,21 +962,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if tIdx < 0 {
 			return rpcError(), false, true
 		}
-		prevMembers := append([]TeamMemberInfo(nil), tm.F7...)
+		prevLeader := tm.F8
 		prevF34 := tm.F34
-		members := append([]TeamMemberInfo(nil), tm.F7...)
-		for i := range members {
-			if members[i].F1 == targetPID {
-				members[i].F2 = 1
-			} else if members[i].F2 == 1 {
-				members[i].F2 = 0
-			}
-		}
-		tm.F7 = members
+		tm.F8 = targetPID
 		tm.F34 = normalizeUpdateDateInfo(UpdateDateInfo{F4: nowDateTime()})
 		s.teams[tid] = normalizeTeamInfo(tm)
 		if err := s.persistStateWhileUnlocking(); err != nil {
-			tm.F7 = prevMembers
+			tm.F8 = prevLeader
 			tm.F34 = prevF34
 			s.teams[tid] = normalizeTeamInfo(tm)
 			return rpcError(), false, true
@@ -893,11 +1001,8 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		}
 		prevMembers := append([]TeamMemberInfo(nil), tm.F7...)
 		members := append([]TeamMemberInfo(nil), tm.F7...)
-		// Client sends TeamMemberInfo{F2=q.F3, F3=q.F4}; preserve leadership invariant
-		// (leadership transfers only via SwitchTeamLeader RPC 1036).
-		if members[idx].F2 != 1 && q.F3 != 1 {
-			members[idx].F2 = q.F3
-		}
+		// TeamMemberInfo.F2 is Player Rank (00..99/M1..A10); TeamInfo.F8 owns leadership.
+		members[idx].F2 = q.F3
 		members[idx].F3 = q.F4
 		tm.F7 = members
 		s.teams[tid] = normalizeTeamInfo(tm)
@@ -953,6 +1058,17 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			}
 			s.pushPlayerNoticeLocked(applicant, noticeTypeEnlistmentAccepted, now)
 			s.pushTeamNoticeLocked(tid, noticeTypeNewTeamMember, now)
+		} else if q.F4 == 1 && applicant != nil && applicant.info.F3 != tid {
+			// Applicant is currently in another team: move to ApprovedApplicants so RPC 1018
+			// reports status=1 (approved) and they can finalize transfer via RPC 1015.
+			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, q.F3)
+			if !containsUint32(ex.ApprovedApplicants, q.F3) {
+				ex.ApprovedApplicants = append(ex.ApprovedApplicants, q.F3)
+			}
+			if ex.JoinVotes != nil {
+				delete(ex.JoinVotes, q.F3)
+			}
+			s.pushPlayerNoticeLocked(applicant, noticeTypeEnlistmentAccepted, now)
 		} else {
 			ex.JoinRequests = removeUint32Slice(ex.JoinRequests, q.F3)
 			ex.ApprovedApplicants = removeUint32Slice(ex.ApprovedApplicants, q.F3)

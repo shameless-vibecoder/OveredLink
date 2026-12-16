@@ -4,6 +4,8 @@
 package admin
 
 import (
+	"errors"
+	"io"
 	"os"
 	"syscall"
 	"unsafe"
@@ -68,4 +70,57 @@ func (s *ttyState) Restore() {
 	}
 	s.restored = true
 	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, uintptr(s.fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&s.orig)))
+}
+
+func tuiStopSignals() []os.Signal {
+	return []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+}
+
+// readTTYInput waits up to timeoutMs for input on f without spinning on SSH/PTY
+// hangup (returns eof=true on POLLHUP/POLLERR/POLLNVAL, io.EOF, or EIO).
+func readTTYInput(f *os.File, buf []byte, timeoutMs int) (n int, eof bool, err error) {
+	if f == nil {
+		return 0, true, nil
+	}
+	const (
+		pollIn   int16 = 0x0001
+		pollErr  int16 = 0x0008
+		pollHup  int16 = 0x0010
+		pollNval int16 = 0x0020
+	)
+	type pollFD struct {
+		fd      int32
+		events  int16
+		revents int16
+	}
+	pfd := pollFD{fd: int32(f.Fd()), events: pollIn}
+	r1, _, errno := syscall.Syscall(syscall.SYS_POLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(timeoutMs))
+	if errno != 0 {
+		if errno == syscall.EINTR {
+			return 0, false, nil
+		}
+		return 0, true, errno
+	}
+	if r1 == 0 {
+		return 0, false, nil
+	}
+	if (pfd.revents & (pollErr | pollHup | pollNval)) != 0 {
+		if (pfd.revents & pollIn) == 0 {
+			return 0, true, nil
+		}
+	}
+	n, err = f.Read(buf)
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) || errors.Is(err, os.ErrClosed) {
+			return n, true, nil
+		}
+		if errors.Is(err, syscall.EINTR) {
+			return 0, false, nil
+		}
+		return n, true, err
+	}
+	if n == 0 {
+		return 0, true, nil
+	}
+	return n, false, nil
 }

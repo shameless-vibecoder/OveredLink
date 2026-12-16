@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -72,7 +71,7 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 	}()
 
 	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigCh, tuiStopSignals()...)
 	defer signal.Stop(sigCh)
 
 	fmt.Fprint(stdout, "\x1b[?1049h\x1b[?25l")
@@ -105,7 +104,13 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 			dirty = false
 		}
 
-		n, _ := stdin.Read(buf)
+		n, eof, rerr := readTTYInput(stdin, buf, 100)
+		if rerr != nil {
+			return rerr
+		}
+		if eof {
+			return nil
+		}
 		if n <= 0 {
 			continue
 		}
@@ -116,12 +121,12 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 	}
 }
 
-func (st *tuiState) refresh() {
+func (st *tuiState) refresh() bool {
 	var h HealthResponse
 	if _, err := st.cli.DoJSON("GET", "/admin/v1/health", nil, &h); err != nil {
 		st.statusMsg = "Refresh failed: " + err.Error()
 		st.statusErr = true
-		return
+		return false
 	}
 	st.health = h
 	st.lastSync = time.Now()
@@ -173,6 +178,7 @@ func (st *tuiState) refresh() {
 		}
 	}
 	st.clampSel()
+	return true
 }
 
 func (st *tuiState) maxSel() int {
@@ -557,9 +563,10 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 			st.sel = n - 1
 		}
 	case 'r':
-		st.refresh()
-		st.statusMsg = "Refreshed."
-		st.statusErr = false
+		if st.refresh() {
+			st.statusMsg = "Refreshed."
+			st.statusErr = false
+		}
 	case ' ':
 		st.paused = !st.paused
 		st.statusMsg = boolLabel(st.paused, "Auto-refresh PAUSED.", "Auto-refresh RESUMED.")
@@ -976,7 +983,7 @@ func (st *tuiState) renderFrame(cols, rows int) string {
 		if st.statusErr {
 			msgCol = "1;31"
 		}
-		b.WriteString(truncateANSI(" "+st.c(msgCol, st.statusMsg), cols) + "\r\n")
+		b.WriteString(truncateANSI(" "+st.c(msgCol, sanitizeTUI(st.statusMsg)), cols) + "\r\n")
 	}
 	cliHint := st.lastCLICmd
 	if cliHint == "" {
@@ -1010,8 +1017,15 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			if w.Conquest != nil {
 				claimed, total, cont = w.Conquest.ClaimedBlocks, w.Conquest.TotalBlocks, w.Conquest.Contested
 			}
+			worldStatus := st.badge(true, "ONLINE", "OFF")
+			if w.PersistDegraded {
+				worldStatus = st.c("1;37;41", " PERSIST DEGRADED ")
+			}
 			out = append(out, fmt.Sprintf("  ACVSV World Mode   %s  epoch=%s  pilots=%d/%d  teams=%d  mercs=%d  sess=%d",
-				st.badge(true, "ONLINE", "OFF"), w.WorldEpoch, w.OnlinePilots, w.RegisteredPilots, w.Teams, w.ActiveMercenaries, w.ActiveSessions))
+				worldStatus, sanitizeTUI(w.WorldEpoch), w.OnlinePilots, w.RegisteredPilots, w.Teams, w.ActiveMercenaries, w.ActiveSessions))
+			if w.PersistDegraded {
+				out = append(out, st.c("1;31", "  WARNING: World state.json persistence is DEGRADED (check disk space / permissions / logs)!"))
+			}
 			fpTxt := ""
 			if fp := w.Flashpoint; fp != nil {
 				if fp.FinaleActive {
@@ -1052,15 +1066,15 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			case "maint":
 				col = "1;31"
 			}
-			body := a.Message
+			body := sanitizeTUI(a.Message)
 			if a.Title != "" {
-				body = a.Title + ": " + body
+				body = sanitizeTUI(a.Title) + ": " + body
 			}
 			bridge := ""
 			if st.worldOn {
 				bridge = " [-> @Welcome P1]"
 			}
-			out = append(out, fmt.Sprintf("  MOTD Banner        %s %s%s", st.c(col, "["+strings.ToUpper(a.Level)+"]"), body, st.c("2", bridge)))
+			out = append(out, fmt.Sprintf("  MOTD Banner        %s %s%s", st.c(col, "["+strings.ToUpper(sanitizeTUI(a.Level))+"]"), body, st.c("2", bridge)))
 		} else {
 			out = append(out, "  MOTD Banner        "+st.c("2", "(none set — press [m] to publish to Web, Launcher & @Welcome)"))
 		}
@@ -1077,7 +1091,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 				}
 				for _, e := range evs {
 					ts := time.Unix(e.TimeUnix, 0).UTC().Format("15:04:05")
-					out = append(out, fmt.Sprintf("  %s [%-6s] %s", ts, strings.ToUpper(e.Service), e.Message))
+					out = append(out, fmt.Sprintf("  %s [%-6s] %s", ts, strings.ToUpper(sanitizeTUI(e.Service)), sanitizeTUI(e.Message)))
 				}
 			}
 		}
@@ -1103,8 +1117,12 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 					if i == st.sel {
 						prefix = st.c("1;38;5;208", "> ")
 					}
+					safeMembers := make([]string, len(r.Members))
+					for mi, m := range r.Members {
+						safeMembers[mi] = sanitizeTUI(m)
+					}
 					out = append(out, fmt.Sprintf("%s#%-4d %-6s [%d/%d] owner=%-16s members=%s",
-						prefix, r.ID, boolLabel(r.InMatch, "SORTIE", "LOBBY"), len(r.Members), r.MaxPlayers, r.Owner, strings.Join(r.Members, ",")))
+						prefix, r.ID, boolLabel(r.InMatch, "SORTIE", "LOBBY"), len(r.Members), r.MaxPlayers, sanitizeTUI(r.Owner), strings.Join(safeMembers, ",")))
 				}
 			}
 		case 1:
@@ -1118,7 +1136,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 					if i == st.sel {
 						prefix = st.c("1;38;5;208", "> ")
 					}
-					out = append(out, fmt.Sprintf("%sid=%-5d %-16s region=%-16s rooms=%v", prefix, p.ID, p.Name, p.Region, p.Rooms))
+					out = append(out, fmt.Sprintf("%sid=%-5d %-16s region=%-16s rooms=%v", prefix, p.ID, sanitizeTUI(p.Name), sanitizeTUI(p.Region), p.Rooms))
 				}
 			}
 		default:
@@ -1132,7 +1150,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 					if i == st.sel {
 						prefix = st.c("1;38;5;208", "> ")
 					}
-					out = append(out, fmt.Sprintf("%s%-16s banned %s", prefix, bn.Callsign, time.Unix(bn.BannedUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
+					out = append(out, fmt.Sprintf("%s%-16s banned %s", prefix, sanitizeTUI(bn.Callsign), time.Unix(bn.BannedUnix, 0).UTC().Format("2006-01-02 15:04 UTC")))
 				}
 			}
 		}
@@ -1222,7 +1240,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 					if pg.ImageID > 0 {
 						imgTag = fmt.Sprintf(" [PNG #%d]", pg.ImageID)
 					}
-					out = append(out, fmt.Sprintf("%s%s %s%s", prefix, st.c("1;36", fmt.Sprintf("Page %d/%d:", i+1, len(d.WelcomePages))), pg.Title, st.c("33", imgTag)))
+					out = append(out, fmt.Sprintf("%s%s %s%s", prefix, st.c("1;36", fmt.Sprintf("Page %d/%d:", i+1, len(d.WelcomePages))), sanitizeTUI(pg.Title), st.c("33", imgTag)))
 					bodyLines := strings.Split(strings.TrimSpace(pg.Body), "\n")
 					maxBody := 3
 					if maxRows < 18 {
@@ -1237,7 +1255,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 							break
 						}
 						if strings.TrimSpace(bl) != "" {
-							out = append(out, "    "+bl)
+							out = append(out, "    "+sanitizeTUI(bl))
 						}
 					}
 				}
@@ -1374,7 +1392,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 				if i == st.sel {
 					prefix = st.c("1;38;5;208", "> ")
 				}
-				out = append(out, fmt.Sprintf("%s%-18s verified=%-5v banned=%v", prefix, u.Username, u.Verified, u.Banned))
+				out = append(out, fmt.Sprintf("%s%-18s verified=%-5v banned=%v", prefix, sanitizeTUI(u.Username), u.Verified, u.Banned))
 			}
 		}
 
@@ -1436,7 +1454,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 						prefix = st.c("1;38;5;208", "> ")
 					}
 					ts := time.Unix(ev.TimeUnix, 0).UTC().Format("15:04:05")
-					out = append(out, fmt.Sprintf("%s%s [%-6s] %-5s %s", prefix, ts, strings.ToUpper(ev.Service), strings.ToUpper(ev.Level), ev.Message))
+					out = append(out, fmt.Sprintf("%s%s [%-6s] %-5s %s", prefix, ts, strings.ToUpper(sanitizeTUI(ev.Service)), strings.ToUpper(sanitizeTUI(ev.Level)), sanitizeTUI(ev.Message)))
 				}
 			}
 		}
@@ -1462,7 +1480,66 @@ func (st *tuiState) badge(ok bool, up, down string) string {
 	return st.c("1;31", down)
 }
 
+// sanitizeTUI strips ANSI/OSC escape sequences and C0/C1 control characters
+// from untrusted pilot/team/room/log strings before writing them to the TTY.
+func sanitizeTUI(s string) string {
+	if s == "" {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		ch := s[i]
+		if ch == 0x1b {
+			i++
+			if i < len(s) {
+				switch s[i] {
+				case '[': // CSI: ESC [ ... final byte 0x40..0x7E
+					i++
+					for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+						i++
+					}
+					if i < len(s) {
+						i++
+					}
+				case ']': // OSC: ESC ] ... BEL or ST (ESC \)
+					i++
+					for i < len(s) {
+						if s[i] == 0x07 {
+							i++
+							break
+						}
+						if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+							i += 2
+							break
+						}
+						i++
+					}
+				default:
+					i++
+				}
+			}
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if sz <= 0 {
+			break
+		}
+		i += sz
+		if r == '\t' || r == '\r' || r == '\n' {
+			out.WriteByte(' ')
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
 func truncatePlain(s string, maxRunes int) string {
+	s = sanitizeTUI(s)
 	if maxRunes <= 0 {
 		return ""
 	}

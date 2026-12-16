@@ -26,19 +26,30 @@ const (
 
 // OwnedPart represents one server-tracked part instance in a pilot's inventory.
 // ItemID is always >= 10000 so ACV's PartKey::IsServerItem accepts it.
+// Category is the server/param category (0..6, 10..13); SlotCategory is the
+// normalized ACV client slot category (0x00..0x0E, e.g. 0x0A=R Arm, 0x0B=L Arm,
+// 0x09=Recon, 0x0C=Overed, 0x0E=Shoulder) returned verbatim by RPC 1033.F4.
 type OwnedPart struct {
-	ItemID      uint64 `json:"item_id"`
-	Category    uint32 `json:"category"`
-	PartsID     uint32 `json:"parts_id"`
-	Price       uint32 `json:"price"`
-	IsCustom    bool   `json:"is_custom,omitempty"`
-	CustomName  string `json:"custom_name,omitempty"`
-	GrowType    int32  `json:"grow_type,omitempty"`
-	CurGrow     uint32 `json:"cur_grow,omitempty"`
-	MaxGrow     uint32 `json:"max_grow,omitempty"`
-	CreatorPSN  string `json:"creator_psn,omitempty"`
-	CreatorName string `json:"creator_name,omitempty"`
-	RawParamB64 string `json:"raw_param_b64,omitempty"`
+	ItemID       uint64 `json:"item_id"`
+	Category     uint32 `json:"category"`
+	SlotCategory uint32 `json:"slot_category,omitempty"`
+	PartsID      uint32 `json:"parts_id"`
+	Price        uint32 `json:"price"`
+	IsCustom     bool   `json:"is_custom,omitempty"`
+	CustomName   string `json:"custom_name,omitempty"`
+	GrowType     int32  `json:"grow_type,omitempty"`
+	CurGrow      uint32 `json:"cur_grow,omitempty"`
+	MaxGrow      uint32 `json:"max_grow,omitempty"`
+	CreatorPSN   string `json:"creator_psn,omitempty"`
+	CreatorName  string `json:"creator_name,omitempty"`
+	RawParamB64  string `json:"raw_param_b64,omitempty"`
+}
+
+func (it OwnedPart) clientSlotCategory() uint32 {
+	if it.SlotCategory != 0 {
+		return normalizeClientSlotCategory(it.SlotCategory, it.Category)
+	}
+	return defaultClientSlotCategory(it.Category)
 }
 
 // JunkListing represents a player-sold Arm Unit available in the Used/Junk Shop
@@ -237,6 +248,16 @@ func (s *Server) buildACVItemDataLocked(it OwnedPart) ACVItemData {
 	}
 }
 
+func (s *Server) playerTeamLevelLocked(p *player) uint32 {
+	if p == nil || p.info.F3 == 0 {
+		return 0
+	}
+	if tm, ok := s.teams[p.info.F3]; ok {
+		return tm.F22
+	}
+	return 0
+}
+
 func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 	decode := func(m any) bool { return UnmarshalProto(r.Body, m) == nil }
 	switch r.ID {
@@ -294,11 +315,14 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 					F1: it.ItemID,
 					F2: 0,
 					F3: it.PartsID,
-					F4: int32(it.Category),
-					// Live OveredV verification showed F5=true sets bit 0x40 in GPROG's
-					// synced inventory table, causing the client to skip RPC 1029 and
-					// hide the part from Assembly (unavailable/locked/traded flag).
-					// Always send false for active owned garage items!
+					// BLUS30516 func_00400188 / func_00FF03C4 pass F4 raw into
+					// func_00444748 as a client slot category (0x00..0x0E) without
+					// translating from server category (0..13).
+					F4: int32(it.clientSlotCategory()),
+					// F5=true forces the item into the single-instance Normal table
+					// (bit 0x40 in GPROG, skipping RPC 1029 custom/growth detail fetch).
+					// Always send false so func_003FFD68 routes growable/custom parts
+					// to the multi-instance table and non-growable parts to Normal.
 					F5: false,
 				})
 			}
@@ -345,6 +369,8 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 		if s.shopCatalog == nil || len(q.F2) == 0 {
 			return marshalOK(PlayerShopLineupForPartsList{}), false, true
 		}
+		caller := s.lookupPlayer(ss.identity)
+		teamLv := s.playerTeamLevelLocked(caller)
 		seenCat := make(map[uint32]bool, len(q.F2))
 		var matched []*ShopPartEntry
 		for _, cat := range q.F2 {
@@ -352,7 +378,11 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 				continue
 			}
 			seenCat[cat] = true
-			matched = append(matched, s.shopCatalog.partsByCat[cat]...)
+			for _, e := range s.shopCatalog.partsByCat[cat] {
+				if e.UnlockTeamLevel <= teamLv {
+					matched = append(matched, e)
+				}
+			}
 		}
 		limit := q.F4
 		if limit == 0 || limit > maxShopPageLimit {
@@ -447,11 +477,6 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			s.cfg.Logger.Printf("RPC 1078 reject: inventory full (pid=%d items=%d cap=%d)", p.info.F1, len(p.items), p.maxInventorySlots())
 			return rpcError(), false, true
 		}
-		// Reject invalid UTF-8 custom names cleanly rather than silently corrupting.
-		if len(q.F6) > 0 && !utf8.Valid(q.F6) {
-			s.cfg.Logger.Printf("RPC 1078 reject: invalid UTF-8 custom name (pid=%d)", p.info.F1)
-			return rpcError(), false, true
-		}
 
 		prevMoney, prevF11 := p.money, p.info.F11
 		prevItems := cloneOwnedParts(p.items)
@@ -485,6 +510,7 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			}
 			owned = jl.Part
 			owned.ItemID = s.allocItemIDLocked()
+			owned.SlotCategory = normalizeClientSlotCategory(q.F4, owned.Category)
 			setPlayerMoneyLocked(p, p.money-price)
 			p.items = append(p.items, owned)
 			s.junkPool = append(s.junkPool[:idx], s.junkPool[idx+1:]...)
@@ -503,11 +529,28 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 					p.info.F1, q.F2, q.F3, q.F4, e != nil, cat)
 				return rpcError(), false, true
 			}
+			if teamLv := s.playerTeamLevelLocked(p); teamLv < e.UnlockTeamLevel {
+				s.cfg.Logger.Printf("RPC 1078 reject: team level too low (pid=%d team_lv=%d req_lv=%d part=%d:%d)",
+					p.info.F1, teamLv, e.UnlockTeamLevel, e.Category, e.PartsID)
+				return rpcError(), false, true
+			}
 			price := uint64(e.Price)
 			if p.money < price {
 				s.cfg.Logger.Printf("RPC 1078 reject: insufficient Au (pid=%d money=%d price=%d part=%d:%d)",
 					p.info.F1, p.money, price, e.Category, e.PartsID)
 				return rpcError(), false, true
+			}
+			// Non-ArmUnit categories (Head/Core/Arms/Legs/FCS/Generator/Booster/Recon/
+			// Overed/Shoulder) are single-instance in ACV inventory; reject duplicate buys
+			// cleanly rather than charging Au for a second invisible entry.
+			if e.Category != 10 {
+				for _, existing := range p.items {
+					if existing.Category == e.Category && existing.PartsID == e.PartsID {
+						s.cfg.Logger.Printf("RPC 1078 reject: duplicate non-arm part (pid=%d cat=%d parts_id=%d)",
+							p.info.F1, e.Category, e.PartsID)
+						return rpcError(), false, true
+					}
+				}
 			}
 			growType := int32(0)
 			var maxGrow uint32
@@ -515,6 +558,11 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			isCustom := false
 			rawParam := s.shopCatalog.rawParams[shopPartKey{shopID: e.ShopID, lineupID: e.LineupID}]
 			if e.Category == 10 {
+				// Validate custom-name UTF-8 only for Arm Units where F6 is meaningful.
+				if len(q.F6) > 0 && !utf8.Valid(q.F6) {
+					s.cfg.Logger.Printf("RPC 1078 reject: invalid UTF-8 custom name (pid=%d)", p.info.F1)
+					return rpcError(), false, true
+				}
 				if isPartGrowable(e.Category, rawParam) {
 					if q.F7 >= 1 && q.F7 <= maxGrowTypeID {
 						growType = int32(q.F7)
@@ -527,17 +575,18 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 				isCustom = customName != "" || growType > 0
 			}
 			owned = OwnedPart{
-				ItemID:      s.allocItemIDLocked(),
-				Category:    e.Category,
-				PartsID:     e.PartsID,
-				Price:       e.Price,
-				IsCustom:    isCustom,
-				CustomName:  customName,
-				GrowType:    growType,
-				CurGrow:     0,
-				MaxGrow:     maxGrow,
-				CreatorPSN:  string(sanitizeUTF8Bytes(p.info.F2, maxPlayerFieldBytes)),
-				CreatorName: string(sanitizeUTF8Bytes(p.info.F4, maxPlayerFieldBytes)),
+				ItemID:       s.allocItemIDLocked(),
+				Category:     e.Category,
+				SlotCategory: normalizeClientSlotCategory(q.F4, e.Category),
+				PartsID:      e.PartsID,
+				Price:        e.Price,
+				IsCustom:     isCustom,
+				CustomName:   customName,
+				GrowType:     growType,
+				CurGrow:      0,
+				MaxGrow:      maxGrow,
+				CreatorPSN:   string(sanitizeUTF8Bytes(p.info.F2, maxPlayerFieldBytes)),
+				CreatorName:  string(sanitizeUTF8Bytes(p.info.F4, maxPlayerFieldBytes)),
 			}
 			setPlayerMoneyLocked(p, p.money-price)
 			p.items = append(p.items, owned)
@@ -1051,13 +1100,14 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 				maxGrow = defaultArmUnitMaxGrow
 			}
 			p.items = append(p.items, OwnedPart{
-				ItemID:      s.allocItemIDLocked(),
-				Category:    cat,
-				PartsID:     fp.F2,
-				Price:       price,
-				MaxGrow:     maxGrow,
-				CreatorPSN:  string(sanitizeUTF8Bytes(p.info.F2, maxPlayerFieldBytes)),
-				CreatorName: string(sanitizeUTF8Bytes(p.info.F4, maxPlayerFieldBytes)),
+				ItemID:       s.allocItemIDLocked(),
+				Category:     cat,
+				SlotCategory: normalizeClientSlotCategory(fp.F3, cat),
+				PartsID:      fp.F2,
+				Price:        price,
+				MaxGrow:      maxGrow,
+				CreatorPSN:   string(sanitizeUTF8Bytes(p.info.F2, maxPlayerFieldBytes)),
+				CreatorName:  string(sanitizeUTF8Bytes(p.info.F4, maxPlayerFieldBytes)),
 			})
 			changed = true
 		}

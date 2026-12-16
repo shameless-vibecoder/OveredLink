@@ -5,7 +5,9 @@ package admin
 
 import (
 	"errors"
+	"io"
 	"os"
+	"syscall"
 )
 
 type ttyState struct{}
@@ -30,3 +32,24 @@ func makeRawTTY(_ *os.File) (*ttyState, error) {
 }
 
 func (s *ttyState) Restore() {}
+
+func tuiStopSignals() []os.Signal {
+	return []os.Signal{os.Interrupt, syscall.SIGTERM}
+}
+
+func readTTYInput(f *os.File, buf []byte, _ int) (n int, eof bool, err error) {
+	if f == nil {
+		return 0, true, nil
+	}
+	n, err = f.Read(buf)
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) {
+			return n, true, nil
+		}
+		return n, true, err
+	}
+	if n == 0 {
+		return 0, true, nil
+	}
+	return n, false, nil
+}

@@ -47,17 +47,17 @@ type TeamIDList struct {
 // ---- Team Management & Roster RPCs ----
 
 type ModifyMemberChangableTeamInfo struct {
-	F1      uint32      `pb:"1"`
-	F5      uint32      `pb:"5"`
-	F8      uint32      `pb:"8"`
-	F9      uint32      `pb:"9"`
-	F10     uint32      `pb:"10"`
-	F11     ColorARGB32 `pb:"11"`
-	F13     uint32      `pb:"13"`
-	F14     uint32      `pb:"14"`
-	F20     uint32      `pb:"20"`
-	F23     uint32      `pb:"23"`
-	F24     []byte      `pb:"24"`
+	F1      uint32       `pb:"1"`
+	F5      uint32       `pb:"5"`
+	F8      *uint32      `pb:"8"`
+	F9      *uint32      `pb:"9"`
+	F10     *uint32      `pb:"10"`
+	F11     *ColorARGB32 `pb:"11"`
+	F13     *uint32      `pb:"13"`
+	F14     *uint32      `pb:"14"`
+	F20     *uint32      `pb:"20"`
+	F23     *uint32      `pb:"23"`
+	F24     []byte       `pb:"24"`
 	Unknown []Field
 }
 

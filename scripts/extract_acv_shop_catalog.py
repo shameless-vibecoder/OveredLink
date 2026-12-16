@@ -178,6 +178,21 @@ def extract_parts(
     counts = hdr[2:16]
     names = parse_fmg(find_partsname_fmg(usrdir))
 
+    # Load retail Team Level shop unlock requirements from patch.bnd::offlineshoplineup.bin
+    # (fallback param/offlineshoplineup.bin): 8B rows (>HBBHH = req_lv, cat, pad, parts_id, pad).
+    lineup_unlocks: dict[tuple[int, int], int] = {}
+    lineup_bytes = load_patch_bnd_member(patch_usrdir, "offlineshoplineup.bin")
+    if lineup_bytes is None:
+        local_lineup = os.path.join(usrdir, "param", "offlineshoplineup.bin")
+        if os.path.isfile(local_lineup):
+            lineup_bytes = open(local_lineup, "rb").read()
+    if lineup_bytes is not None:
+        for _rid, doff, _ in parse_param_bytes(lineup_bytes):
+            req_lv, lcat, _p0, lpid, _p1 = struct.unpack(">HBBHH", lineup_bytes[doff : doff + 8])
+            key = (lcat, lpid)
+            if key not in lineup_unlocks or req_lv < lineup_unlocks[key]:
+                lineup_unlocks[key] = req_lv
+
     parts: list[dict] = []
     all_parts_by_key: dict[tuple[int, int], dict] = {}
     pos = 0x34
@@ -212,19 +227,22 @@ def extract_parts(
             disp = raw_name.decode("shift_jis", errors="replace")
             if not include_damaged and disp.startswith("D/"):
                 continue
-            parts.append(
-                {
-                    "shop_id": 1,
-                    "lineup_id": next_lineup,
-                    "category": cat,
-                    "parts_id": pid,
-                    "model_id": mid,
-                    "price": price,
-                    "weight": weight,
-                    "en_drain": en_drain,
-                    "raw_param_b64": base64.b64encode(rec).decode("ascii"),
-                }
-            )
+            if lineup_unlocks and (cat, pid) not in lineup_unlocks:
+                continue
+            part_entry = {
+                "shop_id": 1,
+                "lineup_id": next_lineup,
+                "category": cat,
+                "parts_id": pid,
+                "model_id": mid,
+                "price": price,
+                "weight": weight,
+                "en_drain": en_drain,
+                "raw_param_b64": base64.b64encode(rec).decode("ascii"),
+            }
+            if lineup_unlocks:
+                part_entry["unlock_team_level"] = lineup_unlocks[(cat, pid)]
+            parts.append(part_entry)
             next_lineup += 1
         pos += cnt * stride
     if pos != len(data):
@@ -465,6 +483,25 @@ def extract_rewards_and_unlocks(
             if rid > 0 and len(available_cannons) < 255:
                 available_cannons.append(rid)
 
+    # 5. Team Level EXP curve (offlineexp2teamlv.bin, 1001 rows x 4B BE uint32)
+    # and base mission Team Points (missionmenudataparam.bin, col14 @ +0x38).
+    team_level_exp: list[int] = []
+    tlv_path = os.path.join(param_dir, "offlineexp2teamlv.bin")
+    if os.path.isfile(tlv_path):
+        tdata, trows = parse_param(tlv_path)
+        for _rid, doff, _ in trows:
+            team_level_exp.append(struct.unpack(">I", tdata[doff : doff + 4])[0])
+
+    mission_team_points: dict[str, int] = {}
+    mmd_path = os.path.join(param_dir, "missionmenudataparam.bin")
+    if os.path.isfile(mmd_path):
+        mdata, mrows = parse_param(mmd_path)
+        for rid, doff, _ in mrows:
+            if doff + 0x3C <= len(mdata):
+                pts = struct.unpack(">I", mdata[doff + 0x38 : doff + 0x3C])[0]
+                if 0 < pts < 0xFFFFFFFF:
+                    mission_team_points[str(rid)] = pts
+
     return (
         reward_parts,
         meta_achievements,
@@ -472,6 +509,8 @@ def extract_rewards_and_unlocks(
         subquest_rewards,
         usable_npc_mercs,
         available_cannons,
+        team_level_exp,
+        mission_team_points,
     )
 
 
@@ -494,6 +533,8 @@ def main() -> int:
         subquest_rewards,
         usable_npc_mercs,
         available_cannons,
+        team_level_exp,
+        mission_team_points,
     ) = extract_rewards_and_unlocks(args.usrdir, args.patch_usrdir, parts, all_parts_by_key)
 
     catalog = {
@@ -507,6 +548,8 @@ def main() -> int:
         "subquest_rewards": subquest_rewards,
         "usable_npc_mercenaries": usable_npc_mercs,
         "available_cannons": available_cannons,
+        "team_level_exp": team_level_exp,
+        "mission_team_points": mission_team_points,
     }
 
     out_dir = os.path.dirname(os.path.abspath(args.out))

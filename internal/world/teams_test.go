@@ -85,9 +85,10 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	}
 
 	// Bravo (member) CAN update member-changeable team info (1007) and team comment (1066)
+	col := ColorARGB32{F1: 255, F2: 200, F3: 100, F4: 50}
 	if st, body := callRPCTest(t, srv, "Bravo", 1007, ModifyMemberChangableTeamInfo{
 		F1:  1,
-		F11: ColorARGB32{F1: 255, F2: 200, F3: 100, F4: 50},
+		F11: &col,
 		F24: []byte("Sortie ready"),
 	}); st != 0 {
 		t.Fatalf("ModifyMemberChangableTeamInfo failed status=%d", st)
@@ -100,8 +101,8 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	if st, _ := callRPCTest(t, srv, "Bravo", 1066, RequestUpdateTeamMemberComment{F1: 2, F2: 1, F3: []byte("Bring sniper cannons")}); st != 0 {
 		t.Fatalf("RequestUpdateTeamMemberComment failed status=%d", st)
 	}
-	// Bravo updates own team member info via 1042 (F1=caller, F2=team, F3=member.F2, F4=member.F3).
-	// Also verify a non-leader cannot self-promote to leader (F2=1) via 1042.
+	// Bravo updates own team member info via 1042 (F1=caller, F2=team, F3=PlayerRank, F4=statusFlags).
+	// Leadership lives in TeamInfo.F8 (must remain Alpha=1), while F2/F3 update freely!
 	if st, _ := callRPCTest(t, srv, "Bravo", 1042, RequestUpdateMemberTeamInfo{F1: 2, F2: 1, F3: 1, F4: 7}); st != 0 {
 		t.Fatalf("RequestUpdateMemberTeamInfo failed status=%d", st)
 	}
@@ -113,8 +114,11 @@ func TestPhase2TeamLifecycleAuthorizationAndPersistence(t *testing.T) {
 	if err := UnmarshalProto(body, &tiAfter1042); err != nil {
 		t.Fatalf("unmarshal TeamInfo after 1042: %v", err)
 	}
-	if _, bm := findTeamMember(tiAfter1042, 2); bm.F2 == 1 || bm.F3 != 7 {
-		t.Fatalf("expected Bravo F2!=1 (no self-promotion) and F3=7, got %+v", bm)
+	if tiAfter1042.F8 != 1 {
+		t.Fatalf("expected leader F8 to stay Alpha (1), got %d", tiAfter1042.F8)
+	}
+	if _, bm := findTeamMember(tiAfter1042, 2); bm.F2 != 1 || bm.F3 != 7 {
+		t.Fatalf("expected Bravo F2=1 (PlayerRank) and F3=7, got %+v", bm)
 	}
 	// Non-leader setting non-leader F2=2 and F3=9 persists both fields cleanly.
 	if st, _ := callRPCTest(t, srv, "Bravo", 1042, RequestUpdateMemberTeamInfo{F1: 2, F2: 1, F3: 2, F4: 9}); st != 0 {
@@ -503,8 +507,9 @@ func TestSearchTeamIDListPredicatesAndWireFormat(t *testing.T) {
 	}
 
 	// 5. ModifyMemberChangableTeamInfo (1007) updates Lang/Nat/Base/Stance and is immediately searchable.
+	u11, u12, u13, u14 := uint32(11), uint32(12), uint32(13), uint32(14)
 	if st, _ := callRPCTest(t, srv, "LeadA", 1007, ModifyMemberChangableTeamInfo{
-		F1: 1, F8: 11, F9: 12, F23: 13, F10: 14,
+		F1: 1, F8: &u11, F9: &u12, F23: &u13, F10: &u14,
 	}); st != 0 {
 		t.Fatalf("ModifyMemberChangableTeamInfo status=%d", st)
 	}
@@ -564,5 +569,292 @@ func TestSearchTeamIDListPredicatesAndWireFormat(t *testing.T) {
 		if st, _ := callRPCTest(t, srv, "LeadA", rpcID, GetTeamInfo{F1: 1, F2: 1}); st == 0 {
 			t.Fatalf("RPC %d unexpectedly returned OK empty body", rpcID)
 		}
+	}
+}
+
+func TestFreeEnlistmentClearsPasswordAndAutoRepairsLegacyState(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	srv, err := New(Config{
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer srv.Close()
+
+	// Create password-protected team, then switch to Free Enlistment (teamJoinAuto)
+	// while client still transmits a non-empty cached password buffer in q.F7.
+	if st, _ := callRPCTest(t, srv, "LeadFree", 1006, CreateTeam{
+		F3: []byte("TestTeamPlsIgnore"), F4: []byte("TST"), F7: teamJoinPassword, F8: []byte("oldpw"),
+		F14: 1, F15: 1, F20: 1,
+	}); st != 0 {
+		t.Fatalf("CreateTeam failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "LeadFree", 1041, ModifyLeaderChangableTeamInfo{
+		F1: 1, F6: teamJoinAuto, F7: []byte("stale-buffer-pw"), F18: 1,
+	}); st != 0 {
+		t.Fatalf("ModifyLeaderChangableTeamInfo to Free failed: %d", st)
+	}
+	// Another pilot must immediately be able to join via RPC 1040 (Free Enlistment).
+	if st, _ := callRPCTest(t, srv, "Joiner1", 1040, RequestJoinTeamForAutoType{F2: 1}); st != 0 {
+		t.Fatalf("RPC 1040 Free Enlistment join failed after mode switch: status=%d", st)
+	}
+
+	// Simulate a legacy persisted team with F16=teamJoinAuto AND a stray PasswordHash,
+	// then reload from disk and verify startup auto-repair allows RPC 1040.
+	srv.mu.Lock()
+	srv.teamExtras[1].PasswordSalt = "deadbeef"
+	srv.teamExtras[1].PasswordHash = "pbkdf2$cafebabe"
+	srv.stateGen++
+	if err := srv.persistSnapshot(srv.snapshotPersistedStateLocked(), srv.stateGen); err != nil {
+		srv.mu.Unlock()
+		t.Fatalf("persist broken legacy team: %v", err)
+	}
+	srv.mu.Unlock()
+	_ = srv.Close()
+
+	srv2, err := New(Config{
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatalf("reload New: %v", err)
+	}
+	defer srv2.Close()
+
+	if st, _ := callRPCTest(t, srv2, "Joiner2", 1040, RequestJoinTeamForAutoType{F2: 1}); st != 0 {
+		t.Fatalf("RPC 1040 Free Enlistment join failed after startup auto-repair: status=%d", st)
+	}
+}
+
+func TestTeamDissolveReleasesConquestTerritories(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	if st, _ := callRPCTest(t, srv, "SoloLead", 1006, CreateTeam{
+		F3: []byte("SoloTerrTeam"), F4: []byte("SOL"), F7: teamJoinAuto,
+		F14: 1, F15: 1, F20: 1,
+	}); st != 0 {
+		t.Fatalf("CreateTeam failed: %d", st)
+	}
+
+	// Assign a Conquest territory block & custom defense blob to team 1.
+	srv.mu.Lock()
+	var ownedBid uint32
+	for bid, b := range srv.territories {
+		ownedBid = bid
+		b.OwnerTeamID = 1
+		b.Durability = 500
+		b.HasCustomDefense = true
+		b.LockedByTeamID = 1
+		b.LockExpiresUnix = 9999999999
+		srv.landMemBlobs[bid] = []byte("fake-defense-layout")
+		break
+	}
+	srv.mu.Unlock()
+	if ownedBid == 0 {
+		t.Fatalf("expected at least one default territory block")
+	}
+
+	// Leaving solo team dissolves it and must release owned territories back to NPC.
+	if st, _ := callRPCTest(t, srv, "SoloLead", 1021, RequestLeaveTeam{F2: 1}); st != 0 {
+		t.Fatalf("LeaveTeam (1021) failed: %d", st)
+	}
+
+	srv.mu.Lock()
+	b := srv.territories[ownedBid]
+	_, hasTeam := srv.teams[1]
+	_, hasLand := srv.landMemBlobs[ownedBid]
+	srv.mu.Unlock()
+	if hasTeam {
+		t.Fatalf("expected team 1 to be dissolved")
+	}
+	if b.OwnerTeamID != 0 || b.LockedByTeamID != 0 || b.HasCustomDefense || b.Durability != defaultBlockDurability {
+		t.Fatalf("territory %d still orphaned after dissolve: %+v", ownedBid, b)
+	}
+	if hasLand {
+		t.Fatalf("expected custom defense blob for block %d to be cleared", ownedBid)
+	}
+}
+
+func TestTeamDataPartialUpdateLeaderF8AndCrossTeamJoinFlows(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register 4 pilots so each can own a team and switch teams without prior LeaveTeam (1021).
+	pids := map[string]uint32{}
+	for _, id := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
+		st, body := callRPCTest(t, srv, id, 1003, CreateUserInfo{})
+		if st != 0 {
+			t.Fatalf("CreateUserInfo(%s) failed: %d", id, st)
+		}
+		var u UserInfo
+		if err := UnmarshalProto(body, &u); err != nil {
+			t.Fatal(err)
+		}
+		pids[id] = u.F1
+	}
+
+	// Alpha creates Screening team (team 1), Bravo creates Free team (2),
+	// Charlie creates Password team (3), Delta creates Free team (4).
+	if st, _ := callRPCTest(t, srv, "Alpha", 1006, CreateTeam{
+		F3: []byte("ScreenTeam"), F4: []byte("SCR"), F7: teamJoinApproval,
+		F14: 1, F15: 2, F20: 3,
+	}); st != 0 {
+		t.Fatalf("CreateTeam Alpha failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Bravo", 1006, CreateTeam{
+		F3: []byte("BravoSolo"), F4: []byte("BRV"), F7: teamJoinAuto,
+	}); st != 0 {
+		t.Fatalf("CreateTeam Bravo failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Charlie", 1006, CreateTeam{
+		F3: []byte("PassTeam"), F4: []byte("PAS"), F7: teamJoinPassword, F8: []byte("pw123"),
+	}); st != 0 {
+		t.Fatalf("CreateTeam Charlie failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Delta", 1006, CreateTeam{
+		F3: []byte("FreeTeam"), F4: []byte("FRE"), F7: teamJoinAuto,
+	}); st != 0 {
+		t.Fatalf("CreateTeam Delta failed: %d", st)
+	}
+
+	// 1. Verify TeamInfo.F8 == leader player ID and RPC 1007 single-field edits never clobber other fields.
+	st, b1 := callRPCTest(t, srv, "Alpha", 1005, GetTeamInfo{F1: 1})
+	if st != 0 {
+		t.Fatalf("GetTeamInfo(1) failed: %d", st)
+	}
+	var ti TeamInfo
+	if err := UnmarshalProto(b1, &ti); err != nil {
+		t.Fatal(err)
+	}
+	if ti.F8 != pids["Alpha"] {
+		t.Fatalf("TeamInfo.F8 = %d, want Alpha (%d)", ti.F8, pids["Alpha"])
+	}
+	u32 := func(v uint32) *uint32 { return &v }
+	if st, _ := callRPCTest(t, srv, "Alpha", 1007, ModifyMemberChangableTeamInfo{F1: 1, F8: u32(5)}); st != 0 {
+		t.Fatalf("1007 opbase failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1007, ModifyMemberChangableTeamInfo{F1: 1, F9: u32(6)}); st != 0 {
+		t.Fatalf("1007 lang failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1007, ModifyMemberChangableTeamInfo{F1: 1, F10: u32(7)}); st != 0 {
+		t.Fatalf("1007 stance failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1007, ModifyMemberChangableTeamInfo{F1: 1, F13: u32(12)}); st != 0 {
+		t.Fatalf("1007 title failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1007, ModifyMemberChangableTeamInfo{F1: 1, F14: u32(9)}); st != 0 {
+		t.Fatalf("1007 soldier failed: %d", st)
+	}
+	if st, body := callRPCTest(t, srv, "Alpha", 1007, ModifyMemberChangableTeamInfo{F1: 1, F24: []byte("Find and destroy!")}); st != 0 {
+		t.Fatalf("1007 sortie text failed: %d", st)
+	} else {
+		var got TeamInfo
+		if err := UnmarshalProto(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.F9 != 5 || got.F10 != 6 || got.F11 != 7 || got.F14 != 12 || got.F15 != 9 || string(got.F17) != "Find and destroy!" {
+			t.Fatalf("partial 1007 clobbered fields: F9=%d F10=%d F11=%d F14=%d F15=%d F17=%q",
+				got.F9, got.F10, got.F11, got.F14, got.F15, string(got.F17))
+		}
+	}
+
+	// 2. Bravo (currently leader of solo team 2) joins Password team 3 directly via RPC 1039 (no 1021).
+	if st, _ := callRPCTest(t, srv, "Bravo", 1039, RequestJoinTeamForPasswordType{F2: 3, F3: []byte("pw123")}); st != 0 {
+		t.Fatalf("in-team Bravo 1039 join team 3 failed: %d", st)
+	}
+	st, ub := callRPCTest(t, srv, "Bravo", 1002, GetUserInfoByPlayerID{F1: pids["Bravo"]})
+	var bu UserInfo
+	if st != 0 || UnmarshalProto(ub, &bu) != nil || bu.F3 != 3 {
+		t.Fatalf("Bravo team after 1039 = %d, want 3", bu.F3)
+	}
+
+	// 3. Bravo (currently in team 3) joins Free team 4 directly via RPC 1040 (no 1021).
+	if st, _ := callRPCTest(t, srv, "Bravo", 1040, RequestJoinTeamForAutoType{F2: 4}); st != 0 {
+		t.Fatalf("in-team Bravo 1040 join team 4 failed: %d", st)
+	}
+	st, ub = callRPCTest(t, srv, "Bravo", 1002, GetUserInfoByPlayerID{F1: pids["Bravo"]})
+	if st != 0 || UnmarshalProto(ub, &bu) != nil || bu.F3 != 4 {
+		t.Fatalf("Bravo team after 1040 = %d, want 4", bu.F3)
+	}
+
+	// 4. Bravo (currently in team 4) applies to Screening team 1 (1014), Alpha approves (1016),
+	//    Bravo sees approval (1018) and switches into team 1 via 1015!
+	if st, _ := callRPCTest(t, srv, "Bravo", 1014, RequestJoinTeam{F1: pids["Bravo"], F2: 1}); st != 0 {
+		t.Fatalf("in-team Bravo 1014 apply team 1 failed: %d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "Alpha", 1016, VoteJoinTeamRequest{F1: pids["Alpha"], F2: 1, F3: pids["Bravo"], F4: 1}); st != 0 {
+		t.Fatalf("Alpha 1016 approve in-team Bravo failed: %d", st)
+	}
+	st, apBody := callRPCTest(t, srv, "Bravo", 1018, GetJoiningTeamStatus{F1: pids["Bravo"]})
+	var approvals JoiningTeamStatus
+	if st != 0 || UnmarshalProto(apBody, &approvals) != nil || len(approvals.F1) != 1 || approvals.F1[0].F1 != 1 || approvals.F1[0].F2 != 1 {
+		t.Fatalf("1018 approvals for Bravo = %+v (st=%d), want [{F1:1 F2:1}]", approvals.F1, st)
+	}
+	if st, _ := callRPCTest(t, srv, "Bravo", 1015, RequestMoveTeam{F1: pids["Bravo"], F2: 1}); st != 0 {
+		t.Fatalf("in-team Bravo 1015 accept screening team 1 failed: %d", st)
+	}
+	st, ub = callRPCTest(t, srv, "Bravo", 1002, GetUserInfoByPlayerID{F1: pids["Bravo"]})
+	if st != 0 || UnmarshalProto(ub, &bu) != nil || bu.F3 != 1 {
+		t.Fatalf("Bravo team after 1015 = %d, want 1", bu.F3)
+	}
+
+	// 5. Legacy snapshot with TeamInfo.F8 == 0 auto-repairs to leader PID on reload.
+	srv.mu.Lock()
+	tm1 := srv.teams[1]
+	tm1.F8 = 0
+	srv.teams[1] = tm1
+	srv.stateGen++
+	if err := srv.persistSnapshot(srv.snapshotPersistedStateLocked(), srv.stateGen); err != nil {
+		srv.mu.Unlock()
+		t.Fatalf("persist legacy F8=0: %v", err)
+	}
+	srv.mu.Unlock()
+	_ = srv.Close()
+
+	srv2, err := New(Config{
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatalf("reload srv2: %v", err)
+	}
+	defer srv2.Close()
+	st, b2 := callRPCTest(t, srv2, "Alpha", 1005, GetTeamInfo{F1: 1})
+	var ti2 TeamInfo
+	if st != 0 || UnmarshalProto(b2, &ti2) != nil || ti2.F8 != pids["Alpha"] {
+		t.Fatalf("reloaded TeamInfo.F8 = %d, want Alpha (%d)", ti2.F8, pids["Alpha"])
 	}
 }

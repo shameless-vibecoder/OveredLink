@@ -505,8 +505,11 @@ func TestRegisterBattleNormalResultMultiMember(t *testing.T) {
 	}
 	for i, w := range want {
 		got := res.F1[i]
-		if got.F1 != w.pid || got.F2 != w.tid || got.F3 != 101 || got.F4 != 7 || got.F5 != 30000 || got.F6 != w.net || got.F11 != w.money {
-			t.Fatalf("reward[%d] mismatch: got %+v, want pid=%d tid=%d net=%d money=%d", i, got, w.pid, w.tid, w.net, w.money)
+		if got.F1 != w.pid || got.F2 != w.tid || got.F3 != 101 || got.F4 != 7 || got.F5 != 30000 || got.F6 != w.net {
+			t.Fatalf("reward[%d] mismatch: got %+v, want pid=%d tid=%d net=%d", i, got, w.pid, w.tid, w.net)
+		}
+		if w.tid != 0 && (got.F10 != 500 || got.F11 != 500 || got.F13 != 500 || got.F14 != 2 || len(got.F18) < 2) {
+			t.Fatalf("reward[%d] team points/level mismatch: got %+v", i, got)
 		}
 		var ui UserInfo
 		if err := UnmarshalProto(call(sHost, 1002, GetUserInfoByPlayerID{F1: w.pid}), &ui); err != nil {

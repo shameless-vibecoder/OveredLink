@@ -430,9 +430,16 @@ func TestSubQuestMissionRewardsMetaOveredWeaponsAndUnlocks(t *testing.T) {
 		t.Fatalf("expected 2 IntegratedRewardInfo (mission clear + subquest), got %+v", clearRes.F1)
 	}
 	// Verify fixed IntegratedRewardInfo layout: F1=BattleNormalRewardCheckInfo, F2=[]RewardInfo!
-	// Balance: 10,000 + 5,000 (mission) + 15,000 (subquest) = 30,000 Au.
-	if clearRes.F1[0].F11 != 30000 {
-		t.Fatalf("post-clear money F11 = %d, want 30000", clearRes.F1[0].F11)
+	// Player balance (UserInfo.F11): 10,000 + 5,000 (mission) + 15,000 (subquest) = 30,000 Au.
+	// BattleRewardInfo.F11/F13 carry Team Cumulative Points: 500 (Story M01 base) + 120 (subquest) = 620 -> Lv 3!
+	if clearRes.F1[0].F9 != 120 || clearRes.F1[0].F10 != 620 || clearRes.F1[0].F11 != 620 || clearRes.F1[0].F14 != 3 {
+		t.Fatalf("post-clear team pts/level mismatch: %+v", clearRes.F1[0])
+	}
+	_, bUI := callRPCTest(t, srv, "Raven", 1002, GetUserInfoByPlayerID{F1: pid})
+	var ravenUI UserInfo
+	_ = UnmarshalProto(bUI, &ravenUI)
+	if ravenUI.F11 != 30000 {
+		t.Fatalf("post-clear UserInfo.F11 = %d, want 30000", ravenUI.F11)
 	}
 	// Replay of identical clear must be deduplicated (empty F15)!
 	_, bReplay := callRPCTest(t, srv, "Raven", 1089, RegisterBattleNormalResult{

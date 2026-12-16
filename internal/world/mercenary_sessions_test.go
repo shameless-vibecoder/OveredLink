@@ -36,9 +36,12 @@ func TestPhase2MercenaryLifecycleSearchMessagesAndRankings(t *testing.T) {
 		t.Fatalf("CreateTeam failed status=%d", st)
 	}
 
-	// MercAce registers as a live mercenary (1133) and heartbeats (1143)
+	// MercAce registers as a live mercenary (1133) with an exact 0x390-byte MercenaryData blob
+	// (including 512B waiting-room payload @ +0x188) and heartbeats (1143).
+	mercBlob := make([]byte, 0x390)
+	copy(mercBlob[0x188:], []byte("WAITING_ROOM_NRSessionSearchResult_PAYLOAD"))
 	if st, _ := callRPCTest(t, srv, "MercAce", 1133, RequestRegisterMercenary{
-		F1: 1, F2: 25000, F3: 1, F4: 2, F5: []byte("Boss specialist"),
+		F1: 1, F2: 13, F3: 4, F4: 7, F5: mercBlob,
 	}); st != 0 {
 		t.Fatalf("RequestRegisterMercenary failed status=%d", st)
 	}
@@ -46,7 +49,7 @@ func TestPhase2MercenaryLifecycleSearchMessagesAndRankings(t *testing.T) {
 		t.Fatalf("RequestContinueMercenaryRegistrationTask failed status=%d", st)
 	}
 
-	// ClientLead searches mercenaries (1135) -> must decode SearchMercenaryResultList.F8!
+	// ClientLead searches mercenaries (1135) -> F2=pilotName, F3=onlineID, F5=rank(7=F), F6=acType0, F7=acType1, F10=NAT(2)!
 	st, body := callRPCTest(t, srv, "ClientLead", 1135, RequestSearchMercenary{F3: []byte("merc")})
 	if st != 0 {
 		t.Fatalf("RequestSearchMercenary failed status=%d", st)
@@ -55,15 +58,24 @@ func TestPhase2MercenaryLifecycleSearchMessagesAndRankings(t *testing.T) {
 	if err := UnmarshalProto(body, &searchRes); err != nil || len(searchRes.F8) != 1 {
 		t.Fatalf("SearchMercenaryResultList mismatch: err=%v len=%d", err, len(searchRes.F8))
 	}
-	if searchRes.F8[0].F1 != 1 || string(searchRes.F8[0].F2) != "MercAce" || searchRes.F8[0].F6 != 25000 || string(searchRes.F8[0].F4) != "Boss specialist" {
-		t.Fatalf("unexpected search entry: %+v", searchRes.F8[0])
+	got := searchRes.F8[0]
+	if got.F1 != 1 || string(got.F2) != "MercAce" || string(got.F3) != "MercAce" ||
+		got.F5 != defaultMercenaryRank || got.F6 != 4 || got.F7 != 7 || got.F10 != defaultMercenaryNAT {
+		t.Fatalf("unexpected search entry: %+v", got)
 	}
 
-	// ClientLead inspects MercAce's AC build (1099)
-	st, body = callRPCTest(t, srv, "ClientLead", 1099, RequestGetMercenaryData{F2: 1})
+	// ClientLead inspects MercAce's 0x390-byte MercenaryData blob (1099) — must NOT be truncated!
+	st, body = callRPCTest(t, srv, "ClientLead", 1099, RequestGetMercenaryData{F1: 2, F2: 1})
 	var md MercenaryData
-	if st != 0 || UnmarshalProto(body, &md) != nil || !bytes.Equal(md.F1, acBlob) {
+	if st != 0 || UnmarshalProto(body, &md) != nil || !bytes.Equal(md.F1, mercBlob) {
 		t.Fatalf("RequestGetMercenaryData mismatch: st=%d len=%d", st, len(md.F1))
+	}
+
+	// ClientLead inspects MercAce's ACData via RPC 1074 (F1=caller=2, F2=target=1) — must return target's ACData!
+	st, body = callRPCTest(t, srv, "ClientLead", 1074, RequestGetACData{F1: 2, F2: 1})
+	var acd ACData
+	if st != 0 || UnmarshalProto(body, &acd) != nil || !bytes.Equal(acd.F1, acBlob) {
+		t.Fatalf("RequestGetACData(F1=caller,F2=target) mismatch: st=%d got=%q want=%q", st, acd.F1, acBlob)
 	}
 
 	// ClientLead sends hire/thank-you message (1115: F1=caller, F2=callerTeam, F3[]={F1=recipient, F2=kind});
@@ -106,10 +118,11 @@ func TestPhase2MercenaryLifecycleSearchMessagesAndRankings(t *testing.T) {
 		t.Fatalf("self mercenary ranking mismatch: st=%d entry=%+v", st, selfR)
 	}
 	// RPC 1108 sends F1=callerPlayer, F2=world constant 13 (must not read player 13).
+	// Default starting Mercenary Rank is 7 (F Rank; wire enum 1=S .. 7=F).
 	st, body = callRPCTest(t, srv2, "MercAce", 1108, RequestGetMercenaryRank{F1: 1, F2: 13})
 	var mr MercenaryRankInfo
-	if st != 0 || UnmarshalProto(body, &mr) != nil || mr.F1 != 1 {
-		t.Fatalf("mercenary rank mismatch: st=%d rank=%d", st, mr.F1)
+	if st != 0 || UnmarshalProto(body, &mr) != nil || mr.F1 != defaultMercenaryRank {
+		t.Fatalf("mercenary rank mismatch: st=%d rank=%d want=%d", st, mr.F1, defaultMercenaryRank)
 	}
 	st, body = callRPCTest(t, srv2, "MercAce", 1161, RequestGetUsableNpcMercenaryList{F1: 1, F2: 1})
 	if st != 0 {

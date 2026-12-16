@@ -664,3 +664,47 @@ func TestAdminNewWorldOpsAndTUIInteractions(t *testing.T) {
 		t.Fatalf("Help screen missing updated bindings:\n%s", f)
 	}
 }
+
+func TestCLIAndTUIM1Hardening(t *testing.T) {
+	_, _, _, adm := setupTestStack(t)
+
+	// 1. `world season` with no subcommand must return ExitUsage (never panic).
+	code, _, errOut := runCLI(t, adm, "world", "season")
+	if code != ExitUsage || !strings.Contains(errOut, "usage:") {
+		t.Fatalf("world season missing subcmd got code=%d err=%q, want ExitUsage", code, errOut)
+	}
+
+	// 2. `--dry-run` must prevent mutation on `world season set-days`, `auto-reset`, and `world territories set`.
+	code, out, errOut := runCLI(t, adm, "--dry-run", "world", "season", "set-days", "14")
+	if code != ExitOK || !strings.Contains(out, "[dry-run]") {
+		t.Fatalf("dry-run set-days got code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, adm, "--dry-run", "world", "season", "auto-reset", "off")
+	if code != ExitOK || !strings.Contains(out, "[dry-run]") {
+		t.Fatalf("dry-run auto-reset got code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, adm, "--dry-run", "world", "territories", "set", "1", "99")
+	if code != ExitOK || !strings.Contains(out, "[dry-run]") {
+		t.Fatalf("dry-run territories set got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 3. sanitizeTUI strips ANSI CSI, OSC, and control characters from untrusted strings.
+	dirty := "Bad\x1b[31mPilot\x1b]0;pwned\x07\r\n\x00Name\x1b]2;osc2\x1b\\OK"
+	clean := sanitizeTUI(dirty)
+	if strings.ContainsAny(clean, "\x1b\x07\x00\r\n") || !strings.Contains(clean, "BadPilot") || !strings.Contains(clean, "OK") {
+		t.Fatalf("sanitizeTUI(%q) = %q", dirty, clean)
+	}
+
+	// 4. TUI renders PERSIST DEGRADED alert loudly when World persistence is degraded.
+	cli, err := NewClient(adm.SocketPath(), adm.TCPAddr(), filepath.Join(adm.cfg.DataDir, "admin.token"), adm.cfg.DataDir)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	st := &tuiState{cli: cli, noColor: true}
+	st.refresh()
+	st.health.World.PersistDegraded = true
+	frame := st.renderFrame(110, 28)
+	if !strings.Contains(frame, "PERSIST DEGRADED") {
+		t.Fatalf("Overview missing PERSIST DEGRADED alert:\n%s", frame)
+	}
+}

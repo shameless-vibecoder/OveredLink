@@ -244,7 +244,8 @@ type RequestAttackMissionBattleLot struct {
 
 // AttackMissionBattleLotResult::IsInitialized (mask 0xBF + F6) requires F1..F6, F8.
 // F1: for F8==1: 4=PvP defender matched (join F7), 5=NPC battle (F8=npcGroupID), 1..3=unmatched (host & 1123).
-//     for F8==2: 1/4=PvP defender matched (join F7), 2/3=unmatched (host & 1123); 0 or >=5 is a client error!
+//
+//	for F8==2: 1/4=PvP defender matched (join F7), 2/3=unmatched (host & 1123); 0 or >=5 is a client error!
 type AttackMissionBattleLotResult struct {
 	F1      uint32           `pb:"1"` // resultType (1..5; 1..4 for req.F8==2)
 	F2      uint32           `pb:"2"` // worldID (13)

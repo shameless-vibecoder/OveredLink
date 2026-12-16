@@ -62,6 +62,8 @@ type ShopCatalog struct {
 	SubQuestRewards      []SubQuestRewardEntry     `json:"subquest_rewards,omitempty"`
 	UsableNPCMercenaries []uint32                  `json:"usable_npc_mercenaries,omitempty"`
 	AvailableCannons     []uint32                  `json:"available_cannons,omitempty"`
+	TeamLevelExp         []uint64                  `json:"team_level_exp,omitempty"`
+	MissionTeamPoints    map[uint32]uint32         `json:"mission_team_points,omitempty"`
 }
 
 // RewardGrantEntry describes one reward item granted by a mission clear,
@@ -100,15 +102,16 @@ type SubQuestRewardEntry struct {
 
 // ShopPartEntry defines one buyable part in the normal Parts Shop (RPC 1076/1077/1078).
 type ShopPartEntry struct {
-	ShopID      uint32 `json:"shop_id,omitempty"`
-	LineupID    uint32 `json:"lineup_id"`
-	Category    uint32 `json:"category"`
-	PartsID     uint32 `json:"parts_id"`
-	ModelID     uint32 `json:"model_id,omitempty"`
-	Price       uint32 `json:"price"`
-	Weight      uint32 `json:"weight,omitempty"`
-	ENDrain     uint32 `json:"en_drain,omitempty"`
-	RawParamB64 string `json:"raw_param_b64,omitempty"`
+	ShopID          uint32 `json:"shop_id,omitempty"`
+	LineupID        uint32 `json:"lineup_id"`
+	Category        uint32 `json:"category"`
+	PartsID         uint32 `json:"parts_id"`
+	ModelID         uint32 `json:"model_id,omitempty"`
+	Price           uint32 `json:"price"`
+	Weight          uint32 `json:"weight,omitempty"`
+	ENDrain         uint32 `json:"en_drain,omitempty"`
+	UnlockTeamLevel uint32 `json:"unlock_team_level,omitempty"`
+	RawParamB64     string `json:"raw_param_b64,omitempty"`
 }
 
 // ShopKeyItemEntry defines one buyable Emblem/Decal (0x20000|cat) or Workshop
@@ -152,25 +155,27 @@ type subQuestKey struct {
 }
 
 type compiledShopCatalog struct {
-	partsByCat       map[uint32][]*ShopPartEntry
-	partByLineup     map[shopPartKey]*ShopPartEntry
-	partByCatID      map[partCatID]*ShopPartEntry
-	rawParams        map[shopPartKey][]byte
-	rawParamsByCatID map[partCatID][]byte
-	keyByCat         map[uint32][]*ShopKeyItemEntry
-	keyByShopKey     map[shopKeyItemKey]*ShopKeyItemEntry
-	decalCats        []uint32
-	decalCatSet      map[uint32]bool
-	expTiers         []WorkshopExpansionTier
-	expByShopKey     map[shopKeyItemKey]WorkshopExpansionTier
-	metaByID         map[uint32][]RewardGrantEntry
-	missionClearRew  map[uint32][]RewardGrantEntry
-	subQuestRew      map[subQuestKey]SubQuestRewardEntry
-	usableNPCMercs   []uint32
-	availableCannons []uint32
-	totalParts       int
-	totalRewardParts int
-	totalKeyItems    int
+	partsByCat        map[uint32][]*ShopPartEntry
+	partByLineup      map[shopPartKey]*ShopPartEntry
+	partByCatID       map[partCatID]*ShopPartEntry
+	rawParams         map[shopPartKey][]byte
+	rawParamsByCatID  map[partCatID][]byte
+	keyByCat          map[uint32][]*ShopKeyItemEntry
+	keyByShopKey      map[shopKeyItemKey]*ShopKeyItemEntry
+	decalCats         []uint32
+	decalCatSet       map[uint32]bool
+	expTiers          []WorkshopExpansionTier
+	expByShopKey      map[shopKeyItemKey]WorkshopExpansionTier
+	metaByID          map[uint32][]RewardGrantEntry
+	missionClearRew   map[uint32][]RewardGrantEntry
+	subQuestRew       map[subQuestKey]SubQuestRewardEntry
+	usableNPCMercs    []uint32
+	availableCannons  []uint32
+	teamLevelExp      []uint64
+	missionTeamPoints map[uint32]uint32
+	totalParts        int
+	totalRewardParts  int
+	totalKeyItems     int
 }
 
 func defaultExpansionTiers() []WorkshopExpansionTier {
@@ -223,6 +228,46 @@ func shopCategoryMatches(reqCat, serverCat uint32) bool {
 	}
 	mapped, ok := clientPartCatToServer(reqCat)
 	return ok && mapped == serverCat
+}
+
+// defaultClientSlotCategory maps a server part category (0..6, 10..13) to its
+// canonical ACV client slot category (PartKey+0x00, 0x00..0x0E) for legacy
+// OwnedPart rows persisted before SlotCategory was recorded.
+func defaultClientSlotCategory(serverCat uint32) uint32 {
+	switch serverCat {
+	case 0, 1, 2, 3, 4, 5, 6:
+		return serverCat
+	case 10:
+		return 10 // Right Arm (0x0A)
+	case 11:
+		return 12 // Overed Weapon (0x0C)
+	case 12:
+		return 14 // Shoulder Unit (0x0E)
+	case 13:
+		return 9 // Recon Unit (0x09)
+	default:
+		return serverCat
+	}
+}
+
+// normalizeClientSlotCategory normalizes an ACV client slot category (0x00..0x10)
+// into the canonical owned-part slot category for serverCat, collapsing Right/Left
+// Bay (0x0F->0x0A, 0x10->0x0B) per BLUS30516 func_00443AA4 / func_00444748.
+// If rawSlot does not map to serverCat (e.g. a server category sent directly by
+// a synthetic caller, or 0 for legacy records), returns defaultClientSlotCategory.
+func normalizeClientSlotCategory(rawSlot, serverCat uint32) uint32 {
+	if rawSlot == 0x0F {
+		rawSlot = 0x0A
+	} else if rawSlot == 0x10 {
+		rawSlot = 0x0B
+	}
+	if mapped, ok := clientPartCatToServer(rawSlot); ok && mapped == serverCat {
+		if rawSlot == 0x0D {
+			return 0x0C // unused L Back slot -> Overed Weapon
+		}
+		return rawSlot
+	}
+	return defaultClientSlotCategory(serverCat)
 }
 
 func expectedPartRecordSize(cat uint32) int {
@@ -478,7 +523,114 @@ func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 		seenCannon[id] = true
 		cc.availableCannons = append(cc.availableCannons, id)
 	}
+	if len(cat.TeamLevelExp) >= 2 && cat.TeamLevelExp[0] == 0 {
+		validCurve := true
+		for i := 1; i < len(cat.TeamLevelExp); i++ {
+			if cat.TeamLevelExp[i] < cat.TeamLevelExp[i-1] {
+				validCurve = false
+				break
+			}
+		}
+		if validCurve {
+			cc.teamLevelExp = append([]uint64(nil), cat.TeamLevelExp...)
+		}
+	}
+	if len(cat.MissionTeamPoints) > 0 {
+		cc.missionTeamPoints = make(map[uint32]uint32, len(cat.MissionTeamPoints))
+		for mid, pts := range cat.MissionTeamPoints {
+			if pts > 0 && pts < 1000000 {
+				cc.missionTeamPoints[mid] = pts
+			}
+		}
+	}
 	return cc, nil
+}
+
+// defaultTeamLevelFloor returns the cumulative Team Points threshold for Team Level lv
+// matching ACV's retail offlineexp2teamlv.bin curve when no catalog curve is loaded.
+func defaultTeamLevelFloor(lv uint32) uint64 {
+	if lv == 0 {
+		return 0
+	}
+	var pts uint64
+	for l := uint32(1); l <= lv && l <= 1000; l++ {
+		switch {
+		case l <= 15:
+			pts += 200
+		case l <= 30:
+			pts += 400
+		case l <= 39:
+			pts += 800
+		case l <= 45:
+			pts += 1500
+		case l <= 50:
+			pts += 2000
+		default:
+			pts += 2500
+		}
+	}
+	return pts
+}
+
+// defaultMissionBaseTeamPoints returns retail base mission Team Points (missionmenudataparam.bin col14)
+// when an older shop_catalog.json does not yet carry mission_team_points.
+func defaultMissionBaseTeamPoints(missionID uint32) uint32 {
+	switch {
+	case missionID <= 11:
+		return 500 // Story Missions 00..09
+	case missionID == 4006:
+		return 10
+	case missionID == 4048:
+		return 50
+	case missionID >= 4000 && missionID <= 4047:
+		return 100 // Order Missions
+	default:
+		return 0
+	}
+}
+
+func (s *Server) teamLevelThresholdLocked(lv uint32) uint64 {
+	if s != nil && s.shopCatalog != nil && len(s.shopCatalog.teamLevelExp) >= 2 {
+		curve := s.shopCatalog.teamLevelExp
+		if int(lv) < len(curve) {
+			return curve[lv]
+		}
+		return curve[len(curve)-1]
+	}
+	return defaultTeamLevelFloor(lv)
+}
+
+func (s *Server) teamLevelForPointsLocked(totalPts uint64) (level uint32, curFloor uint64, nextThresh uint64) {
+	if s != nil && s.shopCatalog != nil && len(s.shopCatalog.teamLevelExp) >= 2 {
+		curve := s.shopCatalog.teamLevelExp
+		maxLv := len(curve) - 1
+		// Highest index i where curve[i] <= totalPts.
+		lv := sort.Search(len(curve), func(i int) bool { return curve[i] > totalPts }) - 1
+		if lv < 0 {
+			lv = 0
+		}
+		next := lv + 1
+		if next > maxLv {
+			next = maxLv
+		}
+		return uint32(lv), curve[lv], curve[next]
+	}
+	var lv uint32
+	for lv < 1000 && defaultTeamLevelFloor(lv+1) <= totalPts {
+		lv++
+	}
+	nextLv := lv + 1
+	if nextLv > 1000 {
+		nextLv = 1000
+	}
+	return lv, defaultTeamLevelFloor(lv), defaultTeamLevelFloor(nextLv)
+}
+
+func (s *Server) missionBaseTeamPointsLocked(missionID uint32) uint32 {
+	if s != nil && s.shopCatalog != nil && len(s.shopCatalog.missionTeamPoints) > 0 {
+		return s.shopCatalog.missionTeamPoints[missionID]
+	}
+	return defaultMissionBaseTeamPoints(missionID)
 }
 
 func (cc *compiledShopCatalog) setExpansionTiers(tiers []WorkshopExpansionTier) error {

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Config configures a standalone or embedded OveredLink ACVSV World Server.
@@ -368,10 +369,21 @@ func New(cfg Config) (*Server, error) {
 			}
 		}
 		for id, tm := range loaded.Teams {
-			srv.teams[id] = normalizeTeamInfo(tm)
+			if tm.F8 == 0 && len(tm.F7) > 0 {
+				repairedLegacyCats = true
+			}
+			normTm := normalizeTeamInfo(tm)
+			srv.teams[id] = normTm
 			var ex teamExtra
 			if lex, ok := loaded.TeamExtras[id]; ok {
 				ex = *cloneTeamExtra(&lex)
+			}
+			// Auto-repair legacy teams that had a stray password hash left over
+			// while in Closed/Screening/Free Enlistment mode (blocking RPC 1040/1015).
+			if normTm.F16 != teamJoinPassword && (ex.PasswordHash != "" || ex.PasswordSalt != "") {
+				ex.PasswordSalt = ""
+				ex.PasswordHash = ""
+				repairedLegacyCats = true
 			}
 			ex.emblem = st.loadBlob("team_emblems", id, maxEmblemBytes)
 			if ex.EmblemUGC == 0 && tm.F6 != 0 {
@@ -383,7 +395,18 @@ func New(cfg Config) (*Server, error) {
 			srv.ugcOwners[uid] = owner
 		}
 		for pid, mp := range loaded.MercProfiles {
-			srv.mercProfiles[pid] = cloneMercenaryProfile(&mp)
+			cp := cloneMercenaryProfile(&mp)
+			// Migrate pre-fix profiles initialized to wire rank 1 (S) with 0 sorties -> 7 (F),
+			// and clear any raw binary MercenaryData previously stored in Comment.
+			if cp.Sorties == 0 && cp.Rank == 1 {
+				cp.Rank = defaultMercenaryRank
+				repairedLegacyCats = true
+			}
+			if cp.Comment != "" && (!utf8.ValidString(cp.Comment) || strings.ContainsRune(cp.Comment, 0)) {
+				cp.Comment = ""
+				repairedLegacyCats = true
+			}
+			srv.mercProfiles[pid] = cp
 		}
 		for bid, tb := range loaded.Territories {
 			cp := tb
@@ -439,6 +462,8 @@ func (s *Server) Start() error {
 	if e != nil {
 		return e
 	}
+	_ = game.SetReadBuffer(2 << 20)
+	_ = game.SetWriteBuffer(2 << 20)
 	gate, e := net.Listen("tcp4", s.cfg.GateAddr)
 	if e != nil {
 		game.Close()
@@ -1381,7 +1406,21 @@ func normalizeTeamInfo(t TeamInfo) TeamInfo {
 	// TeamInfo::IsInitialized (0x017BDD48, mask 0x3FFFFFEF) requires all 29 singular fields.
 	t.F3 = nonNilBytes(t.F3)
 	t.F4 = nonNilBytes(t.F4)
+	// TeamInfo.F8 is leaderPlayerID (func_00F52B18); repair legacy teams where F8 was 0.
+	if t.F8 == 0 && len(t.F7) > 0 {
+		leaderID := t.F7[0].F1
+		for _, m := range t.F7 {
+			if m.F2 == 1 {
+				leaderID = m.F1
+				break
+			}
+		}
+		t.F8 = leaderID
+	}
 	t.F17 = nonNilBytes(t.F17)
+	if t.F32 == 0 {
+		t.F32 = defaultTeamLevelFloor(t.F22 + 1)
+	}
 	t.F27 = nonNilBytes(t.F27)
 	t.F33 = normalizeUpdateDateInfo(t.F33)
 	t.F34 = normalizeUpdateDateInfo(t.F34)
@@ -1639,7 +1678,7 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		}
 		joinMode := q.F7
 		var pwSalt, pwHash string
-		if len(q.F8) > 0 {
+		if len(q.F8) > 0 && joinMode != teamJoinApproval {
 			if joinMode == teamJoinClosed || joinMode == teamJoinAuto {
 				joinMode = teamJoinPassword
 			}
@@ -1662,11 +1701,12 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		s.nextTeam++
 		now := nowDateTime()
 		team := normalizeTeamInfo(TeamInfo{
-			F1:  s.nextTeam,
-			F3:  trimField(q.F3, maxPlayerFieldBytes),
-			F4:  trimField(q.F4, maxPlayerFieldBytes),
-			F7:  []TeamMemberInfo{{F1: p.info.F1, F2: 1, F3: 0}},
-			F8:  q.F21,
+			F1: s.nextTeam,
+			F3: trimField(q.F3, maxPlayerFieldBytes),
+			F4: trimField(q.F4, maxPlayerFieldBytes),
+			// TeamInfo.F8 is leaderPlayerID (func_00F52B18); TeamMemberInfo.F2 is Player Rank.
+			F7:  []TeamMemberInfo{{F1: p.info.F1, F2: 0, F3: 0}},
+			F8:  p.info.F1,
 			F9:  q.F9,
 			F10: q.F10,
 			F11: q.F11,
@@ -1676,6 +1716,8 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			F18: q.F18,
 			F20: q.F20,
 			F24: q.F22,
+			F31: 0,
+			F32: s.teamLevelThresholdLocked(1),
 			F33: UpdateDateInfo{F4: now},
 			F34: UpdateDateInfo{F4: now},
 			F38: UpdateDateInfo{F4: now},
@@ -1766,13 +1808,17 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 		}
 		// PlayerEmblem::IsInitialized (0x017587A8, mask 0x7) requires F1..F3.
 		return marshalOK(PlayerEmblem{F1: nonNilBytes(p.emblem), F2: p.emblemUGC, F3: false}), false
-	case 1074:
+	case 1074: // RequestGetACData (func_01750708: F1=callerPlayerID, F2=targetPlayerID)
 		var q RequestGetACData
 		if !decode(&q) {
 			return rpcError(), false
 		}
-		p := s.playersByID[q.F1]
-		if p == nil && q.F1 == 0 {
+		pid := q.F2
+		if pid == 0 {
+			pid = q.F1
+		}
+		p := s.playersByID[pid]
+		if p == nil && pid == 0 {
 			p = s.lookupPlayer(ss.identity)
 		}
 		if p == nil {

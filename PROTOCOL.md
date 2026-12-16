@@ -56,7 +56,9 @@ Entry: `rank:u32 | name:fixed[16] | score:s64 | comment:blob | unix_seconds:u64`
 Comments are at most 63 bytes. Queries return at most 100 entries. Scores retain
 the best value. Equal values preserve the earlier record; ties across players
 sort by timestamp then name. A board's initial order is fixed until its stored
-data is reset by the operator.
+data is reset by the operator. In Independent (unranked, `Unranked=true`, default)
+mode, `RECORD_SCORE` / `GET_RANKING` / `GET_RANKING_BY_ID` are disabled and return
+empty rankings without persisting scores.
 
 | Push | Body |
 |---|---|
@@ -95,19 +97,25 @@ ERROR `8F`: `code:u32`. Values match psnr.h:
 | 12 | REFUSED (including plaintext control when TLS required) |
 | 13 | NOT_INVITED (reserved) |
 
-UDP uses the same numeric port as TCP and begins with ASCII `PSNR`:
+UDP uses the same numeric port as TCP and multiplexes two 4-byte ASCII prefixes:
 
-* PROBE client→server: `PSNR | 01 | user:u32 | token:u32 | local_ip:bytes[4]`
-  (exactly 17 bytes). Local IP is ignored and never reflected.
-* PROBE_REPLY server→client: `PSNR | 81 | public_ip:bytes[4] | port:u16`
-  (exactly 11 bytes). Relay-only mode returns the synthetic endpoint.
-* PUNCH `02` is peer-to-peer control, not forwarded by the server.
-* RELAY client→server: `PSNR | 03 | from_user:u32 | token:u32 | to_user:u32 |
-  opaque_payload`. The **whole input datagram**, including the 17-byte header,
-  must be at most 1,500 bytes. Source must match its probed endpoint and both
-  users must share a room.
-* Forwarded RELAY: `PSNR | 03 | from_user:u32 | opaque_payload`. No token or
-  destination ID is forwarded. Invalid/unauthorized packets are silently dropped.
+1. **`PSNR`** (Independent relay):
+   * PROBE client→server: `PSNR | 01 | user:u32 | token:u32 | local_ip:bytes[4]`
+     (exactly 17 bytes). Local IP is ignored and never reflected.
+   * PROBE_REPLY server→client: `PSNR | 81 | public_ip:bytes[4] | port:u16`
+     (exactly 11 bytes). Relay-only mode returns the synthetic endpoint.
+   * PUNCH `02` is peer-to-peer control, not forwarded by the server.
+   * RELAY client→server: `PSNR | 03 | from_user:u32 | token:u32 | to_user:u32 |
+     opaque_payload`. The **whole input datagram**, including the 17-byte header,
+     must be at most 1,500 bytes. Source must match its probed endpoint and both
+     users must share a room.
+   * Forwarded RELAY: `PSNR | 03 | from_user:u32 | opaque_payload`. No token or
+     destination ID is forwarded. Invalid/unauthorized packets are silently dropped.
+2. **`OVRL`** (authenticated OVERED RPCN P2P UDP relay fallback, `internal/psnr/ovrl_relay.go`):
+   * Authenticates with an RPCN ECDSA-signed ticket (`OVRL1` domain-separated cookie)
+     and verifies active room membership against loopback RPCN before relaying
+     encrypted P2P game datagrams for NAT-restricted OVERED peers (zero amplification;
+     unauthorized packets are silently dropped).
 
 STREAM_CONNECT/ACCEPT are the **first frames of fresh TCP connections**, not
 requests on the main control socket. Both authenticate against a live HELLO
@@ -134,11 +142,11 @@ All HTTP endpoints disable access logging, enforce per-IP rate limiting (with tr
 | `GET /api/world/status` | GET | ACVSV World Mode live status (`enabled`, `world_epoch`, `online_pilots`, `registered_pilots`, `teams`, `active_mercenaries`, `active_sessions`, `season`, `flashpoint`, `hall_of_fame`, `active_bosses`, `upcoming_bosses`, `boss_schedule_mode`, `top_teams`, `conquest`, `announcement`). |
 | `GET /api/world/territories` | GET | Live Phase 3 Conquest snapshot (8 retail ACV areas × 3 districts = 24 territory blocks, ownership, durability, contested locks, and recent headlines). |
 | `GET /api/world/pubkey` | GET | Read-only PKCS#1 RSA-2048 public key (`BEGIN RSA PUBLIC KEY`, downloaded as `publickey.pem`) for the embedded World Mode Gate (`404` when World Mode is disabled). |
-| `GET /api/world/rpcs3-patch` | GET | Clean-room RPCS3 v1.2 Game Patch YAML targeting `BLUS30516 v01.03` with the server's configured `-world-public-host` / `-world-public-port` (`404` when unavailable). |
+| `GET /api/world/rpcs3-patch` | GET | Clean-room RPCS3 v1.3 Game Patch YAML targeting `BLUS30516 v01.03` with the server's configured `-world-public-host` / `-world-public-port` (`404` when unavailable). |
 | `GET /api/client-release` | GET | Cached latest OveredV GitHub release tag & URL (`tag`, `url`; 15m TTL with fallback). |
 | `GET /api/pilot?name=<callsign>` | GET | Read-only Pilot Card lookup for shareable friend links (`3..16` `[A-Za-z0-9_-]`, must start with a letter). |
 | `GET /api/leaderboards` | GET | Top 20 PSNR leaderboard entries when ranked mode is enabled (`enabled: false` in Independent mode). |
-| `/api/rpcn/*` | GET / POST | Optional cookie-authenticated web portal bridging loopback/TLS RPCN accounts (`me`, `login`, `logout`, `register`, `resend-token`, `send-reset`, `reset-password`, `delete`, `friends/add`, `friends/remove`). |
+| `/api/rpcn/*` | GET / POST | Optional cookie-authenticated web portal bridging loopback/TLS RPCN accounts (`me`, `login`, `logout`, `register`, `resend-token`, `send-reset`, `reset-password`, `delete`, `friends/add`, `friends/remove`, and password-authenticated `POST /api/rpcn/world/reset-save` to wipe server-side World Mode save state). |
 
 ---
 

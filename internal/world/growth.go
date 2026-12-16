@@ -329,24 +329,7 @@ func (s *Server) applyRewardGrantLocked(p *player, g RewardGrantEntry, now time.
 			return RewardInfo{}, false
 		}
 		if p.info.F3 != 0 {
-			if tm, ok := s.teams[p.info.F3]; ok {
-				prevRank := tm.F15
-				tm.F14 += g.TeamPoints
-				// Simple level-up curve: 1 rank per 100 team points (capped at 500).
-				newRank := uint32(1) + tm.F14/100
-				if newRank > 500 {
-					newRank = 500
-				}
-				if newRank > tm.F15 {
-					tm.F15 = newRank
-					s.teams[p.info.F3] = normalizeTeamInfo(tm)
-					if prevRank > 0 {
-						s.pushTeamNoticeLocked(p.info.F3, noticeTypeTeamRankUp, now)
-					}
-				} else {
-					s.teams[p.info.F3] = normalizeTeamInfo(tm)
-				}
-			}
+			s.addTeamPointsLocked(p.info.F3, uint64(g.TeamPoints), now)
 		}
 		return RewardInfo{F3: 6, F5: g.TeamPoints}, true
 
@@ -420,12 +403,14 @@ func (s *Server) applyRewardGrantLocked(p *player, g RewardGrantEntry, now time.
 }
 
 // grantMissionAndSubQuestRewardsLocked evaluates first-time single-mission clear and
-// per-mission sub-quest rewards for one cleared sortie participant in RPC 1089.
-func (s *Server) grantMissionAndSubQuestRewardsLocked(p *player, missionID uint32, checks []BattleNormalRewardCheckInfo, now time.Time) ([]IntegratedRewardInfo, bool) {
+// per-mission sub-quest rewards for one cleared sortie participant in RPC 1089,
+// returning (integratedRewards, bonusTeamPointsEarned, mutated).
+func (s *Server) grantMissionAndSubQuestRewardsLocked(p *player, missionID uint32, checks []BattleNormalRewardCheckInfo, now time.Time) ([]IntegratedRewardInfo, uint32, bool) {
 	if p == nil || s.shopCatalog == nil {
-		return nil, false
+		return nil, 0, false
 	}
 	var out []IntegratedRewardInfo
+	var bonusTeamPts uint32
 	mutated := false
 
 	// 1. Single-mission clear rewards (condType == 100).
@@ -436,6 +421,9 @@ func (s *Server) grantMissionAndSubQuestRewardsLocked(p *player, missionID uint3
 			for _, g := range grants {
 				if ri, ok := s.applyRewardGrantLocked(p, g, now); ok {
 					rews = append(rews, ri)
+					if ri.F3 == 6 {
+						bonusTeamPts += ri.F5
+					}
 					mutated = true
 				}
 			}
@@ -487,12 +475,16 @@ func (s *Server) grantMissionAndSubQuestRewardsLocked(p *player, missionID uint3
 		if sq.TeamPoints > 0 {
 			if ri, ok := s.applyRewardGrantLocked(p, RewardGrantEntry{Type: "team_points", TeamPoints: sq.TeamPoints}, now); ok {
 				rews = append(rews, ri)
+				bonusTeamPts += ri.F5
 				mutated = true
 			}
 		}
 		for _, g := range sq.Rewards {
 			if ri, ok := s.applyRewardGrantLocked(p, g, now); ok {
 				rews = append(rews, ri)
+				if ri.F3 == 6 {
+					bonusTeamPts += ri.F5
+				}
 				mutated = true
 			}
 		}
@@ -505,7 +497,7 @@ func (s *Server) grantMissionAndSubQuestRewardsLocked(p *player, missionID uint3
 			})
 		}
 	}
-	return out, mutated
+	return out, bonusTeamPts, mutated
 }
 
 // grantMetaAchievementRewardsLocked handles RPC 1137 (RequestRegisterAchievementSubQuest),

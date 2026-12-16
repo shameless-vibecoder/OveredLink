@@ -139,12 +139,15 @@ func (s *Server) pushTeamLeaderNoticeLocked(teamID uint32, noticeType uint32, no
 	if !ok {
 		return
 	}
-	for _, m := range tm.F7 {
-		if m.F2 == 1 && m.F1 != 0 {
-			if lp := s.playersByID[m.F1]; lp != nil {
-				s.pushPlayerNoticeLocked(lp, noticeType, now)
-			}
-			return
+	if tm.F8 != 0 {
+		if lp := s.playersByID[tm.F8]; lp != nil {
+			s.pushPlayerNoticeLocked(lp, noticeType, now)
+		}
+		return
+	}
+	if len(tm.F7) > 0 && tm.F7[0].F1 != 0 {
+		if lp := s.playersByID[tm.F7[0].F1]; lp != nil {
+			s.pushPlayerNoticeLocked(lp, noticeType, now)
 		}
 	}
 }

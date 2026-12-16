@@ -493,14 +493,6 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 	switch args[0] {
 	case "season":
 		if len(args) < 2 {
-			if args[1] == "auto-reset" && len(args) >= 3 && (args[2] == "on" || args[2] == "off") {
-				val := args[2] == "on"
-				raw, err := cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": val}, nil)
-				if err != nil {
-					return err
-				}
-				return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Set season auto-reset territories = %v.\n", val) })
-			}
 			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N> | auto-reset <on|off>"}
 		}
 		if args[1] == "advance" {
@@ -533,6 +525,10 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			if err != nil || days < 1 || days > 365 {
 				return &CLIError{Code: ExitUsage, Msg: "days must be 1..365"}
 			}
+			if opts.dryRun {
+				fmt.Fprintf(opts.stdout, "[dry-run] Would set season duration to %d days.\n", days)
+				return nil
+			}
 			raw, err := cli.DoJSON("POST", "/admin/v1/world/season/days", map[string]any{"days": days}, nil)
 			if err != nil {
 				return err
@@ -541,6 +537,10 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 		}
 		if args[1] == "auto-reset" && len(args) >= 3 && (args[2] == "on" || args[2] == "off") {
 			val := args[2] == "on"
+			if opts.dryRun {
+				fmt.Fprintf(opts.stdout, "[dry-run] Would set season auto-reset territories = %v.\n", val)
+				return nil
+			}
 			raw, err := cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": val}, nil)
 			if err != nil {
 				return err
@@ -688,6 +688,10 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			tid, err2 := strconv.ParseUint(args[3], 10, 32)
 			if err1 != nil || err2 != nil || bid == 0 {
 				return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world territories set <block_id> <team_id|0>"}
+			}
+			if opts.dryRun {
+				fmt.Fprintf(opts.stdout, "[dry-run] Would assign territory block #%d -> team #%d.\n", bid, tid)
+				return nil
 			}
 			raw, err := cli.DoJSON("POST", "/admin/v1/world/territories/set", map[string]any{"block_id": bid, "team_id": tid}, nil)
 			if err != nil {

@@ -323,7 +323,8 @@ func TestBattleNormalPayoutAccountingAndSecurity(t *testing.T) {
 	callOK("Host", 1145, RequestSyncMoney{F1: uHost.F1, F2: 1, F3: 100000, F4: 0})
 	callOK("Guest", 1145, RequestSyncMoney{F1: uGuest.F1, F2: 1, F3: 50000, F4: 0})
 
-	// 1. Solo clear with real mission reward F6=60000, repair=3500, ammo=6500 -> +50000 net -> 150000.
+	// 1. Solo clear with real mission reward F6=60000, repair=3500, ammo=6500 -> +50000 net -> 150000 Au;
+	// BattleRewardInfo.F11/F13 carry Team Cumulative Points (500 for Story Mission 0 -> Lv 2), NOT player Au!
 	var res BattleNormalResult
 	_ = UnmarshalProto(callOK("Host", 1089, RegisterBattleNormalResult{
 		F1: uHost.F1,
@@ -332,11 +333,16 @@ func TestBattleNormalPayoutAccountingAndSecurity(t *testing.T) {
 			F10: []BattleNormalInfoPerPlayer{{F1: uHost.F1, F2: 3500, F3: 6500}},
 		},
 	}), &res)
-	if len(res.F1) != 1 || res.F1[0].F5 != 60000 || res.F1[0].F6 != 50000 || res.F1[0].F11 != 150000 {
-		t.Fatalf("solo clear reward = %+v, want F5=60000 F6=50000 F11=150000", res.F1)
+	if len(res.F1) != 1 || res.F1[0].F5 != 60000 || res.F1[0].F6 != 50000 || res.F1[0].F10 != 500 || res.F1[0].F11 != 500 || res.F1[0].F14 != 2 {
+		t.Fatalf("solo clear reward = %+v, want F5=60000 F6=50000 F10=500 F11=500 F14=2", res.F1)
+	}
+	var hostUI UserInfo
+	_ = UnmarshalProto(callOK("Host", 1002, GetUserInfoByPlayerID{F1: uHost.F1}), &hostUI)
+	if hostUI.F11 != 150000 {
+		t.Fatalf("solo clear UserInfo.F11 = %d, want 150000", hostUI.F11)
 	}
 
-	// 2. Solo failed/aborted sortie (F3=2, F6=0, repair=12000, ammo=8000 -> net -20000 -> 130000).
+	// 2. Solo failed/aborted sortie (F3=2, F6=0, repair=12000, ammo=8000 -> net -20000 -> 130000 Au, 0 team pts earned).
 	// Verify signed negative int32 F6 round-trips cleanly on the protobuf wire.
 	rawFail := callOK("Host", 1089, RegisterBattleNormalResult{
 		F1: uHost.F1,
@@ -346,8 +352,12 @@ func TestBattleNormalPayoutAccountingAndSecurity(t *testing.T) {
 		},
 	})
 	_ = UnmarshalProto(rawFail, &res)
-	if len(res.F1) != 1 || res.F1[0].F5 != 0 || res.F1[0].F6 != -20000 || res.F1[0].F11 != 130000 {
-		t.Fatalf("solo fail reward = %+v, want F5=0 F6=-20000 F11=130000", res.F1)
+	if len(res.F1) != 1 || res.F1[0].F5 != 0 || res.F1[0].F6 != -20000 || res.F1[0].F10 != 0 || res.F1[0].F11 != 500 {
+		t.Fatalf("solo fail reward = %+v, want F5=0 F6=-20000 F10=0 F11=500", res.F1)
+	}
+	_ = UnmarshalProto(callOK("Host", 1002, GetUserInfoByPlayerID{F1: uHost.F1}), &hostUI)
+	if hostUI.F11 != 130000 {
+		t.Fatalf("solo fail UserInfo.F11 = %d, want 130000", hostUI.F11)
 	}
 
 	// 3. Anti-griefing: Host cannot drain Guest via spoofed repair/ammo expenses!
@@ -361,8 +371,10 @@ func TestBattleNormalPayoutAccountingAndSecurity(t *testing.T) {
 			},
 		},
 	}), &res)
-	if len(res.F1) != 2 || res.F1[1].F6 != 0 || res.F1[1].F11 != 50000 {
-		t.Fatalf("anti-griefing failed: guest reward = %+v, want F6=0 F11=50000", res.F1)
+	var guestUI UserInfo
+	_ = UnmarshalProto(callOK("Host", 1002, GetUserInfoByPlayerID{F1: uGuest.F1}), &guestUI)
+	if len(res.F1) != 2 || res.F1[1].F6 != 0 || guestUI.F11 != 50000 {
+		t.Fatalf("anti-griefing failed: guest reward = %+v, guestUI.F11=%d want 50000", res.F1, guestUI.F11)
 	}
 
 	// 4. Forged huge F6 capped at maxMissionGrossReward; caller F1 spoof rejected.
@@ -376,8 +388,9 @@ func TestBattleNormalPayoutAccountingAndSecurity(t *testing.T) {
 			F10: []BattleNormalInfoPerPlayer{{F1: uHost.F1}},
 		},
 	}), &res)
-	if res.F1[0].F5 != maxMissionGrossReward || res.F1[0].F6 != int32(maxMissionGrossReward) || res.F1[0].F11 != 130000+maxMissionGrossReward {
-		t.Fatalf("gross cap failed: %+v", res.F1[0])
+	_ = UnmarshalProto(callOK("Host", 1002, GetUserInfoByPlayerID{F1: uHost.F1}), &hostUI)
+	if res.F1[0].F5 != maxMissionGrossReward || res.F1[0].F6 != int32(maxMissionGrossReward) || hostUI.F11 != 130000+maxMissionGrossReward {
+		t.Fatalf("gross cap failed: rew=%+v hostUI.F11=%d", res.F1[0], hostUI.F11)
 	}
 
 	// 5. Payouts survive server restart and appear in RPC 1002 UserInfo.F11.
@@ -453,8 +466,8 @@ func TestArbitrationBattleCreditsMoneyIdempotently(t *testing.T) {
 	}
 	var rew BattleRewardInfo
 	_ = UnmarshalProto(r1090, &rew)
-	if rew.F5 != 25000 || rew.F6 != 25000 || rew.F11 != 125000 {
-		t.Fatalf("1090 reward = %+v, want F5=25000 F6=25000 F11=125000", rew)
+	if rew.F5 != 25000 || rew.F6 != 25000 || rew.F10 != 300 || rew.F11 != 300 || rew.F14 != 1 {
+		t.Fatalf("1090 reward = %+v, want F5=25000 F6=25000 F10=300 F11=300 F14=1", rew)
 	}
 	// Follow-up 1086 with same arbKey MUST NOT double-credit!
 	if st, _ := callRPCTest(t, srv, "ArbPilot", 1086, arbReq); st != 0 {
@@ -491,8 +504,8 @@ func TestArbitrationBattleCreditsMoneyIdempotently(t *testing.T) {
 	}
 	var rewLoss BattleRewardInfo
 	_ = UnmarshalProto(r1090Loss, &rewLoss)
-	if rewLoss.F5 != 10000 || rewLoss.F6 != 10000 || rewLoss.F11 != 135000 {
-		t.Fatalf("loss 1090 reward = %+v, want F5=10000 F6=10000 F11=135000", rewLoss)
+	if rewLoss.F5 != 10000 || rewLoss.F6 != 10000 || rewLoss.F10 != 100 || rewLoss.F11 != 400 || rewLoss.F14 != 2 {
+		t.Fatalf("loss 1090 reward = %+v, want F5=10000 F6=10000 F10=100 F11=400 F14=2", rewLoss)
 	}
 	if st, _ := callRPCTest(t, srv, "ArbPilot", 1086, arbLoss); st != 0 {
 		t.Fatalf("idempotent loss 1086 failed: %#x", st)

@@ -1416,6 +1416,8 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			dirty = true
 		}
 
+		awardedBaseTeam := make(map[uint32]bool)
+		prevTeamLvByTeam := make(map[uint32]uint32)
 		rewards := make([]BattleRewardInfo, 0, len(participants))
 		for _, pp := range participants {
 			member := s.playersByID[pp.F1]
@@ -1435,23 +1437,58 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				netDelta = 0
 			}
 			teamID := p.info.F3
-			var money uint64
 			var integrated []IntegratedRewardInfo
+			var baseTeamPts uint32
+			var bonusTeamPts uint32
+			var prevTeamLv uint32
 			if member != nil {
 				teamID = member.info.F3
+				if teamID != 0 {
+					if savedLv, ok := prevTeamLvByTeam[teamID]; ok {
+						prevTeamLv = savedLv
+					} else {
+						_, prevTeamLv, _ = s.teamLevelSnapshotLocked(teamID)
+						prevTeamLvByTeam[teamID] = prevTeamLv
+					}
+				}
 				prevMoney, prevF11 := member.money, member.info.F11
-				money = addPlayerMoneyLocked(member, netDelta)
+				_ = addPlayerMoneyLocked(member, netDelta)
 				if member.money != prevMoney || member.info.F11 != prevF11 {
 					dirty = true
 				}
 				if q.F2.F3 == 1 {
-					if got, changed := s.grantMissionAndSubQuestRewardsLocked(member, q.F2.F5, q.F2.F11, now); changed {
+					if teamID != 0 {
+						baseTeamPts = s.missionBaseTeamPointsLocked(q.F2.F5)
+						if baseTeamPts > 0 && !awardedBaseTeam[teamID] {
+							awardedBaseTeam[teamID] = true
+							s.addTeamPointsLocked(teamID, uint64(baseTeamPts), now)
+							dirty = true
+						}
+					}
+					if got, sqPts, changed := s.grantMissionAndSubQuestRewardsLocked(member, q.F2.F5, q.F2.F11, now); changed {
 						dirty = true
 						integrated = got
-						money = member.money
+						bonusTeamPts = sqPts
 					}
 				}
 			}
+			// BattleRewardInfo (func_018AC4D0 / func_00269078):
+			// F9=bonusTeamPts, F10=totalTeamPtsEarned, F11/F13=teamCumulativePoints (NOT player Au!),
+			// F14=newTeamLevel, F18=[startFloor..newFloor, nextThresh], F21=multiplier (1.0f).
+			teamTotalPts, teamNewLv, _ := s.teamLevelSnapshotLocked(teamID)
+			startLv := prevTeamLv
+			if teamNewLv < startLv {
+				startLv = teamNewLv
+			}
+			if teamNewLv > startLv+30 {
+				startLv = teamNewLv - 30
+			}
+			teamThresh := make([]uint64, 0, (teamNewLv-startLv)+2)
+			for lv := startLv; lv <= teamNewLv; lv++ {
+				teamThresh = append(teamThresh, s.teamLevelThresholdLocked(lv))
+			}
+			teamThresh = append(teamThresh, s.teamLevelThresholdLocked(teamNewLv+1))
+			earnedTeamPts := baseTeamPts + bonusTeamPts
 			rewards = append(rewards, BattleRewardInfo{
 				F1:  pp.F1,
 				F2:  teamID,
@@ -1459,8 +1496,14 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				F4:  q.F2.F2,
 				F5:  totalGross,
 				F6:  int32(netDelta),
-				F11: money,
+				F9:  bonusTeamPts,
+				F10: earnedTeamPts,
+				F11: teamTotalPts,
+				F13: teamTotalPts,
+				F14: teamNewLv,
 				F15: integrated,
+				F18: teamThresh,
+				F21: 1.0,
 			})
 		}
 		if dirty {
@@ -1807,7 +1850,20 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 	if !arb.isAttacker && arb.defenderTeamID != 0 {
 		rewardTeam = arb.defenderTeamID
 	}
-	newMoney := addPlayerMoneyLocked(p, int64(creditReward))
+	_ = addPlayerMoneyLocked(p, int64(creditReward))
+	arbTeamPts := uint32(100)
+	if callerWon {
+		arbTeamPts = 300
+	}
+	var teamTotalPts uint64
+	var teamNewLv uint32
+	var teamThresh []uint64
+	if rewardTeam != 0 {
+		_, teamNewLv, teamTotalPts, teamThresh = s.addTeamPointsLocked(rewardTeam, uint64(arbTeamPts), now)
+	} else {
+		teamTotalPts, teamNewLv, teamThresh = s.teamLevelSnapshotLocked(0)
+		arbTeamPts = 0
+	}
 	reward := BattleRewardInfo{
 		F1:  p.info.F1,
 		F2:  rewardTeam,
@@ -1815,7 +1871,12 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 		F4:  blockID,
 		F5:  creditReward,
 		F6:  int32(creditReward),
-		F11: newMoney,
+		F10: arbTeamPts,
+		F11: teamTotalPts,
+		F13: teamTotalPts,
+		F14: teamNewLv,
+		F18: teamThresh,
+		F21: 1.0,
 		F22: callerWon,
 	}
 	if len(s.arbResults) >= maxArbitrationSessions {

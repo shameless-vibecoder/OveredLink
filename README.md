@@ -54,12 +54,15 @@ Backward-compatible entrypoints also build cleanly from `cmd/overedv-server`, `c
 
 ```sh
 cp .env.example .env
-# Edit .env (SERVER_NAME, OVEREDLINK_DOMAIN, optional WORLD_ENABLE / WORLD_ADVERTISE_IP / RPCN_ADDR)
+# Edit .env (SERVER_NAME, OVEREDLINK_DOMAIN, optional WORLD_ENABLE / WORLD_BIND_ADDR=0.0.0.0 /
+# WORLD_ADVERTISE_IP / WORLD_TICKET_PUBKEY / RPCN_ADDR)
 chmod 600 .env
 
 # Launch OveredLink + automatic Let's Encrypt HTTPS via Caddy
 docker compose --profile tls up -d --build
 ```
+
+> **Note:** In `docker-compose.yml`, World Mode ports default to `WORLD_BIND_ADDR=127.0.0.1` for safety; set `WORLD_BIND_ADDR=0.0.0.0`, `WORLD_ADVERTISE_IP=<public-ip>`, and `WORLD_TICKET_PUBKEY=/path/to/ticket_public.pem` (mounted into the container) to expose World Mode publicly.
 
 Open firewall ports as needed:
 - `80/tcp`, `443/tcp` — HTTPS web portal (Caddy)
@@ -93,7 +96,7 @@ The first build compiles RPCN from source and takes several minutes. Open `31313
 
 ### World Mode Shop Catalog (Clean-Room Operator Setup)
 
-OveredLink ships **zero copyrighted game assets**. To enable the full World Mode Workshop Shop (all 342 parts across every category, player-sold Arm Unit Used/Junk Shop, 441 Emblem Decals, 34 Workshop Themes/Props, and 6 Exp. Workshop tiers), generate `shop_catalog.json` locally from your own legal `BLUS30516` files:
+OveredLink ships **zero copyrighted game assets**. To enable the full World Mode Workshop Shop (all 342 buyable parts + 5 unlockable Overed Weapons across every category, player-sold Arm Unit Used/Junk Shop, 441 Emblem Decals, 34 Workshop Themes/Props, and 6 Exp. Workshop tiers), generate `shop_catalog.json` locally from your own legal `BLUS30516` files:
 
 ```sh
 python3 scripts/extract_acv_shop_catalog.py \
@@ -154,7 +157,7 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
    - **RPCS3 NAT / UPnP reality:** Unlike OveredV (which automatically falls back to OveredLink's `OVRL` UDP relay when direct hole-punching fails), stock RPCS3 has no built-in relay/TURN protocol and relies solely on direct P2P UDP (`3658/udp`, same as official `np.rpcs3.net`). If your router has UPnP disabled or you are behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers unless at least one side has working UPnP or UDP `3658` port forwarding (or you play via OveredV).
 2. **OVERED — World Mode (Teams, Conquest, Mercenaries, Bosses — Optional):**
    - Requires `BLUS30516 v01.03` (`PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3`) with unpacked loose files (e.g. **ACV Unbound**).
-   - Download [`overedlink_acv_world_patch.yml`](rpcs3/overedlink_acv_world_patch.yml) (or `https://<host>/api/world/rpcs3-patch` for self-hosted servers; configure `-world-public-host` / `-world-public-port` when behind a proxy or NAT).
+   - Download [`overedlink_acv_world_patch.yml`](rpcs3/overedlink_acv_world_patch.yml) (Patch v1.3, or `https://<host>/api/world/rpcs3-patch` for self-hosted servers; configure `-world-public-host` / `-world-public-port` when behind a proxy or NAT).
    - Open RPCS3 → **Manage → Game Patches**, **drag and drop** `overedlink_acv_world_patch.yml` onto the Patch Manager window and click **Import** (do not overwrite `patches/imported_patch.yml` manually), expand **Armored Core V [BLUS30516]**, check **OveredLink World Mode**, and click **Save**.
    - Download `publickey.pem` from `https://<host>/api/world/pubkey`, back up your original `PS3_GAME/USRDIR/system/publickey.pem` in your ACV game folder, and replace it with the downloaded `publickey.pem`. (No `sys_ps3_network.properties` edit is needed — the patch bypasses the retail disc `.properties` overlay cleanly.)
    - Restart Armored Core V v01.03 in RPCS3 while signed into OveredLink RPCN (`v.overed.link:31313`) — World Mode connects directly to `<host>:50017`.

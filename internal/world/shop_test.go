@@ -227,9 +227,10 @@ func TestShopPartsBuySellAndJunkLifecycle(t *testing.T) {
 		t.Fatalf("expected invalid UTF-8 buy to fail")
 	}
 
-	// 3. Buy Head (lineup 1, 30,000 Au) and ArmUnit (lineup 8, 20,000 Au, custom name + growType=2).
+	// 3. Buy Head (lineup 1, 30,000 Au — non-arm ignores unused F6 bytes) and verify
+	// duplicate non-arm purchase is rejected without charging Au.
 	st, buyHead := callRPCTest(t, srv, "PilotA", 1078, RequestBuyPlayerShopForParts{
-		F1: pidA, F2: 1, F3: 1, F4: 0, F5: 30000, F6: []byte{}, F7: 0,
+		F1: pidA, F2: 1, F3: 1, F4: 0, F5: 30000, F6: []byte{0xff, 0xfe}, F7: 0,
 	})
 	if st != 0 {
 		t.Fatalf("buy head failed: %d", st)
@@ -240,6 +241,12 @@ func TestShopPartsBuySellAndJunkLifecycle(t *testing.T) {
 	}
 	if headItem.F1 < minServerItemID || headItem.F2 != 0 || headItem.F3 != 110 || headItem.F5 == nil || headItem.F5.F2 == nil {
 		t.Fatalf("bad head ACVItemData: %+v", headItem)
+	}
+	st, _ = callRPCTest(t, srv, "PilotA", 1078, RequestBuyPlayerShopForParts{
+		F1: pidA, F2: 1, F3: 1, F4: 0, F5: 30000, F6: []byte{}, F7: 0,
+	})
+	if st == 0 {
+		t.Fatalf("expected duplicate non-arm head purchase to fail")
 	}
 
 	st, buyArm := callRPCTest(t, srv, "PilotA", 1078, RequestBuyPlayerShopForParts{
@@ -701,7 +708,8 @@ func TestRPC1078ClientSlotCategoriesAndRPC1144LargeKeyItemSync(t *testing.T) {
 		Version: 1,
 		Parts: []ShopPartEntry{
 			{ShopID: 1, LineupID: 10, Category: 10, PartsID: 420, Price: 10000}, // ArmUnit (R=10, L=11, Hanger=15/16)
-			{ShopID: 1, LineupID: 11, Category: 11, PartsID: 500, Price: 10000}, // Overed/Bay (client 12/13)
+			{ShopID: 1, LineupID: 11, Category: 11, PartsID: 500, Price: 10000}, // Overed/Bay (client 12)
+			{ShopID: 1, LineupID: 14, Category: 11, PartsID: 501, Price: 10000}, // Overed/Bay 2 (client 13 -> 12)
 			{ShopID: 1, LineupID: 12, Category: 12, PartsID: 600, Price: 10000}, // Shoulder (client 14)
 			{ShopID: 1, LineupID: 13, Category: 13, PartsID: 700, Price: 10000}, // Recon (client 9)
 		},
@@ -713,20 +721,22 @@ func TestRPC1078ClientSlotCategoriesAndRPC1144LargeKeyItemSync(t *testing.T) {
 
 	// ACV sends client slot category bytes (EBOOT 0x01D134A0) in RPC 1078.F4!
 	cases := []struct {
-		name     string
-		lineupID uint32
-		clientF4 uint32
-		wantCat  uint32
+		name         string
+		lineupID     uint32
+		clientF4     uint32
+		wantCat      uint32
+		wantSyncSlot int32
 	}{
-		{"RightArm(10)", 10, 10, 10},
-		{"LeftArm(11)", 10, 11, 10},
-		{"HangerR(15)", 10, 15, 10},
-		{"HangerL(16)", 10, 16, 10},
-		{"OveredBay12", 11, 12, 11},
-		{"OveredBay13", 11, 13, 11},
-		{"Shoulder(14)", 12, 14, 12},
-		{"Recon(9)", 13, 9, 13},
+		{"RightArm(10)", 10, 10, 10, 10},
+		{"LeftArm(11)", 10, 11, 10, 11},
+		{"HangerR(15)", 10, 15, 10, 10},
+		{"HangerL(16)", 10, 16, 10, 11},
+		{"OveredBay12", 11, 12, 11, 12},
+		{"OveredBay13", 14, 13, 11, 12},
+		{"Shoulder(14)", 12, 14, 12, 14},
+		{"Recon(9)", 13, 9, 13, 9},
 	}
+	wantSlotByID := make(map[uint64]int32, len(cases)+1)
 	var lastArmID uint64
 	for _, tc := range cases {
 		st, body := callRPCTest(t, srv, "ShopTester", 1078, RequestBuyPlayerShopForParts{
@@ -740,6 +750,7 @@ func TestRPC1078ClientSlotCategoriesAndRPC1144LargeKeyItemSync(t *testing.T) {
 		if item.F2 != tc.wantCat {
 			t.Fatalf("1078 %s returned cat=%d, want %d", tc.name, item.F2, tc.wantCat)
 		}
+		wantSlotByID[item.F1] = tc.wantSyncSlot
 		if tc.wantCat == 10 {
 			lastArmID = item.F1
 		}
@@ -749,17 +760,47 @@ func TestRPC1078ClientSlotCategoriesAndRPC1144LargeKeyItemSync(t *testing.T) {
 	if st, _ := callRPCTest(t, srv, "ShopTester", 1079, RequestSellPartsAtPlayerShop{F1: pid, F2: lastArmID}); st != 0 {
 		t.Fatalf("1079 sell arm unit failed: %d", st)
 	}
+	delete(wantSlotByID, lastArmID)
 	_, junkBody := callRPCTest(t, srv, "ShopTester", 1126, RequestGetPlayerShopLineupForJunkParts{F1: pid, F2: 1})
 	var junkList PlayerShopLineupForPartsList
 	_ = UnmarshalProto(junkBody, &junkList)
 	if len(junkList.F1) == 0 {
 		t.Fatal("expected sold arm unit in junk shop")
 	}
-	if st, _ := callRPCTest(t, srv, "ShopTester", 1078, RequestBuyPlayerShopForParts{
+	st, junkBuyBody := callRPCTest(t, srv, "ShopTester", 1078, RequestBuyPlayerShopForParts{
 		F1: pid, F2: shopIDJunk, F3: junkList.F1[0].F2, F4: 11, F5: junkList.F1[0].F5,
-	}); st != 0 {
+	})
+	if st != 0 {
 		t.Fatalf("1078 junk shop buy with LeftArm F4=11 failed: %d", st)
 	}
+	var junkBought ACVItemData
+	_ = UnmarshalProto(junkBuyBody, &junkBought)
+	wantSlotByID[junkBought.F1] = 11 // Must preserve buyer's Left Arm slot (0x0B), NOT server cat 10!
+
+	// Verify RPC 1033 returns client slot categories (0x0A/0x0B/0x09/0x0C/0x0E),
+	// never raw server categories (which hid Recon/Shoulder/Overed & moved L-Arm to R-Arm).
+	assertSyncedSlots := func(s *Server, label string) {
+		t.Helper()
+		st, b1033 := callRPCTest(t, s, "ShopTester", 1033, RequestGetMyItemIDList{F1: pid, F2: 100, F3: 0})
+		if st != 0 {
+			t.Fatalf("%s 1033 failed: %d", label, st)
+		}
+		var sml SmallItemInfoList
+		_ = UnmarshalProto(b1033, &sml)
+		if len(sml.F1) != len(wantSlotByID) {
+			t.Fatalf("%s 1033 item count=%d, want %d", label, len(sml.F1), len(wantSlotByID))
+		}
+		for _, it := range sml.F1 {
+			want, ok := wantSlotByID[it.F1]
+			if !ok {
+				t.Fatalf("%s 1033 unexpected itemID=%d", label, it.F1)
+			}
+			if it.F4 != want {
+				t.Fatalf("%s 1033 itemID=%d got client slot F4=%d, want %d", label, it.F1, it.F4, want)
+			}
+		}
+	}
+	assertSyncedSlots(srv, "pre-restart")
 
 	// Wrong unrelated category (e.g. buying Recon with Head=0) must still fail!
 	if st, _ := callRPCTest(t, srv, "ShopTester", 1078, RequestBuyPlayerShopForParts{
@@ -768,15 +809,54 @@ func TestRPC1078ClientSlotCategoriesAndRPC1144LargeKeyItemSync(t *testing.T) {
 		t.Fatal("1078 accepted mismatched Head category for Recon lineup")
 	}
 
-	// Veteran save offline sync (RPC 1144): >512 unchunked KeyItems MUST succeed!
+	// Veteran save offline sync (RPC 1144): >512 unchunked KeyItems MUST succeed,
+	// AND offline parts must preserve FixedPartsInfo.F3 client slot categories!
 	keys := make([]SyncKeyItemInfo, 650)
 	for i := range keys {
 		keys[i] = SyncKeyItemInfo{F1: keyItemPrefixDecal | 1, F2: uint32(i + 1)}
 	}
 	if st, _ := callRPCTest(t, srv, "ShopTester", 1144, RequestSyncOfflineData{
-		F1: pid, F4: keys,
+		F1: pid,
+		F2: []FixedPartsInfo{
+			{F1: 10, F2: 910, F3: 11}, // Left Arm offline weapon
+			{F1: 13, F2: 913, F3: 9},  // Offline Recon unit
+			{F1: 12, F2: 912, F3: 14}, // Offline Shoulder unit
+			{F1: 11, F2: 911, F3: 12}, // Offline Overed weapon
+		},
+		F4: keys,
 	}); st != 0 {
-		t.Fatalf("1144 with 650 offline key items failed: %d", st)
+		t.Fatalf("1144 with 650 offline key items + slot parts failed: %d", st)
+	}
+	// Verify persistence across server restart + legacy SlotCategory==0 fallback!
+	srv.Close()
+	srv2 := newShopTestServer(t, dir, cat)
+	defer srv2.Close()
+	// Also inject a legacy persisted OwnedPart with SlotCategory==0 for Recon (server cat 13)
+	// to verify fallback translates 13 -> 0x09 (Recon) instead of 0x0D (unused L Back).
+	srv2.mu.Lock()
+	p2 := srv2.lookupPlayer("ShopTester")
+	legacyReconID := srv2.allocItemIDLocked()
+	p2.items = append(p2.items, OwnedPart{ItemID: legacyReconID, Category: 13, PartsID: 999, Price: 1000})
+	srv2.mu.Unlock()
+
+	_, b1033 := callRPCTest(t, srv2, "ShopTester", 1033, RequestGetMyItemIDList{F1: pid, F2: 100, F3: 0})
+	var sml2 SmallItemInfoList
+	_ = UnmarshalProto(b1033, &sml2)
+	gotByID := make(map[uint64]int32, len(sml2.F1))
+	gotByPartsID := make(map[uint32]int32, len(sml2.F1))
+	for _, it := range sml2.F1 {
+		gotByID[it.F1] = it.F4
+		gotByPartsID[it.F3] = it.F4
+	}
+	for id, want := range wantSlotByID {
+		if gotByID[id] != want {
+			t.Fatalf("post-restart 1033 itemID=%d got F4=%d, want %d", id, gotByID[id], want)
+		}
+	}
+	for pidPart, want := range map[uint32]int32{910: 11, 913: 9, 912: 14, 911: 12, 999: 9} {
+		if gotByPartsID[pidPart] != want {
+			t.Fatalf("post-restart 1033 partsID=%d got F4=%d, want %d", pidPart, gotByPartsID[pidPart], want)
+		}
 	}
 }
 
@@ -851,4 +931,88 @@ func TestLoadStateNormalizesLegacyClientPartCategories(t *testing.T) {
 		t.Fatalf("junk pool legacy category not normalized: %+v", srv2.junkPool)
 	}
 	srv2.mu.Unlock()
+}
+
+func TestShopTeamLevelUnlockGatingAndTeamPointsProgression(t *testing.T) {
+	dir := t.TempDir()
+	cat := &ShopCatalog{
+		Version: 1,
+		Parts: []ShopPartEntry{
+			{ShopID: 1, LineupID: 1, Category: 0, PartsID: 110, Price: 10000, UnlockTeamLevel: 0},
+			{ShopID: 1, LineupID: 2, Category: 0, PartsID: 120, Price: 15000, UnlockTeamLevel: 5},
+		},
+		TeamLevelExp:      []uint64{0, 100, 200, 300, 400, 500, 700},
+		MissionTeamPoints: map[uint32]uint32{501: 100},
+	}
+	srv := newShopTestServer(t, dir, cat)
+	defer srv.Close()
+
+	pid := registerPilotWithAu(t, srv, "ProgPilot", 200000)
+	if st, _ := callRPCTest(t, srv, "ProgPilot", 1006, CreateTeam{
+		F3: []byte("ProgTeam"), F4: []byte("PRG"), F7: teamJoinAuto,
+		F14: 3, F15: 2,
+	}); st != 0 {
+		t.Fatalf("CreateTeam failed: %d", st)
+	}
+
+	// At Team Level 0, only UnlockTeamLevel==0 part (lineup 1) appears in RPC 1076; buying lineup 2 is rejected.
+	st, b1076 := callRPCTest(t, srv, "ProgPilot", 1076, RequestGetPlayerShopLineupForParts{
+		F1: pid, F2: []uint32{0}, F3: 0, F4: 64,
+	})
+	var list0 PlayerShopLineupForPartsList
+	if st != 0 || UnmarshalProto(b1076, &list0) != nil || len(list0.F1) != 1 || list0.F1[0].F2 != 1 {
+		t.Fatalf("Lv0 1076 list = %+v (st=%d), want only lineup 1", list0.F1, st)
+	}
+	if st, _ := callRPCTest(t, srv, "ProgPilot", 1078, RequestBuyPlayerShopForParts{
+		F1: pid, F2: 1, F3: 2, F4: 0, F5: 15000,
+	}); st == 0 {
+		t.Fatal("Lv0 pilot bought Team Level 5 locked part")
+	}
+
+	// Run 5 missions (5 x 100 pts = 500 pts -> Team Level 5); verify BattleRewardInfo returns real team points (never player Au!)
+	// and never corrupts TeamInfo.F14 (Title) or F15 (Soldier).
+	var lastRes BattleNormalResult
+	for run := 1; run <= 5; run++ {
+		st, rb := callRPCTest(t, srv, "ProgPilot", 1089, RegisterBattleNormalResult{
+			F1: pid,
+			F2: BattleNormalInfo{
+				F1: 1, F2: uint32(run), F3: 1, F5: 501, F6: 5000,
+			},
+		})
+		if st != 0 {
+			t.Fatalf("run %d RPC 1089 failed: %d", run, st)
+		}
+		if err := UnmarshalProto(rb, &lastRes); err != nil || len(lastRes.F1) != 1 {
+			t.Fatalf("run %d decode 1089: err=%v len=%d", run, err, len(lastRes.F1))
+		}
+		rew := lastRes.F1[0]
+		if rew.F10 != 100 || rew.F11 != uint64(run*100) || rew.F14 != uint32(run) {
+			t.Fatalf("run %d BattleRewardInfo team fields = F10=%d F11=%d F14=%d, want 100/%d/%d",
+				run, rew.F10, rew.F11, rew.F14, run*100, run)
+		}
+	}
+
+	st, tb := callRPCTest(t, srv, "ProgPilot", 1005, GetTeamInfo{F1: 1})
+	var ti TeamInfo
+	if st != 0 || UnmarshalProto(tb, &ti) != nil {
+		t.Fatalf("GetTeamInfo failed: st=%d", st)
+	}
+	if ti.F14 != 3 || ti.F15 != 2 || ti.F21 != 500 || ti.F22 != 5 || ti.F31 != 500 || ti.F32 != 700 {
+		t.Fatalf("post-progression TeamInfo = F14=%d F15=%d F21=%d F22=%d F31=%d F32=%d, want 3/2/500/5/500/700",
+			ti.F14, ti.F15, ti.F21, ti.F22, ti.F31, ti.F32)
+	}
+
+	// At Team Level 5, both parts appear in 1076 and lineup 2 can now be purchased!
+	st, b1076Lv5 := callRPCTest(t, srv, "ProgPilot", 1076, RequestGetPlayerShopLineupForParts{
+		F1: pid, F2: []uint32{0}, F3: 0, F4: 64,
+	})
+	var list5 PlayerShopLineupForPartsList
+	if st != 0 || UnmarshalProto(b1076Lv5, &list5) != nil || len(list5.F1) != 2 {
+		t.Fatalf("Lv5 1076 list = %+v (st=%d), want 2 parts", list5.F1, st)
+	}
+	if st, _ := callRPCTest(t, srv, "ProgPilot", 1078, RequestBuyPlayerShopForParts{
+		F1: pid, F2: 1, F3: 2, F4: 0, F5: 15000,
+	}); st != 0 {
+		t.Fatalf("Lv5 pilot buy locked part failed: %d", st)
+	}
 }

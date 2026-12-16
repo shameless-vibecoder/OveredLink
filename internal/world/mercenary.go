@@ -2,18 +2,22 @@
 package world
 
 import (
+	"bytes"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	maxActiveMercenaries = 256
-	maxMercenaryMessages = 32
-	maxMercSearchResults = 32
-	maxMercRankResults   = 50
-	mercenaryTTL         = 2 * time.Minute
-	mercMsgMinInterval   = 5 * time.Second
+	maxActiveMercenaries  = 256
+	maxMercenaryMessages  = 32
+	maxMercSearchResults  = 32
+	maxMercRankResults    = 50
+	maxMercenaryDataBytes = 2048 // ACV RequestRegisterMercenary.F5 sends 0x390 (912) bytes
+	defaultMercenaryRank  = 7    // BLUS30516 wire enum: 1=S, 2=A, 3=B, 4=C, 5=D, 6=E, 7=F
+	defaultMercenaryNAT   = 2    // Valid PS3 NAT type (1..3) for func_00EC33E0 compatibility matrix
+	mercenaryTTL          = 2 * time.Minute
+	mercMsgMinInterval    = 5 * time.Second
 )
 
 type mercMsgKey struct {
@@ -25,10 +29,10 @@ type mercenaryListing struct {
 	playerID   uint32
 	onlineID   string
 	pilotName  string
-	fee        uint32
-	regionMode uint32
-	category   uint32
-	comment    []byte
+	worldID    uint32
+	acType0    uint32
+	acType1    uint32
+	mercData   []byte // exact 0x390-byte MercenaryData blob (includes 512B SceNpMatching2 room @ +0x188)
 	registered time.Time
 	lastSeen   time.Time
 }
@@ -70,7 +74,7 @@ func cloneMercenaryProfile(src *mercenaryProfile) *mercenaryProfile {
 func (s *Server) ensureMercProfileLocked(playerID uint32) *mercenaryProfile {
 	mp := s.mercProfiles[playerID]
 	if mp == nil {
-		mp = &mercenaryProfile{Rank: 1}
+		mp = &mercenaryProfile{Rank: defaultMercenaryRank}
 		s.mercProfiles[playerID] = mp
 	}
 	return mp
@@ -102,22 +106,26 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 		if _, exists := s.mercenaries[p.info.F1]; !exists && len(s.mercenaries) >= maxActiveMercenaries {
 			return rpcError(), false, true
 		}
-		cmt := trimField(q.F5, maxTeamCommentBytes)
+		if len(q.F5) == 0 || len(q.F5) > maxMercenaryDataBytes {
+			return rpcError(), false, true
+		}
+		// func_017478F8 sends: F1=callerID, F2=worldID, F3=acTypeByte0, F4=acTypeByte1,
+		// F5=exact 0x390-byte binary MercenaryData blob (pilot/team/rank/comment + 512B
+		// serialized NRSessionSearchResult waiting room @ +0x188..+0x387). Preserve F5 verbatim.
+		blob := bytes.Clone(q.F5)
 		s.mercenaries[p.info.F1] = &mercenaryListing{
 			playerID:   p.info.F1,
 			onlineID:   string(p.info.F2),
 			pilotName:  string(p.info.F4),
-			fee:        q.F2,
-			regionMode: q.F3,
-			category:   q.F4,
-			comment:    cmt,
+			worldID:    q.F2,
+			acType0:    q.F3,
+			acType1:    q.F4,
+			mercData:   blob,
 			registered: now,
 			lastSeen:   now,
 		}
 		prevProf := cloneMercenaryProfile(s.mercProfiles[p.info.F1])
-		mp := s.ensureMercProfileLocked(p.info.F1)
-		mp.Fee = q.F2
-		mp.Comment = string(cmt)
+		_ = s.ensureMercProfileLocked(p.info.F1)
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			if prevProf != nil {
 				s.mercProfiles[p.info.F1] = prevProf
@@ -153,20 +161,21 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		return OKResponse(nil), false, true
 
-	case 1099: // RequestGetMercenaryData
+	case 1099: // RequestGetMercenaryData -> exact 0x390-byte MercenaryData blob (func_0188BAA0)
 		var q RequestGetMercenaryData
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
+		s.sweepExpiredMercenariesLocked(now)
 		pid := q.F2
 		if pid == 0 {
 			pid = q.F1
 		}
-		p := s.playersByID[pid]
-		if p == nil {
-			return marshalOK(MercenaryData{F1: []byte{}}), false, true
+		m := s.mercenaries[pid]
+		if m == nil || len(m.mercData) == 0 {
+			return rpcError(), false, true
 		}
-		return marshalOK(MercenaryData{F1: nonNilBytes(p.acData)}), false, true
+		return marshalOK(MercenaryData{F1: nonNilBytes(m.mercData)}), false, true
 
 	case 1135: // RequestSearchMercenary
 		var q RequestSearchMercenary
@@ -206,25 +215,25 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		out := make([]SearchMercenaryResult, 0, len(list))
 		for _, m := range list {
-			var rank uint32 = 1
-			var sorties uint32
-			if mp := s.mercProfiles[m.playerID]; mp != nil {
-				if mp.Rank > 0 {
-					rank = uint32(mp.Rank)
-				}
-				sorties = mp.Sorties
+			var rank uint32 = defaultMercenaryRank
+			if mp := s.mercProfiles[m.playerID]; mp != nil && mp.Rank >= 1 && mp.Rank <= defaultMercenaryRank {
+				rank = uint32(mp.Rank)
 			}
+			// SearchMercenaryResult wire layout (func_018A3808 / func_0095E168):
+			// F1=playerID, F2=pilotName, F3=onlineID, F4=secondaryID(unused PS3),
+			// F5=mercRank(1=S..7=F), F6=acType0, F7=acType1, F8=statusFlag,
+			// F9=registered DateTime, F10=NAT type(1..3).
 			out = append(out, SearchMercenaryResult{
 				F1:  m.playerID,
-				F2:  nonNilBytes([]byte(m.onlineID)),
-				F3:  nonNilBytes([]byte(m.pilotName)),
-				F4:  nonNilBytes(m.comment),
+				F2:  nonNilBytes([]byte(m.pilotName)),
+				F3:  nonNilBytes([]byte(m.onlineID)),
+				F4:  []byte{},
 				F5:  rank,
-				F6:  m.fee,
-				F7:  m.regionMode,
-				F8:  m.category,
+				F6:  m.acType0,
+				F7:  m.acType1,
+				F8:  0,
 				F9:  dateTimeFrom(m.registered),
-				F10: sorties,
+				F10: defaultMercenaryNAT,
 			})
 		}
 		return marshalOK(SearchMercenaryResultList{F8: out}), false, true
@@ -356,8 +365,8 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
 			return rpcError(), false, true
 		}
-		rank := int32(1)
-		if mp := s.mercProfiles[p.info.F1]; mp != nil && mp.Rank > 0 {
+		rank := int32(defaultMercenaryRank)
+		if mp := s.mercProfiles[p.info.F1]; mp != nil && mp.Rank >= 1 && mp.Rank <= defaultMercenaryRank {
 			rank = mp.Rank
 		}
 		return marshalOK(MercenaryRankInfo{F1: rank}), false, true
@@ -389,11 +398,11 @@ func (s *Server) dispatchMercenary(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		mp := s.mercProfiles[p.info.F1]
-		var rank int32 = 1
+		var rank int32 = defaultMercenaryRank
 		var sorties uint32
 		var comment []byte
 		if mp != nil {
-			if mp.Rank > 0 {
+			if mp.Rank >= 1 && mp.Rank <= defaultMercenaryRank {
 				rank = mp.Rank
 			}
 			sorties = mp.Sorties
@@ -430,8 +439,8 @@ func (s *Server) buildMercenaryRankingsLocked() []MercenaryRankingInfo {
 			continue
 		}
 		rank := mp.Rank
-		if rank <= 0 {
-			rank = 1
+		if rank < 1 || rank > defaultMercenaryRank {
+			rank = defaultMercenaryRank
 		}
 		out = append(out, MercenaryRankingInfo{
 			F1: pid,
@@ -446,8 +455,9 @@ func (s *Server) buildMercenaryRankingsLocked() []MercenaryRankingInfo {
 		if out[i].F6 != out[j].F6 {
 			return out[i].F6 > out[j].F6
 		}
+		// Lower wire rank value is higher rank (1=S .. 7=F).
 		if out[i].F4 != out[j].F4 {
-			return out[i].F4 > out[j].F4
+			return out[i].F4 < out[j].F4
 		}
 		return out[i].F1 < out[j].F1
 	})
