@@ -94,7 +94,18 @@ func readTTYInput(f *os.File, buf []byte, timeoutMs int) (n int, eof bool, err e
 		revents int16
 	}
 	pfd := pollFD{fd: int32(f.Fd()), events: pollIn}
-	r1, _, errno := syscall.Syscall(syscall.SYS_POLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(timeoutMs))
+	var ts *syscall.Timespec
+	if timeoutMs >= 0 {
+		t := syscall.NsecToTimespec(int64(timeoutMs) * 1e6)
+		ts = &t
+	}
+	r1, _, errno := syscall.Syscall6(
+		syscall.SYS_PPOLL,
+		uintptr(unsafe.Pointer(&pfd)),
+		1,
+		uintptr(unsafe.Pointer(ts)),
+		0, 0, 0,
+	)
 	if errno != 0 {
 		if errno == syscall.EINTR {
 			return 0, false, nil
