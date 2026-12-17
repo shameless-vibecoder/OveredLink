@@ -47,7 +47,9 @@ const (
 )
 
 var (
-	nameRE = regexp.MustCompile(`^overedlink-(\d{8}T\d{6}Z)(?:-\d{1,3})?\.tar\.gz$`)
+	nameRE            = regexp.MustCompile(`^overedlink-(\d{8}T\d{6}Z)(?:-\d{1,3})?\.tar\.gz$`)
+	worldBackupNameRE = regexp.MustCompile(`^world_state_\d{8}_\d{6}(?:-\d{1,3})?\.json$`)
+	rpcnBackupNameRE  = regexp.MustCompile(`^rpcn_\d{8}_\d{6}_[0-9a-f]{8}\.db\.bak$`)
 	// worldBlobDirs are the per-ID binary blob directories under the world state dir.
 	worldBlobDirs = []string{"acdata", "emblems", "team_emblems", "ugc", "land"}
 )
@@ -471,6 +473,162 @@ func (a *archiveWriter) addStream(name string, size int64, r io.Reader) error {
 	return nil
 }
 
+// errTrackingReader wraps an io.Reader and captures the first non-EOF read error
+// so callers can distinguish I/O corruption from JSON syntax errors.
+type errTrackingReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errTrackingReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && e.err == nil {
+		e.err = err
+	}
+	return n, err
+}
+
+// validateJSONStream checks that r contains exactly one valid JSON value with no
+// trailing garbage, using O(nesting-depth) memory (never materializes an `any` tree).
+func validateJSONStream(r io.Reader) bool {
+	dec := json.NewDecoder(r)
+	depth := 0
+	seenRoot := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return seenRoot && depth == 0
+		}
+		if err != nil {
+			return false
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				if seenRoot && depth == 0 {
+					return false
+				}
+				seenRoot = true
+				depth++
+			case '}', ']':
+				depth--
+				if depth < 0 {
+					return false
+				}
+			}
+		} else {
+			if seenRoot && depth == 0 {
+				return false
+			}
+			seenRoot = true
+		}
+		if seenRoot && depth == 0 {
+			// Must reach EOF immediately with no second value or trailing garbage.
+			_, err := dec.Token()
+			return errors.Is(err, io.EOF)
+		}
+	}
+}
+
+// validateJSONFile checks JSON syntax by streaming from disk (supports files >64 MiB).
+func validateJSONFile(p string) (ok bool, valid bool, err error) {
+	info, err := os.Lstat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, false, fmt.Errorf("refusing non-regular file %s", p)
+	}
+	if info.Size() > maxVerifyBytes {
+		return false, false, fmt.Errorf("%s exceeds max snapshot size (%d bytes)", p, info.Size())
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false, false, err
+	}
+	defer f.Close()
+	er := &errTrackingReader{r: f}
+	valid = validateJSONStream(er)
+	if er.err != nil {
+		return true, false, er.err
+	}
+	return true, valid, nil
+}
+
+// addRegularFile streams any regular file up to maxVerifyBytes directly into tar+sha256.
+func (a *archiveWriter) addRegularFile(archiveName, diskPath string) (bool, error) {
+	info, err := os.Lstat(diskPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("refusing non-regular file %s", diskPath)
+	}
+	if info.Size() > maxVerifyBytes {
+		return false, fmt.Errorf("%s exceeds max snapshot size (%d bytes)", diskPath, info.Size())
+	}
+	f, err := os.Open(diskPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer f.Close()
+	if err := a.addStream(archiveName, info.Size(), f); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// copyOrHardlinkFile stages a committed file quickly (hardlink first, streaming copy fallback).
+func copyOrHardlinkFile(src, dst string) (bool, error) {
+	info, err := os.Lstat(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("refusing non-regular file %s", src)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+		return false, err
+	}
+	if err := os.Link(src, dst); err == nil {
+		return true, nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return false, err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return false, err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
+		return false, err
+	}
+	return true, nil
+}
+
 // readSmallFile reads a regular, non-symlink file fully. ok is false when it is absent.
 func readSmallFile(p string) (data []byte, ok bool, err error) {
 	info, err := os.Lstat(p)
@@ -587,52 +745,99 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 		}
 	}
 
-	// World state: state.json first, then the blobs it references.
+	// World state: fast-stage state.json + referenced blobs into a temp directory while
+	// quiesced (milliseconds, releasing persistMu immediately), then tar+gzip OUTSIDE
+	// Quiesce so compression never blocks world writes or gameLoop!
+	degradedWorldFlush := false
 	if cfg.WorldDir != "" {
-		readWorld := func(flushErr error) error {
+		stageDir, serr := os.MkdirTemp(cfg.Dir, ".tmp-world-stage-")
+		if serr != nil {
+			return res, serr
+		}
+		defer os.RemoveAll(stageDir)
+		hasStagedState := false
+		hasStagedCatalog := false
+		stageWorld := func(flushErr error) error {
 			if flushErr != nil {
-				warnings = append(warnings, "flush of pending world writes failed, archived the last state on disk: "+flushErr.Error())
+				degradedWorldFlush = true
+				warnings = append(warnings, "flush of pending world writes failed (retention pruning skipped), archived the last state on disk: "+flushErr.Error())
 			}
-			data, ok, rerr := readSmallFile(filepath.Join(cfg.WorldDir, "state.json"))
-			if rerr != nil || !ok {
-				return rerr
-			}
-			if !json.Valid(data) {
-				return errors.New("world/state.json on disk is not valid JSON; refusing to publish a snapshot of it")
-			}
-			if werr := aw.addBytes("world/state.json", data); werr != nil {
-				return werr
-			}
-			man.World = true
-			if catData, catOK, cerr := readSmallFile(filepath.Join(cfg.WorldDir, "shop_catalog.json")); cerr != nil {
+			ok, cerr := copyOrHardlinkFile(filepath.Join(cfg.WorldDir, "state.json"), filepath.Join(stageDir, "state.json"))
+			if cerr != nil || !ok {
 				return cerr
+			}
+			hasStagedState = true
+			if catOK, cerr2 := copyOrHardlinkFile(filepath.Join(cfg.WorldDir, "shop_catalog.json"), filepath.Join(stageDir, "shop_catalog.json")); cerr2 != nil {
+				return cerr2
 			} else if catOK {
-				if !json.Valid(catData) {
-					warnings = append(warnings, "world/shop_catalog.json on disk is not valid JSON (archived as-is)")
-				}
-				if werr := aw.addBytes("world/shop_catalog.json", catData); werr != nil {
-					return werr
-				}
+				hasStagedCatalog = true
 			}
 			for _, sub := range worldBlobDirs {
 				if cerr := ctx.Err(); cerr != nil {
 					return cerr
 				}
-				if _, werr := aw.addDir(filepath.Join(cfg.WorldDir, sub), "world/"+sub, func(n string) bool {
-					return strings.HasSuffix(n, ".bin")
-				}); werr != nil {
-					return werr
+				srcSub := filepath.Join(cfg.WorldDir, sub)
+				ents, rerr := os.ReadDir(srcSub)
+				if errors.Is(rerr, os.ErrNotExist) {
+					continue
+				}
+				if rerr != nil {
+					return rerr
+				}
+				for _, e := range ents {
+					nm := e.Name()
+					if !e.Type().IsRegular() || strings.Contains(nm, ".tmp") || !strings.HasSuffix(nm, ".bin") {
+						continue
+					}
+					if _, cerr2 := copyOrHardlinkFile(filepath.Join(srcSub, nm), filepath.Join(stageDir, sub, nm)); cerr2 != nil {
+						return cerr2
+					}
 				}
 			}
 			return nil
 		}
 		if cfg.Quiesce != nil {
-			err = cfg.Quiesce(readWorld)
+			err = cfg.Quiesce(stageWorld)
 		} else {
-			err = readWorld(nil)
+			err = stageWorld(nil)
 		}
 		if err != nil {
 			return res, err
+		}
+		if hasStagedState {
+			stPath := filepath.Join(stageDir, "state.json")
+			_, valid, verr := validateJSONFile(stPath)
+			if verr != nil {
+				return res, verr
+			}
+			if !valid {
+				return res, errors.New("world/state.json on disk is not valid JSON; refusing to publish a snapshot of it")
+			}
+			if _, werr := aw.addRegularFile("world/state.json", stPath); werr != nil {
+				return res, werr
+			}
+			man.World = true
+			if hasStagedCatalog {
+				catPath := filepath.Join(stageDir, "shop_catalog.json")
+				if _, catValid, cerr := validateJSONFile(catPath); cerr != nil {
+					return res, cerr
+				} else if !catValid {
+					warnings = append(warnings, "world/shop_catalog.json on disk is not valid JSON (archived as-is)")
+				}
+				if _, werr := aw.addRegularFile("world/shop_catalog.json", catPath); werr != nil {
+					return res, werr
+				}
+			}
+			for _, sub := range worldBlobDirs {
+				if cerr := ctx.Err(); cerr != nil {
+					return res, cerr
+				}
+				if _, werr := aw.addDir(filepath.Join(stageDir, sub), "world/"+sub, func(n string) bool {
+					return strings.HasSuffix(n, ".bin")
+				}); werr != nil {
+					return res, werr
+				}
+			}
 		}
 	}
 
@@ -655,7 +860,7 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
-			warnings = append(warnings, "RPCN database NOT included: "+derr.Error())
+			warnings = append(warnings, "RPCN database NOT included (retention pruning skipped): "+derr.Error())
 		} else {
 			man.RPCNDB = true
 		}
@@ -731,12 +936,60 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 	res.World, res.RPCNDB, res.Keys = man.World, man.RPCNDB, man.Keys
 	res.Warnings = warnings
 
-	pruned, perr := m.pruneLocked(res.Name)
-	res.Pruned = pruned
-	if perr != nil {
-		m.cfg.Log("warn", "Snapshot retention could not remove an old archive: "+perr.Error())
+	// Never prune older complete snapshots when this snapshot is degraded
+	// (e.g. pending world flush failed or RPCN DB backup failed).
+	degraded := (cfg.RPCNDBPath != "" && !man.RPCNDB) || degradedWorldFlush
+	if !degraded {
+		pruned, perr := m.pruneLocked(res.Name)
+		res.Pruned = pruned
+		if perr != nil {
+			m.cfg.Log("warn", "Snapshot retention could not remove an old archive: "+perr.Error())
+		}
+		// Keep managed auxiliary world/backups/world_state_*.json and rpcn/backups/rpcn_*.db.bak bounded.
+		if cfg.WorldDir != "" {
+			pruneOldMatches(filepath.Join(cfg.WorldDir, "backups"), worldBackupNameRE.MatchString, 16)
+		}
+		if cfg.RPCNDBPath != "" {
+			pruneOldMatches(filepath.Join(filepath.Dir(cfg.RPCNDBPath), "backups"), rpcnBackupNameRE.MatchString, 8)
+		}
 	}
 	return res, nil
+}
+
+func pruneOldMatches(dir string, match func(string) bool, keep int) {
+	if dir == "" || match == nil || keep <= 0 {
+		return
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path string
+		mod  time.Time
+	}
+	var matched []item
+	for _, e := range ents {
+		if !e.Type().IsRegular() || !match(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		matched = append(matched, item{path: filepath.Join(dir, e.Name()), mod: info.ModTime()})
+	}
+	if len(matched) <= keep {
+		return
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].mod.After(matched[j].mod) })
+	for _, m := range matched[keep:] {
+		_ = os.Remove(m.path)
+	}
 }
 
 func (m *Manager) cleanStaleTemps() {
@@ -886,25 +1139,36 @@ func Verify(archivePath string) (*Manifest, error) {
 			}
 			continue
 		}
-		if name == "world/state.json" && hdr.Size > maxMemberBytes {
-			return nil, fmt.Errorf("%s exceeds maximum size (%d bytes)", name, hdr.Size)
+		if name == "world/state.json" {
+			// Stream SHA-256 + JSON validation simultaneously in O(depth) memory
+			// so world/state.json files >64 MiB (up to maxVerifyBytes) verify cleanly.
+			h := sha256.New()
+			er := &errTrackingReader{r: tr}
+			lr := &io.LimitedReader{R: er, N: maxVerifyBytes + 1}
+			trHash := io.TeeReader(lr, h)
+			if !validateJSONStream(trHash) {
+				jsonBad = name
+			}
+			if _, err := io.Copy(io.Discard, trHash); err != nil {
+				return nil, fmt.Errorf("corrupt archive at %q: %w", name, err)
+			}
+			if er.err != nil {
+				return nil, fmt.Errorf("corrupt archive at %q: %w", name, er.err)
+			}
+			n := (maxVerifyBytes + 1) - lr.N
+			if n > maxVerifyBytes {
+				return nil, fmt.Errorf("member %q exceeds maximum allowed size", name)
+			}
+			members[name] = got{size: n, sum: hex.EncodeToString(h.Sum(nil))}
+			continue
 		}
 		h := sha256.New()
-		var w io.Writer = h
-		var jbuf *bytes.Buffer
-		if strings.HasSuffix(name, ".json") && hdr.Size <= maxMemberBytes {
-			jbuf = &bytes.Buffer{}
-			w = io.MultiWriter(h, jbuf)
-		}
-		n, err := io.Copy(w, io.LimitReader(tr, maxVerifyBytes+1))
+		n, err := io.Copy(h, io.LimitReader(tr, maxVerifyBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("corrupt archive at %q: %w", name, err)
 		}
 		if n > maxVerifyBytes {
 			return nil, fmt.Errorf("member %q exceeds maximum allowed size", name)
-		}
-		if jbuf != nil && name == "world/state.json" && !json.Valid(jbuf.Bytes()) {
-			jsonBad = name
 		}
 		members[name] = got{size: n, sum: hex.EncodeToString(h.Sum(nil))}
 	}

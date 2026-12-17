@@ -3,6 +3,7 @@ package backup
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -589,5 +590,139 @@ func TestClockStepBackNeverPrunesNewSnapshot(t *testing.T) {
 	}
 	if len(res.Pruned) != 0 {
 		t.Fatalf("unexpected prune: %v", res.Pruned)
+	}
+}
+
+func TestWave1StreamingVerifyLargeStateAndTrailingGarbage(t *testing.T) {
+	// OL-11a: validateJSONStream rejects trailing garbage, duplicate roots, empty, and truncated JSON.
+	for _, bad := range []string{"", "   ", `{"a":1`, `{"a":1} trailing`, `{"a":1}{}`, `[1,]`} {
+		if validateJSONStream(strings.NewReader(bad)) {
+			t.Fatalf("validateJSONStream erroneously accepted %q", bad)
+		}
+	}
+	for _, good := range []string{`{}`, `{"version":1,"arr":[1,2,true,null,"ok"]}`, "  {\"k\": 123}  \n"} {
+		if !validateJSONStream(strings.NewReader(good)) {
+			t.Fatalf("validateJSONStream erroneously rejected %q", good)
+		}
+	}
+
+	// OL-11b: End-to-end Snapshot + Verify MUST succeed when world/state.json exceeds 64 MiB (maxMemberBytes)!
+	dir := t.TempDir()
+	wdir := filepath.Join(dir, "world")
+	if err := os.MkdirAll(wdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(wdir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"version":1,"pad":"`); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte("A"), 1<<20) // 1 MiB compressible ASCII
+	for i := 0; i < 65; i++ {                 // 65 MiB > 64 MiB maxMemberBytes
+		if _, err := f.Write(chunk); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.WriteString(`"}` + "\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := New(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot failed on >64 MiB world/state.json: %v", err)
+	}
+	man, err := Verify(res.Path)
+	if err != nil || !man.World {
+		t.Fatalf("Verify failed on >64 MiB world/state.json: man=%+v err=%v", man, err)
+	}
+}
+
+func TestWave1FlushFailureSkipsRetentionPruningAndPruneOldMatchesSafety(t *testing.T) {
+	// OL-12: A degraded snapshot where Quiesce flush failed MUST NOT prune prior complete snapshots.
+	dir := seedDataDir(t)
+	clock := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	failFlush := false
+	m, err := New(Config{
+		DataDir:    dir,
+		KeepRecent: 1,
+		KeepWeekly: 0,
+		Now:        func() time.Time { return clock },
+		Quiesce: func(read func(error) error) error {
+			if failFlush {
+				return read(fmt.Errorf("transient flush error"))
+			}
+			return read(nil)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	good1, err := m.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Hour)
+	failFlush = true
+	deg, err := m.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deg.Pruned) != 0 {
+		t.Fatalf("degraded flush-failed snapshot pruned prior good backup: %v", deg.Pruned)
+	}
+	if _, err := os.Stat(good1.Path); err != nil {
+		t.Fatalf("prior complete backup %s was deleted by degraded snapshot: %v", good1.Name, err)
+	}
+
+	// OL-13: pruneOldMatches must only delete managed filenames, ignore operator files, and reject symlinked dirs.
+	auxDir := filepath.Join(t.TempDir(), "backups")
+	if err := os.MkdirAll(auxDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	operatorFile := filepath.Join(auxDir, "operator_manual_keep.json")
+	writeFile(t, operatorFile, `{}`)
+	for i := 0; i < 4; i++ {
+		name := fmt.Sprintf("world_state_20261210_00000%d.json", i)
+		p := filepath.Join(auxDir, name)
+		writeFile(t, p, `{}`)
+		ts := clock.Add(time.Duration(i) * time.Minute)
+		_ = os.Chtimes(p, ts, ts)
+	}
+	pruneOldMatches(auxDir, worldBackupNameRE.MatchString, 2)
+	if _, err := os.Stat(operatorFile); err != nil {
+		t.Fatalf("pruneOldMatches deleted unmanaged operator json file: %v", err)
+	}
+	ents, _ := os.ReadDir(auxDir)
+	if len(ents) != 3 { // 2 kept managed backups + 1 operator file
+		t.Fatalf("expected 3 files left in auxDir, got %d", len(ents))
+	}
+
+	// Symlinked directory must be refused without deleting anything in target.
+	targetDir := filepath.Join(t.TempDir(), "target")
+	if err := os.MkdirAll(targetDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		writeFile(t, filepath.Join(targetDir, fmt.Sprintf("rpcn_20261210_00000%d_deadbeef.db.bak", i)), "x")
+	}
+	linkDir := filepath.Join(t.TempDir(), "symlink_backups")
+	if err := os.Symlink(targetDir, linkDir); err == nil {
+		pruneOldMatches(linkDir, rpcnBackupNameRE.MatchString, 1)
+		tEnts, _ := os.ReadDir(targetDir)
+		if len(tEnts) != 3 {
+			t.Fatalf("pruneOldMatches followed symlinked directory and deleted files: left=%d", len(tEnts))
+		}
 	}
 }

@@ -489,16 +489,26 @@ func (s *Server) dispatchNotices(ss *session, r RPC, now time.Time) ([]byte, boo
 		if limit > maxWelcomeImageReqs {
 			limit = maxWelcomeImageReqs
 		}
-		var imgs []WelcomeMessageImage
+		var ids []uint32
 		seen := make(map[uint32]bool, limit)
 		for _, id := range q.F1[:limit] {
 			if id == 0 || seen[id] {
 				continue
 			}
 			seen[id] = true
-			if png := s.loadWelcomeBannerPNG(id); len(png) > 0 {
-				imgs = append(imgs, WelcomeMessageImage{F1: id, F2: png})
-			}
+			ids = append(ids, id)
+		}
+		var imgs []WelcomeMessageImage
+		if len(ids) > 0 {
+			func() {
+				s.mu.Unlock()
+				defer s.mu.Lock()
+				for _, id := range ids {
+					if png := s.loadWelcomeBannerPNG(id); len(png) > 0 {
+						imgs = append(imgs, WelcomeMessageImage{F1: id, F2: png})
+					}
+				}
+			}()
 		}
 		return marshalOK(WelcomeMessageImageList{F1: imgs}), false, true
 

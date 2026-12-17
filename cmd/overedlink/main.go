@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -81,6 +82,97 @@ Usage:
   overedlink mail-bridge          Run localhost ESMTP-to-Resend bridge (env-configured)
 
 Run "overedlink serve -h", "overedlink world -h", or "overedlink admin --help" for full reference.`)
+}
+
+// worldLogBridge mirrors world.Server log lines to stderr and forwards them into
+// the live admin/relay event log ring once the sink is attached.
+type worldLogBridge struct {
+	dst  io.Writer
+	mu   sync.Mutex
+	sink func(service, level, msg string)
+	pend []string
+}
+
+func newWorldLogBridge(dst io.Writer) *worldLogBridge {
+	return &worldLogBridge{dst: dst}
+}
+
+func (w *worldLogBridge) SetSink(fn func(service, level, msg string)) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.sink = fn
+	buffered := w.pend
+	w.pend = nil
+	w.mu.Unlock()
+	if fn != nil {
+		for _, line := range buffered {
+			fn("world", classifyWorldLogLevel(line), line)
+		}
+	}
+}
+
+func (w *worldLogBridge) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	raw := strings.TrimSpace(string(p))
+	if raw == "" {
+		return n, err
+	}
+	// Never forward verbose raw protobuf dumps (-world-verbose) into the admin event
+	// ring, as they may contain team passwords or pilot credentials.
+	firstLine := raw
+	if nl := strings.IndexByte(raw, '\n'); nl >= 0 {
+		firstLine = raw[:nl]
+	}
+	if strings.HasPrefix(stripWorldLogPrefix(strings.TrimSpace(firstLine)), "RPC ") && strings.Contains(raw, "\n") {
+		return n, err
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		line = stripWorldLogPrefix(line)
+		if len(line) > 300 {
+			line = line[:297] + "..."
+		}
+		w.mu.Lock()
+		fn := w.sink
+		if fn == nil {
+			if len(w.pend) < 64 {
+				w.pend = append(w.pend, line)
+			}
+		}
+		w.mu.Unlock()
+		if fn != nil {
+			fn("world", classifyWorldLogLevel(line), line)
+		}
+	}
+	return n, err
+}
+
+func stripWorldLogPrefix(line string) string {
+	// Strip standard log prefix ("world: YYYY/MM/DD HH:MM:SS ") so TUI timestamps don't duplicate.
+	if idx := strings.Index(line, "world: "); idx == 0 {
+		rest := strings.TrimPrefix(line, "world: ")
+		if len(rest) > 20 && rest[4] == '/' && rest[7] == '/' && rest[10] == ' ' && rest[13] == ':' && rest[16] == ':' && rest[19] == ' ' {
+			return strings.TrimSpace(rest[20:])
+		}
+		return rest
+	}
+	return line
+}
+
+func classifyWorldLogLevel(msg string) string {
+	low := strings.ToLower(msg)
+	if strings.Contains(low, "degraded") || strings.Contains(low, "failed") || strings.Contains(low, "error") {
+		return "error"
+	}
+	if strings.Contains(low, "warn") || strings.Contains(low, "defer") || strings.Contains(low, "reject") || strings.Contains(low, "conflict") {
+		return "warn"
+	}
+	return "info"
 }
 
 func runServe(args []string, relayOnlySubcmd bool) error {
@@ -167,11 +259,13 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		keyDir = filepath.Join(cfg.DataDir, "world-keys")
 	}
 	var ws *world.Server
+	var worldLog *worldLogBridge
 	if *worldEnable && !relayOnlySubcmd {
 		priv, err := world.LoadOrGenerateKey(keyDir)
 		if err != nil {
 			return fmt.Errorf("world key init: %w", err)
 		}
+		worldLog = newWorldLogBridge(os.Stderr)
 		wcfg := world.Config{
 			GateAddr:               *worldGate,
 			GameAddr:               *worldGame,
@@ -187,7 +281,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			MinArbitrationDuration: 15 * time.Second,
 			AllowUnverifiedTickets: *worldAllowUnverified,
 			Verbose:                *worldVerbose,
-			Logger:                 log.New(os.Stderr, "world: ", log.LstdFlags),
+			Logger:                 log.New(worldLog, "world: ", log.LstdFlags),
 		}
 		if *worldTicketPubKey != "" {
 			if *worldServiceID == "" {
@@ -279,6 +373,9 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	if err != nil {
 		return err
 	}
+	if worldLog != nil {
+		worldLog.SetSink(s.RecordEvent)
+	}
 	if ws != nil {
 		ws.SetAnnouncementProvider(func() *world.AnnouncementBanner {
 			ann := s.ActiveAnnouncement()
@@ -367,6 +464,9 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		if err := admSrv.Start(); err != nil {
 			return fmt.Errorf("admin start: %w", err)
 		}
+		if worldLog != nil {
+			worldLog.SetSink(admSrv.RecordEvent)
+		}
 		defer admSrv.Close()
 	}
 
@@ -437,8 +537,9 @@ func runWorldOnly(args []string) error {
 	if err != nil {
 		return err
 	}
+	worldLog := newWorldLogBridge(os.Stderr)
 	cfg.PrivateKey = key
-	cfg.Logger = log.New(os.Stderr, "world: ", log.LstdFlags)
+	cfg.Logger = log.New(worldLog, "world: ", log.LstdFlags)
 	if *ticketPubKey != "" {
 		if strings.TrimSpace(*serviceID) == "" {
 			return fmt.Errorf("-service-id must be non-empty when -ticket-pubkey is set")
@@ -498,6 +599,9 @@ func runWorldOnly(args []string) error {
 		}
 		if err := admSrv.Start(); err != nil {
 			return fmt.Errorf("admin start: %w", err)
+		}
+		if worldLog != nil {
+			worldLog.SetSink(admSrv.RecordEvent)
 		}
 		defer admSrv.Close()
 	}

@@ -52,23 +52,55 @@ type battleSession struct {
 	lastSeen time.Time
 }
 
-const matchingSessionBlobSize = 512 // ACV NRSessionSearchResult (func_001FAB58 strictly asserts len == 0x200)
+const (
+	matchingSessionBlobSize = 512 // ACV NRSessionSearchResult (func_001FAB58 strictly asserts len == 0x200)
+	matchingReservationTTL  = 45 * time.Second
+)
 
 type matchingSession struct {
-	id           uint64   // matching session ID (F4)
-	ownerPID     uint32   // host playerID (F3 / caller)
-	teamID       uint32   // host teamID (caller team / F5)
-	isAttacker   bool     // F2: true=waiting Attacker, false=waiting Defender
-	worldID      uint32   // F6 (13)
-	areaID       uint32   // F7 (1..8)
-	districtID   uint32   // F8 (0 for Attacker, 1..3 for Defender)
-	sectionID    uint32   // F9 (0 for Attacker, 1..8 for Defender)
-	blockID      uint32   // F10 (0 for Attacker, blockID for Defender)
-	matchType    int32    // F14
-	mode         uint32   // F1
-	meta         []byte   // F11: 512-byte serialized SceNpMatching2 NRSessionSearchResult
-	participants []uint32 // F13
-	lastSeen     time.Time
+	id              uint64   // matching session ID (F4)
+	ownerPID        uint32   // host playerID (F3 / caller)
+	teamID          uint32   // host teamID (caller team / F5)
+	isAttacker      bool     // F2: true=waiting Attacker, false=waiting Defender
+	worldID         uint32   // F6 (13)
+	areaID          uint32   // F7 (1..8)
+	districtID      uint32   // F8 (0 for Attacker, 1..3 for Defender)
+	sectionID       uint32   // F9 (0 for Attacker, 1..8 for Defender)
+	blockID         uint32   // F10 (0 for Attacker, blockID for Defender)
+	matchType       int32    // F14 (0..2 Conquest, 3 Co-op/Boss)
+	mode            uint32   // F1
+	meta            []byte   // F11: 512-byte serialized SceNpMatching2 NRSessionSearchResult for Conquest
+	participants    []uint32 // F13
+	excludeIDs      []uint32 // F15
+	seasonGen       uint32   // season number when registered
+	createdAt       time.Time
+	lastSeen        time.Time
+	reservedUntil   time.Time
+	reservedByTeam  uint32
+	reservedByPID   uint32
+	reservedBlockID uint32
+}
+
+func (ms *matchingSession) isConquest() bool {
+	return ms != nil && ms.matchType <= 2 && len(ms.meta) == matchingSessionBlobSize
+}
+
+func (ms *matchingSession) isReserved(now time.Time) bool {
+	return ms != nil && !ms.reservedUntil.IsZero() && now.Before(ms.reservedUntil)
+}
+
+func (ms *matchingSession) clearReservation() {
+	if ms == nil {
+		return
+	}
+	ms.reservedUntil = time.Time{}
+	ms.reservedByTeam = 0
+	ms.reservedByPID = 0
+	ms.reservedBlockID = 0
+}
+
+func deterministicMatchingSessionID(ownerPID uint32) uint64 {
+	return (uint64(1) << 62) | uint64(ownerPID)
 }
 
 func (s *Server) sweepExpiredSessionsLocked(now time.Time) {
@@ -90,8 +122,101 @@ func (s *Server) sweepExpiredSessionsLocked(now time.Time) {
 	for id, ms := range s.matchingSessions {
 		if now.Sub(ms.lastSeen) > matchingSessionTTL {
 			delete(s.matchingSessions, id)
+			continue
+		}
+		if !ms.reservedUntil.IsZero() && !now.Before(ms.reservedUntil) {
+			if ms.reservedBlockID != 0 {
+				if b := s.territories[ms.reservedBlockID]; b != nil && b.LockedByArbKey == 0 && b.LockExpiresUnix <= now.UTC().Unix() {
+					b.LockedByTeamID = 0
+					b.LockExpiresUnix = 0
+				}
+			}
+			ms.clearReservation()
 		}
 	}
+}
+
+func (s *Server) releaseMatchingReservationsByPlayerLocked(playerID uint32) {
+	if playerID == 0 {
+		return
+	}
+	for _, ms := range s.matchingSessions {
+		if ms.reservedByPID != playerID {
+			continue
+		}
+		if ms.reservedBlockID != 0 {
+			if b := s.territories[ms.reservedBlockID]; b != nil && b.LockedByArbKey == 0 {
+				if (ms.isAttacker && b.LockedByTeamID == ms.teamID) || (!ms.isAttacker && b.LockedByTeamID == ms.reservedByTeam) {
+					b.LockedByTeamID = 0
+					b.LockExpiresUnix = 0
+				}
+			}
+		}
+		ms.clearReservation()
+	}
+}
+
+func (s *Server) consumeMatchingSessionsForBattleLocked(blockID, attTeam, defTeam, callerPID uint32) {
+	for id, ms := range s.matchingSessions {
+		if !ms.isConquest() {
+			continue
+		}
+		if ms.ownerPID == callerPID && callerPID != 0 {
+			delete(s.matchingSessions, id)
+			continue
+		}
+		if ms.reservedBlockID == blockID && blockID != 0 &&
+			((ms.isAttacker && ms.teamID == attTeam && (defTeam == 0 || ms.reservedByTeam == defTeam)) ||
+				(!ms.isAttacker && ms.teamID == defTeam && (attTeam == 0 || ms.reservedByTeam == attTeam))) {
+			delete(s.matchingSessions, id)
+		}
+	}
+}
+
+// isConquestCandidateLocked is the shared Conquest matchmaking eligibility
+// predicate used across RPCs 1160, 1138, and 1139 so area activity counts and
+// battle-lot matching never diverge.
+func (s *Server) isConquestCandidateLocked(ms *matchingSession, wantAttacker bool, worldID, areaID, callerPID, callerTeam uint32, excludeIDs []uint32, now time.Time) bool {
+	if !ms.isConquest() || ms.isAttacker != wantAttacker {
+		return false
+	}
+	if ms.seasonGen != 0 && s.season.Number != 0 && ms.seasonGen != s.season.Number {
+		return false
+	}
+	if ms.isReserved(now) {
+		return false
+	}
+	if worldID != 0 && ms.worldID != 0 && ms.worldID != worldID {
+		return false
+	}
+	if areaID != 0 && ms.areaID != areaID {
+		return false
+	}
+	if callerPID != 0 {
+		if ms.ownerPID == callerPID || containsUint32(ms.participants, callerPID) {
+			return false
+		}
+		if containsUint32(ms.excludeIDs, callerPID) {
+			return false
+		}
+	}
+	if callerTeam != 0 {
+		if ms.teamID == callerTeam || containsUint32(ms.excludeIDs, callerTeam) {
+			return false
+		}
+	}
+	if len(excludeIDs) > 0 {
+		if (ms.ownerPID != 0 && containsUint32(excludeIDs, ms.ownerPID)) ||
+			(ms.teamID != 0 && containsUint32(excludeIDs, ms.teamID)) {
+			return false
+		}
+		for _, partPID := range ms.participants {
+			if partPID != 0 && containsUint32(excludeIDs, partPID) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Server) cleanupPlayerEphemeralLocked(playerID uint32) {
@@ -114,22 +239,10 @@ func (s *Server) cleanupPlayerEphemeralLocked(playerID uint32) {
 			bs.lockedAt = time.Time{}
 		}
 	}
+	s.releaseMatchingReservationsByPlayerLocked(playerID)
 	for id, ms := range s.matchingSessions {
 		if ms.ownerPID == playerID {
 			delete(s.matchingSessions, id)
-		}
-	}
-	// Clean up unstarted arbitration sessions & release any territory lock owned
-	// by this disconnecting player so aborted matchmaking never leaks 15m locks.
-	for key, a := range s.arbitrations {
-		if a.ownerPlayerID == playerID && !a.started {
-			if a.isAttacker && a.locked {
-				if b := s.territories[a.blockID]; b != nil && b.LockedByTeamID == a.attackerTeamID {
-					b.LockedByTeamID = 0
-					b.LockExpiresUnix = 0
-				}
-			}
-			delete(s.arbitrations, key)
 		}
 	}
 }
@@ -357,7 +470,7 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		return OKResponse(nil), false, true
 
-	case 1123: // RequestRegisterMatchingSession (Co-op Rendezvous / Mock Battle room bridged onto RPCN)
+	case 1123: // RequestRegisterMatchingSession (Conquest & Co-op Rendezvous bridged onto RPCN)
 		var q RequestRegisterMatchingSession
 		if !decode(&q) || len(q.F11) > maxSessionMetaBytes {
 			return rpcError(), false, true
@@ -367,29 +480,25 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		s.sweepExpiredSessionsLocked(now)
+		s.ensureTerritoriesInitializedLocked(now)
 		mid := q.F4
 		if mid == 0 {
-			mid = randomSessionID64()
-			for s.matchingSessions[mid] != nil {
-				mid = randomSessionID64()
-			}
+			// Deterministic owner-scoped ID so F4==0 retries/refreshes stay on one slot
+			// instead of creating an unreachable random registration ID.
+			mid = deterministicMatchingSessionID(p.info.F1)
 		}
-		if existing := s.matchingSessions[mid]; existing != nil && existing.ownerPID != p.info.F1 {
-			return rpcError(), false, true
-		}
-		// Enforce at most 1 active matching session per owner.
-		for id, prev := range s.matchingSessions {
-			if prev.ownerPID == p.info.F1 && id != mid {
-				delete(s.matchingSessions, id)
-			}
-		}
-		if _, exists := s.matchingSessions[mid]; !exists && len(s.matchingSessions) >= maxActiveMatchingSessions {
+		existing := s.matchingSessions[mid]
+		if existing != nil && existing.ownerPID != p.info.F1 {
 			return rpcError(), false, true
 		}
 		// Binary-verified (Ser 0x017A1C70, Val2 0x017A1970):
 		// F2=isAttacker, F3=playerID, F4=sessionID, F5=teamID/mode, F6=worldID(13),
 		// F7=areaID(1..8), F8=districtID(0 or 1..3), F9=sectionID(0 or 1..8),
-		// F10=blockID, F11=512-byte NRSessionSearchResult, F13=participants, F14=matchType.
+		// F10=blockID, F11=512-byte NRSessionSearchResult, F13=participants, F14=matchType, F15=excludeIDs.
+		worldID := q.F6
+		if worldID == 0 {
+			worldID = defaultConquestWorldID
+		}
 		areaID := q.F7
 		if areaID == 0 || areaID > uint32(len(DefaultConquestAreas)) {
 			// Fallback for synthetic callers that put areaID in F3 without F7.
@@ -399,31 +508,96 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 				areaID = 1
 			}
 		}
-		worldID := q.F6
-		if worldID == 0 {
-			worldID = defaultConquestWorldID
-		}
 		teamID := p.info.F3
 		if teamID == 0 {
 			teamID = q.F5
 		}
+		distID := q.F8
+		secID := q.F9
+		blockID := q.F10
+		if q.F14 <= 2 {
+			// Conquest matchmaking strictly requires team membership (both Attacker and Defender),
+			// the 512-byte NRSessionSearchResult blob (func_001FAB58 asserts len == 0x200),
+			// and canonical worldID.
+			if p.info.F3 == 0 {
+				return rpcError(), false, true
+			}
+			teamID = p.info.F3
+			if len(q.F11) != matchingSessionBlobSize || worldID != defaultConquestWorldID {
+				return rpcError(), false, true
+			}
+			if !q.F2 {
+				// Waiting Defender must belong to a team and own the registered territory block.
+				var defBlk *TerritoryBlock
+				if blockID != 0 || distID != 0 {
+					defBlk = s.findBlockLocked(areaID, distID, blockID)
+				} else {
+					for _, cand := range s.sortedBlocksLocked() {
+						if cand.AreaID == areaID && cand.OwnerTeamID == teamID {
+							defBlk = cand
+							break
+						}
+					}
+				}
+				if defBlk == nil || defBlk.OwnerTeamID != teamID {
+					return rpcError(), false, true
+				}
+				areaID = defBlk.AreaID
+				distID = defBlk.DistrictID
+				if secID == 0 {
+					secID = defBlk.SectionID
+				}
+				blockID = defBlk.ID
+			}
+		}
+		// Enforce at most 1 active matching session per owner.
+		for id, prev := range s.matchingSessions {
+			if prev.ownerPID == p.info.F1 && id != mid {
+				delete(s.matchingSessions, id)
+			}
+		}
+		if existing == nil && len(s.matchingSessions) >= maxActiveMatchingSessions {
+			return rpcError(), false, true
+		}
+		createdAt := now
+		var reservedUntil time.Time
+		var reservedByTeam, reservedByPID, reservedBlockID uint32
+		if existing != nil && existing.isAttacker == q.F2 && existing.areaID == areaID &&
+			existing.blockID == blockID && existing.matchType == q.F14 && existing.seasonGen == s.season.Number {
+			createdAt = existing.createdAt
+			if existing.isReserved(now) {
+				reservedUntil = existing.reservedUntil
+				reservedByTeam = existing.reservedByTeam
+				reservedByPID = existing.reservedByPID
+				reservedBlockID = existing.reservedBlockID
+			}
+		}
 		participants := make([]uint32, len(q.F13))
 		copy(participants, q.F13)
+		excludeIDs := make([]uint32, len(q.F15))
+		copy(excludeIDs, q.F15)
 		s.matchingSessions[mid] = &matchingSession{
-			id:           mid,
-			ownerPID:     p.info.F1,
-			teamID:       teamID,
-			isAttacker:   q.F2,
-			worldID:      worldID,
-			areaID:       areaID,
-			districtID:   q.F8,
-			sectionID:    q.F9,
-			blockID:      q.F10,
-			matchType:    q.F14,
-			mode:         q.F1,
-			meta:         bytes.Clone(q.F11),
-			participants: participants,
-			lastSeen:     now,
+			id:              mid,
+			ownerPID:        p.info.F1,
+			teamID:          teamID,
+			isAttacker:      q.F2,
+			worldID:         worldID,
+			areaID:          areaID,
+			districtID:      distID,
+			sectionID:       secID,
+			blockID:         blockID,
+			matchType:       q.F14,
+			mode:            q.F1,
+			meta:            bytes.Clone(q.F11),
+			participants:    participants,
+			excludeIDs:      excludeIDs,
+			seasonGen:       s.season.Number,
+			createdAt:       createdAt,
+			lastSeen:        now,
+			reservedUntil:   reservedUntil,
+			reservedByTeam:  reservedByTeam,
+			reservedByPID:   reservedByPID,
+			reservedBlockID: reservedBlockID,
 		}
 		return OKResponse(nil), false, true
 
@@ -436,12 +610,34 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
-		if ms := s.matchingSessions[q.F1]; ms != nil {
-			if ms.ownerPID != p.info.F1 {
-				return rpcError(), false, true
+		s.sweepExpiredSessionsLocked(now)
+		var ms *matchingSession
+		if q.F1 != 0 {
+			ms = s.matchingSessions[q.F1]
+		} else {
+			ms = s.matchingSessions[deterministicMatchingSessionID(p.info.F1)]
+			if ms == nil {
+				for _, cand := range s.matchingSessions {
+					if cand.ownerPID == p.info.F1 {
+						ms = cand
+						break
+					}
+				}
 			}
-			ms.lastSeen = now
 		}
+		if ms == nil {
+			// Signal explicitly (0x23: registration not found) so clients know their
+			// registration expired or was swept instead of spinning on a dead slot.
+			return rpcErrorCode(1, rpcErrNotFound), false, true
+		}
+		if ms.ownerPID != p.info.F1 {
+			return rpcError(), false, true
+		}
+		if ms.seasonGen != 0 && s.season.Number != 0 && ms.seasonGen != s.season.Number {
+			delete(s.matchingSessions, ms.id)
+			return rpcErrorCode(1, rpcErrSeasonReset), false, true
+		}
+		ms.lastSeen = now
 		return OKResponse(nil), false, true
 
 	case 1124: // RequestUnregisterMatchingSession
@@ -475,6 +671,7 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		s.sweepExpiredSessionsLocked(now)
+		s.sweepConquestLocked(now)
 		// AreaMatchingStatus.F2 is a protobuf enum accepting only 0..2 (func_017DB6B0);
 		// client adapter maps 1 -> 1 and !=1 -> 2, and func_01018760 filters mode 0 -> 1, mode 1 -> 2.
 		// Always emit all 8 retail ACV areas (1..8) with valid F2 enum values.
@@ -493,6 +690,22 @@ func (s *Server) dispatchSessions(ss *session, r RPC) ([]byte, bool, bool) {
 			countsByType[2][spec.ID] = 0
 		}
 		for _, ms := range s.matchingSessions {
+			if ms.matchType <= 2 {
+				// Use the shared Conquest eligibility predicate so 1160 counts match
+				// the exact pool that 1138 and 1139 can actually match against.
+				if !s.isConquestCandidateLocked(ms, ms.isAttacker, defaultConquestWorldID, 0, 0, 0, nil, now) {
+					continue
+				}
+				if !ms.isAttacker {
+					blk := s.findBlockLocked(ms.areaID, ms.districtID, ms.blockID)
+					if blk == nil || blk.OwnerTeamID == 0 || blk.OwnerTeamID != ms.teamID {
+						continue
+					}
+					if blk.LockedByTeamID != 0 && now.Unix() < blk.LockExpiresUnix {
+						continue
+					}
+				}
+			}
 			bucket := uint32(2)
 			if ms.matchType == 1 || (ms.matchType == 0 && ms.isAttacker) {
 				bucket = 1

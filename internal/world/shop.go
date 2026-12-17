@@ -475,6 +475,12 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		if len(p.items) >= p.maxInventorySlots() {
 			s.cfg.Logger.Printf("RPC 1078 reject: inventory full (pid=%d items=%d cap=%d)", p.info.F1, len(p.items), p.maxInventorySlots())
+			return rpcErrorCode(1, rpcErrTradeInventoryFull), false, true
+		}
+		// Reserve FSDP outbound queue room BEFORE mutating Au/inventory so a full
+		// 1024-packet send queue can never charge Au and drop the ACVItemData reply.
+		if ss != nil && ss.conn != nil && ss.conn.AvailableSendSlots() < 8 {
+			s.cfg.Logger.Printf("RPC 1078 reject: FSDP outbound queue saturated (pid=%d)", p.info.F1)
 			return rpcError(), false, true
 		}
 
@@ -495,7 +501,7 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			}
 			if idx < 0 {
 				s.cfg.Logger.Printf("RPC 1078 reject: junk lineup %d not found (pid=%d)", q.F3, p.info.F1)
-				return rpcError(), false, true
+				return rpcErrorCode(1, rpcErrNotFound), false, true
 			}
 			jl := s.junkPool[idx]
 			if !shopCategoryMatches(q.F4, jl.Part.Category) {
@@ -548,7 +554,7 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 					if existing.Category == e.Category && existing.PartsID == e.PartsID {
 						s.cfg.Logger.Printf("RPC 1078 reject: duplicate non-arm part (pid=%d cat=%d parts_id=%d)",
 							p.info.F1, e.Category, e.PartsID)
-						return rpcError(), false, true
+						return rpcErrorCode(1, rpcErrTradeCannotReceive), false, true
 					}
 				}
 			}

@@ -4,6 +4,7 @@ package world
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,7 @@ type TerritoryBlock struct {
 	CapturedUnix     int64  `json:"captured_unix,omitempty"`
 	UpdatedUnix      int64  `json:"updated_unix,omitempty"`
 	LockedByTeamID   uint32 `json:"locked_by_team_id,omitempty"`
+	LockedByArbKey   uint64 `json:"locked_by_arb_key,omitempty"`
 	LockExpiresUnix  int64  `json:"lock_expires_unix,omitempty"`
 }
 
@@ -147,6 +149,7 @@ type arbitrationSession struct {
 	sectionID      uint32
 	blockID        uint32
 	battleType     uint32
+	seasonGen      uint32
 	locked         bool
 	started        bool
 	startedAt      time.Time
@@ -154,10 +157,43 @@ type arbitrationSession struct {
 	expiresAt      time.Time
 }
 
-type arbitrationResultCache struct {
+// arbitrationOutcome is the canonical, battle-scoped settlement record shared by
+// both paired arbitration keys (attacker + defender) and all squad teammates.
+type arbitrationOutcome struct {
+	seasonGen      uint32
+	areaID         uint32
+	blockID        uint32
+	attackerTeamID uint32
+	defenderTeamID uint32
+	attWon         bool
+	defWon         bool
+	territoryDone  bool
+	teamPtsDone    map[uint32]bool
+	grownItemsDone map[uint64]bool
+	byPlayer       map[uint32]BattleRewardInfo
+	expiresAt      time.Time
+}
+
+type arbitrationResultSlot struct {
+	isAttacker    bool
 	ownerPlayerID uint32
-	reward        BattleRewardInfo
-	expiresAt     time.Time
+	outcome       *arbitrationOutcome
+}
+
+type normalSortieReceiptKey struct {
+	sessionID   uint64
+	correlation uint32
+	bodyHash    [32]byte
+}
+
+type gameSessionSortieKey struct {
+	gameSessionID uint64
+	bodyHash      [32]byte
+}
+
+type normalSortieReceipt struct {
+	result    BattleNormalResult
+	expiresAt time.Time
 }
 
 var districtSuffixes = []string{"Alpha", "Bravo", "Gamma"}
@@ -298,14 +334,20 @@ func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) bool {
 
 func (s *Server) findBlockLocked(areaID, districtID, blockID uint32) *TerritoryBlock {
 	if blockID != 0 {
-		if b := s.territories[blockID]; b != nil {
-			return b
+		b := s.territories[blockID]
+		if b == nil {
+			return nil
 		}
+		if areaID != 0 && b.AreaID != areaID {
+			return nil
+		}
+		if districtID != 0 && b.DistrictID != districtID {
+			return nil
+		}
+		return b
 	}
 	if areaID != 0 && districtID != 0 {
-		if b := s.territories[areaID*10+districtID]; b != nil {
-			return b
-		}
+		return s.territories[areaID*10+districtID]
 	}
 	if areaID != 0 {
 		for _, b := range s.sortedBlocksLocked() {
@@ -357,11 +399,24 @@ func (s *Server) addHeadlineLocked(ev HeadlineEvent) {
 	}
 }
 
+func (s *Server) releaseBlockLockByArbLocked(b *TerritoryBlock, teamID uint32, arbKey uint64) {
+	if b == nil || teamID == 0 || b.LockedByTeamID != teamID {
+		return
+	}
+	if b.LockedByArbKey != 0 && arbKey != 0 && b.LockedByArbKey != arbKey {
+		return
+	}
+	b.LockedByTeamID = 0
+	b.LockedByArbKey = 0
+	b.LockExpiresUnix = 0
+}
+
 func (s *Server) sweepConquestLocked(now time.Time) {
 	nowUnix := now.UTC().Unix()
 	for _, b := range s.territories {
 		if b.LockedByTeamID != 0 && b.LockExpiresUnix > 0 && nowUnix >= b.LockExpiresUnix {
 			b.LockedByTeamID = 0
+			b.LockedByArbKey = 0
 			b.LockExpiresUnix = 0
 		}
 	}
@@ -370,22 +425,36 @@ func (s *Server) sweepConquestLocked(now time.Time) {
 			delete(s.arbitrations, k)
 		}
 	}
-	for k, c := range s.arbResults {
-		if !c.expiresAt.IsZero() && now.After(c.expiresAt) {
+	for k, slot := range s.arbResults {
+		if slot == nil || slot.outcome == nil || (!slot.outcome.expiresAt.IsZero() && now.After(slot.outcome.expiresAt)) {
 			delete(s.arbResults, k)
+		}
+	}
+	for k, rec := range s.normalSortieReceipts {
+		if rec == nil || (!rec.expiresAt.IsZero() && now.After(rec.expiresAt)) {
+			delete(s.normalSortieReceipts, k)
+		}
+	}
+	for k, rec := range s.gameSessionReceipts {
+		if rec == nil || (!rec.expiresAt.IsZero() && now.After(rec.expiresAt)) {
+			delete(s.gameSessionReceipts, k)
 		}
 	}
 }
 
 func (s *Server) cleanupPlayerConquestLocked(playerID uint32) {
 	for k, a := range s.arbitrations {
-		if a.ownerPlayerID == playerID {
-			if b := s.territories[a.blockID]; b != nil && b.LockedByTeamID == a.attackerTeamID {
-				b.LockedByTeamID = 0
-				b.LockExpiresUnix = 0
-			}
-			delete(s.arbitrations, k)
+		// Preserve started arbitrations across transient disconnects so active matches
+		// can still settle; never let a Defender disconnect clear the Attacker's lock.
+		if a.ownerPlayerID != playerID || a.started {
+			continue
 		}
+		if a.isAttacker && a.locked {
+			if b := s.territories[a.blockID]; b != nil {
+				s.releaseBlockLockByArbLocked(b, a.attackerTeamID, a.key)
+			}
+		}
+		delete(s.arbitrations, k)
 	}
 }
 
@@ -631,21 +700,43 @@ func blockDynamicProto(b *TerritoryBlock, now time.Time) BlockDynamicInfo {
 	}
 }
 
-// releaseUnstartedTeamLocksLocked clears stale territory locks held by teamID
-// that have no started arbitration backing them (e.g. re-rolling battle lot).
-func (s *Server) releaseUnstartedTeamLocksLocked(teamID uint32) {
+// blockAvailableForTeamLocked reports whether teamID may acquire or reuse a
+// territory lock on b. Active locks held by another team or already bound to a
+// prepared/started arbitration (LockedByArbKey != 0) are never overwritten.
+func (s *Server) blockAvailableForTeamLocked(b *TerritoryBlock, teamID uint32, now time.Time) bool {
+	if b == nil {
+		return false
+	}
+	if b.LockedByTeamID == 0 || now.Unix() >= b.LockExpiresUnix {
+		return true
+	}
+	return b.LockedByTeamID == teamID && b.LockedByArbKey == 0
+}
+
+// releaseUnstartedTeamLocksLocked clears stale unbacked territory locks held by teamID
+// without disturbing locks backed by started arbitrations, another teammate's prepared match,
+// or another teammate's active matchmaking reservation.
+func (s *Server) releaseUnstartedTeamLocksLocked(teamID, callerPlayerID uint32, now time.Time) {
 	if teamID == 0 {
 		return
 	}
-	startedBlocks := make(map[uint32]bool)
+	protectedBlocks := make(map[uint32]bool)
 	for _, a := range s.arbitrations {
-		if a.started && a.attackerTeamID == teamID {
-			startedBlocks[a.blockID] = true
+		if a.attackerTeamID == teamID && (a.started || (callerPlayerID != 0 && a.ownerPlayerID != callerPlayerID)) {
+			protectedBlocks[a.blockID] = true
+		}
+	}
+	for _, ms := range s.matchingSessions {
+		if ms.reservedBlockID != 0 && ms.isReserved(now) &&
+			(ms.reservedByTeam == teamID || ms.teamID == teamID) &&
+			(callerPlayerID == 0 || (ms.reservedByPID != callerPlayerID && ms.ownerPID != callerPlayerID)) {
+			protectedBlocks[ms.reservedBlockID] = true
 		}
 	}
 	for _, b := range s.territories {
-		if b.LockedByTeamID == teamID && !startedBlocks[b.ID] {
+		if b.LockedByTeamID == teamID && !protectedBlocks[b.ID] {
 			b.LockedByTeamID = 0
+			b.LockedByArbKey = 0
 			b.LockExpiresUnix = 0
 		}
 	}
@@ -754,12 +845,10 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		blob := s.landMemBlobs[b.ID]
 		if len(blob) == 0 {
-			if ov, found, deleted := s.lookupOverlayBlobLocked("land", uint64(b.ID), false); found {
-				if !deleted {
-					blob = ov
-				}
-			} else if s.store != nil {
-				blob = s.store.loadBlob("land", b.ID, maxLandDataBytes)
+			bid := b.ID
+			blob = s.loadBlobWhileUnlocking("land", bid, maxLandDataBytes)
+			if len(blob) > 0 {
+				s.landMemBlobs[bid] = bytes.Clone(blob)
 			}
 		}
 		return marshalOK(BlockLandData{F1: nonNilBytes(blob)}), false, true
@@ -834,13 +923,14 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil || p.info.F3 == 0 {
 			return marshalOK(NpcDecisiveBattleLotResult{F1: defaultConquestWorldID, F8: false}), false, true
 		}
-		s.releaseUnstartedTeamLocksLocked(p.info.F3)
+		s.releaseUnstartedTeamLocksLocked(p.info.F3, p.info.F1, now)
 		for _, b := range s.sortedBlocksLocked() {
 			if q.F3 != 0 && b.AreaID != q.F3 {
 				continue
 			}
 			if b.OwnerTeamID != p.info.F3 && (b.LockedByTeamID == 0 || now.Unix() >= b.LockExpiresUnix) {
 				b.LockedByTeamID = p.info.F3
+				b.LockedByArbKey = 0
 				b.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
 				return marshalOK(NpcDecisiveBattleLotResult{
 					F1: defaultConquestWorldID,
@@ -862,8 +952,9 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		p := s.lookupPlayer(ss.identity)
 		if p != nil {
-			if b := s.findBlockLocked(q.F3, q.F4, q.F6); b != nil && b.LockedByTeamID == p.info.F3 {
+			if b := s.findBlockLocked(q.F3, q.F4, q.F6); b != nil && b.LockedByTeamID == p.info.F3 && b.LockedByArbKey == 0 {
 				b.LockedByTeamID = 0
+				b.LockedByArbKey = 0
 				b.LockExpiresUnix = 0
 			}
 		}
@@ -879,6 +970,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		s.sweepExpiredSessionsLocked(now)
+		s.sweepConquestLocked(now)
 		p := s.getOrCreatePlayer(ss.identity)
 		noMatch := func(area, dist, sec, bid uint32) []byte {
 			if area == 0 {
@@ -903,12 +995,20 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil || p.info.F3 == 0 {
 			return noMatch(q.F4, q.F5, q.F6, q.F7), false, true
 		}
+		worldID := q.F3
+		if worldID == 0 {
+			worldID = defaultConquestWorldID
+		}
+		isUnlocked := func(cand *TerritoryBlock) bool {
+			return cand != nil && (cand.LockedByTeamID == 0 || now.Unix() >= cand.LockExpiresUnix)
+		}
 		b := s.findBlockLocked(q.F4, q.F5, q.F7)
-		if b == nil || b.OwnerTeamID != p.info.F3 {
-			// Fall back to any block owned by caller's team in the requested area.
+		if b == nil || b.OwnerTeamID != p.info.F3 || !isUnlocked(b) {
+			// Fall back to any unlocked block owned by caller's team in the requested area.
+			// Never overwrite an active attacker's lock on a contested block!
 			b = nil
 			for _, cand := range s.sortedBlocksLocked() {
-				if cand.OwnerTeamID == p.info.F3 && (q.F4 == 0 || cand.AreaID == q.F4) {
+				if cand.OwnerTeamID == p.info.F3 && (q.F4 == 0 || cand.AreaID == q.F4) && isUnlocked(cand) {
 					b = cand
 					break
 				}
@@ -917,20 +1017,14 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if b == nil {
 			return noMatch(q.F4, q.F5, q.F6, q.F7), false, true
 		}
-		// Match against a waiting Attacker (1123 with F2==true and 512-byte NRSessionSearchResult)
-		// in the same area from a different team (oldest waiting attacker first for deterministic FIFO).
+		// Match against a waiting Attacker using the shared Conquest eligibility predicate
+		// (strict FIFO by createdAt, never lastSeen, so heartbeats never push hosts back).
 		var best *matchingSession
 		for _, ms := range s.matchingSessions {
-			if !ms.isAttacker || len(ms.meta) != matchingSessionBlobSize {
+			if !s.isConquestCandidateLocked(ms, true, worldID, b.AreaID, p.info.F1, p.info.F3, q.F10, now) {
 				continue
 			}
-			if ms.teamID == p.info.F3 || ms.ownerPID == p.info.F1 {
-				continue
-			}
-			if ms.areaID != b.AreaID {
-				continue
-			}
-			if best == nil || ms.lastSeen.Before(best.lastSeen) {
+			if best == nil || ms.createdAt.Before(best.createdAt) || (ms.createdAt.Equal(best.createdAt) && ms.id < best.id) {
 				best = ms
 			}
 		}
@@ -939,10 +1033,15 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		}
 		blob := bytes.Clone(best.meta)
 		attTeam := best.teamID
-		delete(s.matchingSessions, best.id)
+		// Reserve rather than deleting so a failed P2P join automatically requeues the host.
+		best.reservedUntil = now.Add(matchingReservationTTL)
+		best.reservedByTeam = p.info.F3
+		best.reservedByPID = p.info.F1
+		best.reservedBlockID = b.ID
 		if attTeam != 0 {
 			b.LockedByTeamID = attTeam
-			b.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
+			b.LockedByArbKey = 0
+			b.LockExpiresUnix = now.Add(matchingReservationTTL).Unix()
 		}
 		return marshalOK(DefenderDecisiveBattleLotResult{
 			F1: true,
@@ -965,47 +1064,54 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		s.sweepExpiredSessionsLocked(now)
+		s.sweepConquestLocked(now)
 		p := s.getOrCreatePlayer(ss.identity)
 		if p == nil || p.info.F3 == 0 {
 			return rpcError(), false, true
+		}
+		worldID := q.F4
+		if worldID == 0 {
+			worldID = defaultConquestWorldID
 		}
 		areaID := q.F5
 		if areaID == 0 || areaID > uint32(len(DefaultConquestAreas)) {
 			areaID = 1
 		}
-		s.releaseUnstartedTeamLocksLocked(p.info.F3)
+		s.releaseUnstartedTeamLocksLocked(p.info.F3, p.info.F1, now)
 
-		// Step 1: Check for a waiting human Defender (1123 with F2==false and 512-byte room blob)
-		// in this area from a different team.
+		// Step 1: Check for a waiting human Defender in this area using the shared
+		// Conquest predicate, strictly verifying cand.OwnerTeamID == ms.teamID.
 		var bestDef *matchingSession
 		var bestDefBlock *TerritoryBlock
 		for _, ms := range s.matchingSessions {
-			if ms.isAttacker || len(ms.meta) != matchingSessionBlobSize {
+			if !s.isConquestCandidateLocked(ms, false, worldID, areaID, p.info.F1, p.info.F3, q.F10, now) {
 				continue
 			}
-			if ms.teamID == p.info.F3 || ms.ownerPID == p.info.F1 {
-				continue
-			}
-			if ms.areaID != areaID {
+			if ms.teamID == 0 {
 				continue
 			}
 			cand := s.findBlockLocked(ms.areaID, ms.districtID, ms.blockID)
-			if cand == nil || cand.OwnerTeamID == p.info.F3 {
+			if cand == nil || cand.OwnerTeamID != ms.teamID || cand.OwnerTeamID == p.info.F3 {
 				continue
 			}
-			if cand.LockedByTeamID != 0 && cand.LockedByTeamID != p.info.F3 && now.Unix() < cand.LockExpiresUnix {
+			if !s.blockAvailableForTeamLocked(cand, p.info.F3, now) {
 				continue
 			}
-			if bestDef == nil || ms.lastSeen.Before(bestDef.lastSeen) {
+			if bestDef == nil || ms.createdAt.Before(bestDef.createdAt) || (ms.createdAt.Equal(bestDef.createdAt) && ms.id < bestDef.id) {
 				bestDef = ms
 				bestDefBlock = cand
 			}
 		}
 		if bestDef != nil && bestDefBlock != nil {
 			blob := bytes.Clone(bestDef.meta)
-			delete(s.matchingSessions, bestDef.id)
+			// Reserve rather than deleting so a failed P2P join requeues the Defender.
+			bestDef.reservedUntil = now.Add(matchingReservationTTL)
+			bestDef.reservedByTeam = p.info.F3
+			bestDef.reservedByPID = p.info.F1
+			bestDef.reservedBlockID = bestDefBlock.ID
 			bestDefBlock.LockedByTeamID = p.info.F3
-			bestDefBlock.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
+			bestDefBlock.LockedByArbKey = 0
+			bestDefBlock.LockExpiresUnix = now.Add(matchingReservationTTL).Unix()
 			return marshalOK(AttackMissionBattleLotResult{
 				F1: 4, // PvP Defender matched (valid in both F8==1 normal and F8==2 invasion!)
 				F2: defaultConquestWorldID,
@@ -1018,21 +1124,45 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			}), false, true
 		}
 
-		// Step 2: No human Defender waiting. Pick an unlocked non-own target block in areaID.
+		// Step 2: No human Defender waiting. Pick an unlocked non-own target block.
+		canLock := func(b *TerritoryBlock) bool {
+			return s.blockAvailableForTeamLocked(b, p.info.F3, now)
+		}
 		var target *TerritoryBlock
-		for _, b := range s.sortedBlocksLocked() {
-			if b.AreaID != areaID || b.OwnerTeamID == p.info.F3 {
-				continue
+		if q.F8 == 2 {
+			// Invasion (F8==2) strictly requires F1 in 1..4 (human Defender interception via 1138).
+			// Prefer unlocked enemy player-owned blocks so attackers are not stranded on an NPC block
+			// that no team can ever defend via 1138.
+			for _, b := range s.sortedBlocksLocked() {
+				if b.AreaID == areaID && b.OwnerTeamID != 0 && b.OwnerTeamID != p.info.F3 && canLock(b) {
+					target = b
+					break
+				}
 			}
-			if b.LockedByTeamID == 0 || b.LockedByTeamID == p.info.F3 || now.Unix() >= b.LockExpiresUnix {
-				target = b
-				break
+			if target == nil {
+				for _, b := range s.sortedBlocksLocked() {
+					if b.OwnerTeamID != 0 && b.OwnerTeamID != p.info.F3 && canLock(b) {
+						target = b
+						break
+					}
+				}
+			}
+		}
+		if target == nil {
+			for _, b := range s.sortedBlocksLocked() {
+				if b.AreaID != areaID || b.OwnerTeamID == p.info.F3 {
+					continue
+				}
+				if canLock(b) {
+					target = b
+					break
+				}
 			}
 		}
 		if target == nil {
 			// Fallback to any unlocked non-own block across all areas so small servers stay playable.
 			for _, b := range s.sortedBlocksLocked() {
-				if b.OwnerTeamID != p.info.F3 && (b.LockedByTeamID == 0 || b.LockedByTeamID == p.info.F3 || now.Unix() >= b.LockExpiresUnix) {
+				if b.OwnerTeamID != p.info.F3 && canLock(b) {
 					target = b
 					break
 				}
@@ -1065,6 +1195,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		//     defending team can intercept via 1138; falls back to NPC 1113 if nobody joins).
 		if q.F8 != 2 && target.OwnerTeamID == 0 {
 			target.LockedByTeamID = p.info.F3
+			target.LockedByArbKey = 0
 			target.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
 			return marshalOK(AttackMissionBattleLotResult{
 				F1: 5, // NPC Defense Battle
@@ -1097,6 +1228,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			s.cfg.Logger.Printf("RPC 1083 reject: decode failed (identity=%q)", ss.identity)
 			return rpcError(), false, true
 		}
+		s.sweepConquestLocked(now)
 		p := s.getOrCreatePlayer(ss.identity)
 		if p == nil || p.info.F3 == 0 {
 			s.cfg.Logger.Printf("RPC 1083 reject: caller has no team (identity=%q)", ss.identity)
@@ -1127,23 +1259,21 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			// Attacker preparing battle against an enemy or NPC block.
 			if b.OwnerTeamID == callerTeam {
 				s.cfg.Logger.Printf("RPC 1083 reject: attacker team %d owns block %d", callerTeam, b.ID)
-				return rpcError(), false, true
+				return rpcErrorCode(1, rpcErrTerritoryChanged), false, true
 			}
-			if b.LockedByTeamID != 0 && b.LockedByTeamID != callerTeam && now.Unix() < b.LockExpiresUnix {
-				s.cfg.Logger.Printf("RPC 1083 reject: block %d locked by team %d (caller=%d)", b.ID, b.LockedByTeamID, callerTeam)
+			if !s.blockAvailableForTeamLocked(b, callerTeam, now) {
+				s.cfg.Logger.Printf("RPC 1083 reject: block %d locked by team %d arb=%d (caller=%d)", b.ID, b.LockedByTeamID, b.LockedByArbKey, callerTeam)
 				return rpcError(), false, true
 			}
 			attackerID = callerTeam
 			defenderID = b.OwnerTeamID
-			b.LockedByTeamID = attackerID
-			b.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
 			locked = true
 		} else {
 			// Defender preparing battle for their own block (do NOT clobber attacker's lock).
 			if b.OwnerTeamID != callerTeam {
 				s.cfg.Logger.Printf("RPC 1083 reject: defender team %d does not own block %d (owner=%d)",
 					callerTeam, b.ID, b.OwnerTeamID)
-				return rpcError(), false, true
+				return rpcErrorCode(1, rpcErrTerritoryChanged), false, true
 			}
 			defenderID = callerTeam
 			if b.LockedByTeamID != 0 && b.LockedByTeamID != callerTeam && now.Unix() < b.LockExpiresUnix {
@@ -1170,6 +1300,11 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if key == 0 {
 			return rpcError(), false, true
 		}
+		if locked {
+			b.LockedByTeamID = attackerID
+			b.LockedByArbKey = key
+			b.LockExpiresUnix = now.Add(territoryLockTTL).Unix()
+		}
 		secID := q.F10
 		if secID == 0 {
 			secID = b.SectionID
@@ -1185,10 +1320,13 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			sectionID:      secID,
 			blockID:        b.ID,
 			battleType:     q.F3,
+			seasonGen:      s.season.Number,
 			locked:         locked,
 			createdAt:      now,
 			expiresAt:      now.Add(arbitrationSessionTTL),
 		}
+		// Consume any reserved matchmaking registration once arbitration preparation begins.
+		s.consumeMatchingSessionsForBattleLocked(b.ID, attackerID, defenderID, p.info.F1)
 		return marshalOK(ArbitrationBattleSessionKey{F1: key}), false, true
 
 	case 1084: // RequestCancelArbitrationBattlePrepare -> EMPTY
@@ -1200,11 +1338,10 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
-		if a := s.arbitrations[q.F3]; a != nil && a.ownerPlayerID == p.info.F1 {
+		if a := s.arbitrations[q.F3]; a != nil && a.ownerPlayerID == p.info.F1 && !a.started {
 			if a.isAttacker && a.locked {
-				if b := s.territories[a.blockID]; b != nil && b.LockedByTeamID == a.attackerTeamID {
-					b.LockedByTeamID = 0
-					b.LockExpiresUnix = 0
+				if b := s.territories[a.blockID]; b != nil {
+					s.releaseBlockLockByArbLocked(b, a.attackerTeamID, a.key)
 				}
 			}
 			delete(s.arbitrations, q.F3)
@@ -1222,26 +1359,45 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
-		var att, def *arbitrationSession
-		if q.F2 != 0 {
-			att = s.arbitrations[q.F2]
-		}
-		if q.F3 != 0 && q.F3 != q.F2 {
-			def = s.arbitrations[q.F3]
-		}
-		// Require at least one valid non-expired arbitration session.
-		if att != nil && !att.expiresAt.IsZero() && now.After(att.expiresAt) {
-			att = nil
-		}
-		if def != nil && !def.expiresAt.IsZero() && now.After(def.expiresAt) {
-			def = nil
-		}
-		if att == nil && def == nil {
+		// Every valid Conquest battle (PvP or NPC) MUST include an attacker arbitration key (F2 != 0).
+		if q.F2 == 0 {
 			return rpcError(), false, true
+		}
+		if q.F3 != 0 && q.F2 == q.F3 {
+			return rpcError(), false, true
+		}
+		att := s.arbitrations[q.F2]
+		if att == nil || (!att.expiresAt.IsZero() && now.After(att.expiresAt)) || !att.isAttacker {
+			return rpcError(), false, true
+		}
+		if att.seasonGen != 0 && s.season.Number != 0 && att.seasonGen != s.season.Number {
+			return rpcErrorCode(1, rpcErrSeasonReset), false, true
+		}
+		var def *arbitrationSession
+		if q.F3 != 0 {
+			def = s.arbitrations[q.F3]
+			if def == nil || (!def.expiresAt.IsZero() && now.After(def.expiresAt)) || def.isAttacker {
+				return rpcError(), false, true
+			}
+			if def.seasonGen != 0 && s.season.Number != 0 && def.seasonGen != s.season.Number {
+				return rpcErrorCode(1, rpcErrSeasonReset), false, true
+			}
+		}
+		if def != nil {
+			// Strictly validate paired PvP sessions: same block, distinct teams, same season, no conflicting pair.
+			if att.blockID != def.blockID || att.seasonGen != def.seasonGen {
+				return rpcError(), false, true
+			}
+			if att.attackerTeamID == 0 || def.defenderTeamID == 0 || att.attackerTeamID == def.defenderTeamID {
+				return rpcError(), false, true
+			}
+			if (att.peerKey != 0 && att.peerKey != def.key) || (def.peerKey != 0 && def.peerKey != att.key) {
+				return rpcError(), false, true
+			}
 		}
 		// Authorize if caller owns either session or belongs to either participating team.
 		authorized := false
-		if att != nil && (att.ownerPlayerID == p.info.F1 || (p.info.F3 != 0 && p.info.F3 == att.attackerTeamID)) {
+		if att.ownerPlayerID == p.info.F1 || (p.info.F3 != 0 && p.info.F3 == att.attackerTeamID) {
 			authorized = true
 		}
 		if def != nil && (def.ownerPlayerID == p.info.F1 || (p.info.F3 != 0 && p.info.F3 == def.defenderTeamID)) {
@@ -1250,16 +1406,13 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if !authorized {
 			return rpcError(), false, true
 		}
-		if att != nil && def != nil {
-			// Pair both sessions so 1090/1086 from both hosts only mutates territory state once.
+		if def != nil {
+			// Pair both sessions authoritatively so 1090/1086 from either host always
+			// agree on attackerTeamID and defenderTeamID and share ONE canonical outcome.
 			att.peerKey = def.key
 			def.peerKey = att.key
-			if att.defenderTeamID == 0 {
-				att.defenderTeamID = def.defenderTeamID
-			}
-			if def.attackerTeamID == 0 {
-				def.attackerTeamID = att.attackerTeamID
-			}
+			att.defenderTeamID = def.defenderTeamID
+			def.attackerTeamID = att.attackerTeamID
 		}
 		for _, a := range []*arbitrationSession{att, def} {
 			if a == nil {
@@ -1271,11 +1424,15 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			}
 			a.expiresAt = now.Add(arbitrationSessionTTL)
 			if a.isAttacker && a.locked {
-				if b := s.territories[a.blockID]; b != nil && (b.LockedByTeamID == 0 || b.LockedByTeamID == a.attackerTeamID) {
+				if b := s.territories[a.blockID]; b != nil &&
+					(b.LockedByTeamID == 0 || now.Unix() >= b.LockExpiresUnix ||
+						(b.LockedByTeamID == a.attackerTeamID && (b.LockedByArbKey == 0 || b.LockedByArbKey == a.key))) {
 					b.LockedByTeamID = a.attackerTeamID
+					b.LockedByArbKey = a.key
 					b.LockExpiresUnix = a.expiresAt.Unix()
 				}
 			}
+			s.consumeMatchingSessionsForBattleLocked(a.blockID, a.attackerTeamID, a.defenderTeamID, a.ownerPlayerID)
 		}
 		return OKResponse(nil), false, true
 
@@ -1323,6 +1480,38 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		p := s.getOrCreatePlayer(ss.identity)
 		if p == nil || (q.F1 != 0 && q.F1 != p.info.F1) {
 			return rpcError(), false, true
+		}
+		s.sweepConquestLocked(now)
+		// Idempotency receipts prevent UDP/RPC retries or duplicate completion calls
+		// for the same active sortie from double-crediting Au, team points, or weapon growth.
+		bodyHash := sha256.Sum256(r.Body)
+		var corrKey normalSortieReceiptKey
+		if ss != nil && ss.id != 0 && ss.conn != nil && r.Correlation != 0 {
+			corrKey = normalSortieReceiptKey{
+				sessionID:   ss.id,
+				correlation: r.Correlation,
+				bodyHash:    bodyHash,
+			}
+			if rec := s.normalSortieReceipts[corrKey]; rec != nil && !now.After(rec.expiresAt) {
+				return marshalOK(rec.result), false, true
+			}
+		}
+		var activeGSID uint64
+		for id, gs := range s.gameSessions {
+			if gs.ownerPID == p.info.F1 {
+				activeGSID = id
+				break
+			}
+		}
+		var gsReceiptKey gameSessionSortieKey
+		if activeGSID != 0 {
+			gsReceiptKey = gameSessionSortieKey{
+				gameSessionID: activeGSID,
+				bodyHash:      bodyHash,
+			}
+			if rec := s.gameSessionReceipts[gsReceiptKey]; rec != nil && !now.After(rec.expiresAt) {
+				return marshalOK(rec.result), false, true
+			}
 		}
 		// In co-op sorties, only the host calls RPC 1089 (func_008E1FD4 -> func_0174DE9C)
 		// with every sortie member in q.F2.F10 (BattleNormalInfoPerPlayer), then forwards
@@ -1525,7 +1714,38 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				return rpcError(), false, true
 			}
 		}
-		return marshalOK(BattleNormalResult{F1: rewards}), false, true
+		resMsg := BattleNormalResult{F1: rewards}
+		if corrKey.sessionID != 0 && corrKey.correlation != 0 {
+			if len(s.normalSortieReceipts) >= 512 {
+				s.sweepConquestLocked(now)
+				for k := range s.normalSortieReceipts {
+					if len(s.normalSortieReceipts) < 512 {
+						break
+					}
+					delete(s.normalSortieReceipts, k)
+				}
+			}
+			s.normalSortieReceipts[corrKey] = &normalSortieReceipt{
+				result:    resMsg,
+				expiresAt: now.Add(5 * time.Minute),
+			}
+		}
+		if activeGSID != 0 {
+			if len(s.gameSessionReceipts) >= 512 {
+				s.sweepConquestLocked(now)
+				for k := range s.gameSessionReceipts {
+					if len(s.gameSessionReceipts) < 512 {
+						break
+					}
+					delete(s.gameSessionReceipts, k)
+				}
+			}
+			s.gameSessionReceipts[gsReceiptKey] = &normalSortieReceipt{
+				result:    resMsg,
+				expiresAt: now.Add(10 * time.Minute),
+			}
+		}
+		return marshalOK(resMsg), false, true
 
 	case 1137: // RequestRegisterAchievementSubQuest -> AchievementSubQuestReward (meta-achievements 901..904)
 		var q RequestRegisterAchievementSubQuest
@@ -1680,18 +1900,110 @@ func boolToU32(b bool) uint32 {
 	return 0
 }
 
+func (s *Server) settleArbitrationPlayerLocked(p *player, isAttacker bool, out *arbitrationOutcome, q *RequestRegisterArbitrationBattleResult, now time.Time) (BattleRewardInfo, bool) {
+	if cached, ok := out.byPlayer[p.info.F1]; ok {
+		return cached, false
+	}
+	callerWon := (isAttacker && out.attWon) || (!isAttacker && out.defWon)
+	var creditReward uint64 = 10000
+	if callerWon {
+		creditReward = 25000
+	}
+
+	// Grow each reported server Arm Unit at most once per battle across all 1090/1086 calls.
+	// Only mark item IDs that actually belong to a participating player so stray/spoofed
+	// IDs from one caller cannot block another player's legitimate weapon growth.
+	if len(q.F16) > 0 {
+		arbPlayers := []*player{p}
+		for _, pp := range q.F15 {
+			if mp := s.playersByID[pp.F1]; mp != nil && mp != p {
+				arbPlayers = append(arbPlayers, mp)
+			}
+		}
+		owned := make(map[uint64]bool)
+		for _, mp := range arbPlayers {
+			for _, it := range mp.items {
+				if it.ItemID >= minServerItemID {
+					owned[it.ItemID] = true
+				}
+			}
+		}
+		var freshIDs []uint64
+		for _, iid := range q.F16 {
+			if iid >= minServerItemID && owned[iid] && !out.grownItemsDone[iid] {
+				out.grownItemsDone[iid] = true
+				freshIDs = append(freshIDs, iid)
+			}
+		}
+		if len(freshIDs) > 0 {
+			s.growEquippedArmUnitsLocked(arbPlayers, freshIDs)
+		}
+	}
+
+	rewardTeam := out.attackerTeamID
+	if !isAttacker && out.defenderTeamID != 0 {
+		rewardTeam = out.defenderTeamID
+	}
+	_ = addPlayerMoneyLocked(p, int64(creditReward))
+	arbTeamPts := uint32(100)
+	if callerWon {
+		arbTeamPts = 300
+	}
+	var teamTotalPts uint64
+	var teamNewLv uint32
+	var teamThresh []uint64
+	if rewardTeam != 0 {
+		if !out.teamPtsDone[rewardTeam] {
+			out.teamPtsDone[rewardTeam] = true
+			_, teamNewLv, teamTotalPts, teamThresh = s.addTeamPointsLocked(rewardTeam, uint64(arbTeamPts), now)
+		} else {
+			teamTotalPts, teamNewLv, teamThresh = s.teamLevelSnapshotLocked(rewardTeam)
+		}
+	} else {
+		teamTotalPts, teamNewLv, teamThresh = s.teamLevelSnapshotLocked(0)
+		arbTeamPts = 0
+	}
+	reward := BattleRewardInfo{
+		F1:  p.info.F1,
+		F2:  rewardTeam,
+		F3:  out.areaID,
+		F4:  out.blockID,
+		F5:  creditReward,
+		F6:  int32(creditReward),
+		F10: arbTeamPts,
+		F11: teamTotalPts,
+		F13: teamTotalPts,
+		F14: teamNewLv,
+		F18: teamThresh,
+		F21: 1.0,
+		F22: callerWon,
+	}
+	out.byPlayer[p.info.F1] = reward
+	return reward, true
+}
+
 func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbitrationBattleResult, now time.Time) (BattleRewardInfo, bool, bool) {
 	if p == nil || q == nil || q.F2 == 0 {
 		return BattleRewardInfo{}, false, false
 	}
-	// Idempotently return cached outcome when the client calls both 1090 and 1086
-	// (or retries over UDP) for the same arbitration session key.
-	if cached := s.arbResults[q.F2]; cached != nil && !now.After(cached.expiresAt) {
-		if cached.ownerPlayerID != p.info.F1 {
-			return BattleRewardInfo{}, false, false
+	// If this key (or its paired opponent key) was already settled, authorize caller
+	// (host OR teammate on the slot's side) and return/mint their per-player receipt
+	// using the canonical battle outcome without double-applying territory changes.
+	if slot := s.arbResults[q.F2]; slot != nil && slot.outcome != nil && !now.After(slot.outcome.expiresAt) {
+		out := slot.outcome
+		callerTeam := p.info.F3
+		if slot.ownerPlayerID != p.info.F1 {
+			if slot.isAttacker && (callerTeam == 0 || callerTeam != out.attackerTeamID) {
+				return BattleRewardInfo{}, false, false
+			}
+			if !slot.isAttacker && (callerTeam == 0 || callerTeam != out.defenderTeamID) {
+				return BattleRewardInfo{}, false, false
+			}
 		}
-		return cached.reward, false, true
+		rew, mutated := s.settleArbitrationPlayerLocked(p, slot.isAttacker, out, q, now)
+		return rew, mutated, true
 	}
+
 	arb := s.arbitrations[q.F2]
 	if arb == nil || !arb.started || (!arb.expiresAt.IsZero() && now.After(arb.expiresAt)) {
 		return BattleRewardInfo{}, false, false
@@ -1706,12 +2018,11 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 		}
 	}
 	if s.cfg.MinArbitrationDuration > 0 && !arb.startedAt.IsZero() && now.Sub(arb.startedAt) < s.cfg.MinArbitrationDuration {
+		s.cfg.Logger.Printf("RPC 1086/1090 reject: battle duration %v < min %v (key=%d pid=%d)",
+			now.Sub(arb.startedAt).Round(time.Millisecond), s.cfg.MinArbitrationDuration, q.F2, p.info.F1)
 		return BattleRewardInfo{}, false, false
 	}
 	attackerTeam := arb.attackerTeamID
-	if attackerTeam == 0 {
-		attackerTeam = q.F3
-	}
 	if attackerTeam == 0 {
 		return BattleRewardInfo{}, false, false
 	}
@@ -1722,8 +2033,20 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 	if b == nil {
 		return BattleRewardInfo{}, false, false
 	}
-	peerApplied := arb.peerKey != 0 && s.arbResults[arb.peerKey] != nil
-	if !peerApplied {
+
+	seasonStale := arb.seasonGen != 0 && s.season.Number != 0 && arb.seasonGen != s.season.Number
+	ownerStale := b.OwnerTeamID != arb.defenderTeamID
+	attLockKey := arb.key
+	if !arb.isAttacker && arb.peerKey != 0 {
+		attLockKey = arb.peerKey
+	}
+	var peerSlot *arbitrationResultSlot
+	if arb.peerKey != 0 {
+		if ps := s.arbResults[arb.peerKey]; ps != nil && ps.outcome != nil && !now.After(ps.outcome.expiresAt) {
+			peerSlot = ps
+		}
+	}
+	if peerSlot == nil && !seasonStale && !ownerStale {
 		if arb.isAttacker && b.OwnerTeamID == attackerTeam {
 			return BattleRewardInfo{}, false, false
 		}
@@ -1733,32 +2056,61 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 			return BattleRewardInfo{}, false, false
 		}
 	}
-	// Consume arbitration only after all authorization checks pass.
+
+	// Capture peer arbitration before consuming so both keys immediately share one outcome.
+	var peerArb *arbitrationSession
+	if arb.peerKey != 0 {
+		peerArb = s.arbitrations[arb.peerKey]
+	}
 	delete(s.arbitrations, q.F2)
-
-	areaID := arb.areaID
-	blockID := arb.blockID
-	// Binary-verified (func_00919FA0): F3=attackerTeamID, F4=defenderTeamID,
-	// F5=attackerOutcome (1=WIN, 2=LOSE, 3=DRAW), F6=defenderOutcome (1=WIN, 2=LOSE, 3=DRAW).
-	attWon := q.F5 == 1
-	defWon := q.F6 == 1
-	if q.F5 == 0 && q.F6 == 0 {
-		// Defensive fallback if an older test omits F5/F6.
-		attWon = false
-		defWon = false
-	}
-	callerWon := (arb.isAttacker && attWon) || (!arb.isAttacker && defWon)
-	var creditReward uint64 = 10000
-	if callerWon {
-		creditReward = 25000
+	if peerArb != nil {
+		delete(s.arbitrations, peerArb.key)
 	}
 
-	// Apply territory state change, headlines, and team W/L ONCE per paired PvP battle.
-	if !peerApplied {
-		if b.LockedByTeamID == attackerTeam {
-			b.LockedByTeamID = 0
-			b.LockExpiresUnix = 0
+	var out *arbitrationOutcome
+	if peerSlot != nil {
+		out = peerSlot.outcome
+	} else {
+		// Binary-verified (func_00919FA0): F3=attackerTeamID, F4=defenderTeamID,
+		// F5=attackerOutcome (1=WIN, 2=LOSE, 3=DRAW), F6=defenderOutcome (1=WIN, 2=LOSE, 3=DRAW).
+		attWon := q.F5 == 1
+		defWon := q.F6 == 1
+		if attWon && defWon {
+			// Contradictory dual-win report -> treat as draw so neither side exploits both wins.
+			attWon, defWon = false, false
 		}
+		defTeam := arb.defenderTeamID
+		out = &arbitrationOutcome{
+			seasonGen:      arb.seasonGen,
+			areaID:         arb.areaID,
+			blockID:        arb.blockID,
+			attackerTeamID: attackerTeam,
+			defenderTeamID: defTeam,
+			attWon:         attWon,
+			defWon:         defWon,
+			territoryDone:  seasonStale || ownerStale,
+			teamPtsDone:    make(map[uint32]bool, 2),
+			grownItemsDone: make(map[uint64]bool),
+			byPlayer:       make(map[uint32]BattleRewardInfo, 4),
+			expiresAt:      now.Add(arbitrationSessionTTL),
+		}
+		if !seasonStale && ownerStale {
+			s.releaseBlockLockByArbLocked(b, attackerTeam, attLockKey)
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Printf("arbitration key=%d block %d owner changed mid-battle (%d -> %d): settling pilot rewards without mutating reassigned territory",
+					q.F2, arb.blockID, arb.defenderTeamID, b.OwnerTeamID)
+			}
+		}
+		if seasonStale && s.cfg.Logger != nil {
+			s.cfg.Logger.Printf("arbitration key=%d started in season %d (now season %d): settling pilot rewards without mutating new-season territory block %d",
+				q.F2, arb.seasonGen, s.season.Number, arb.blockID)
+		}
+	}
+
+	// Apply territory state change, headlines, and team W/L ONCE per battle (same season & owner only).
+	if !out.territoryDone {
+		out.territoryDone = true
+		s.releaseBlockLockByArbLocked(b, attackerTeam, attLockKey)
 		b.UpdatedUnix = now.Unix()
 		prevOwner := b.OwnerTeamID
 		prevName, _ := s.teamNameAndTagLocked(prevOwner)
@@ -1766,7 +2118,7 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 			prevName = "NPC Garrison"
 		}
 		attName, _ := s.teamNameAndTagLocked(attackerTeam)
-		if attWon && attackerTeam != prevOwner {
+		if out.attWon && attackerTeam != prevOwner {
 			// Server-authoritative damage per attacker win (q.F10 is SectionID 1..8, NOT damage).
 			dmg := uint32(attackerWinDamage)
 			// NPC blocks capture in one decisive sortie; player-owned blocks drop durability until 0.
@@ -1807,7 +2159,7 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 					s.ensureTeamExtraLocked(prevOwner).Losses++
 				}
 			}
-		} else if defWon && prevOwner != 0 {
+		} else if out.defWon && prevOwner != 0 {
 			b.BattlesWon++
 			if b.Durability+defenderWinRepair <= defaultBlockDurability {
 				b.Durability += defenderWinRepair
@@ -1836,62 +2188,29 @@ func (s *Server) applyArbitrationResultLocked(p *player, q *RequestRegisterArbit
 			}
 		}
 	}
-	// Grow equipped server Arm Units reported in RequestRegisterArbitrationBattleResult.F16
-	// once per arbitration session (cached in arbResults so 1090+1086 never double-grow).
-	arbPlayers := []*player{p}
-	for _, pp := range q.F15 {
-		if mp := s.playersByID[pp.F1]; mp != nil && mp != p {
-			arbPlayers = append(arbPlayers, mp)
-		}
-	}
-	s.growEquippedArmUnitsLocked(arbPlayers, q.F16)
 
-	rewardTeam := attackerTeam
-	if !arb.isAttacker && arb.defenderTeamID != 0 {
-		rewardTeam = arb.defenderTeamID
-	}
-	_ = addPlayerMoneyLocked(p, int64(creditReward))
-	arbTeamPts := uint32(100)
-	if callerWon {
-		arbTeamPts = 300
-	}
-	var teamTotalPts uint64
-	var teamNewLv uint32
-	var teamThresh []uint64
-	if rewardTeam != 0 {
-		_, teamNewLv, teamTotalPts, teamThresh = s.addTeamPointsLocked(rewardTeam, uint64(arbTeamPts), now)
-	} else {
-		teamTotalPts, teamNewLv, teamThresh = s.teamLevelSnapshotLocked(0)
-		arbTeamPts = 0
-	}
-	reward := BattleRewardInfo{
-		F1:  p.info.F1,
-		F2:  rewardTeam,
-		F3:  areaID,
-		F4:  blockID,
-		F5:  creditReward,
-		F6:  int32(creditReward),
-		F10: arbTeamPts,
-		F11: teamTotalPts,
-		F13: teamTotalPts,
-		F14: teamNewLv,
-		F18: teamThresh,
-		F21: 1.0,
-		F22: callerWon,
-	}
-	if len(s.arbResults) >= maxArbitrationSessions {
+	reward, _ := s.settleArbitrationPlayerLocked(p, arb.isAttacker, out, q, now)
+
+	if len(s.arbResults) >= maxArbitrationSessions*2 {
 		s.sweepConquestLocked(now)
 		for k := range s.arbResults {
-			if len(s.arbResults) < maxArbitrationSessions {
+			if len(s.arbResults) < maxArbitrationSessions*2 {
 				break
 			}
 			delete(s.arbResults, k)
 		}
 	}
-	s.arbResults[q.F2] = &arbitrationResultCache{
-		ownerPlayerID: p.info.F1,
-		reward:        reward,
-		expiresAt:     now.Add(10 * time.Minute),
+	s.arbResults[q.F2] = &arbitrationResultSlot{
+		isAttacker:    arb.isAttacker,
+		ownerPlayerID: arb.ownerPlayerID,
+		outcome:       out,
+	}
+	if peerArb != nil {
+		s.arbResults[peerArb.key] = &arbitrationResultSlot{
+			isAttacker:    peerArb.isAttacker,
+			ownerPlayerID: peerArb.ownerPlayerID,
+			outcome:       out,
+		}
 	}
 	return reward, true, true
 }
@@ -2120,8 +2439,44 @@ func (s *Server) AdminDetail() AdminWorldDetail {
 }
 
 func (s *Server) AdminAdvanceSeason(resetTerritories bool) (SeasonState, error) {
+	seas, _, err := s.AdminAdvanceSeasonWithExpectation(resetTerritories, 0)
+	return seas, err
+}
+
+// AdminAdvanceSeasonWithExpectation advances the season safely:
+//   - If expectedSeason != 0 and the live season has already changed, rejects with an error
+//     so concurrent TUI/CLI/autonomous rollovers can never skip two seasons.
+//   - When resetTerritories is true on a persisted store, takes and verifies a complete
+//     pre-rollover snapshot (JSON + custom defense land blobs) BEFORE resetting territories.
+func (s *Server) AdminAdvanceSeasonWithExpectation(resetTerritories bool, expectedSeason uint32) (SeasonState, string, error) {
+	s.rolloverMu.Lock()
+	defer s.rolloverMu.Unlock()
+
+	s.mu.Lock()
+	if expectedSeason != 0 && s.season.Number != expectedSeason {
+		cur := s.season.Number
+		s.mu.Unlock()
+		return SeasonState{}, "", fmt.Errorf("season conflict: current season is %d, expected %d", cur, expectedSeason)
+	}
+	needBackup := resetTerritories && s.store != nil
+	s.mu.Unlock()
+
+	var backupPath string
+	if needBackup {
+		path, err := s.AdminBackupVerified("")
+		if err != nil {
+			return SeasonState{}, "", fmt.Errorf("pre-rollover backup failed (season not advanced): %w", err)
+		}
+		backupPath = path
+	}
+
 	now := time.Now().UTC()
 	s.mu.Lock()
+	if expectedSeason != 0 && s.season.Number != expectedSeason {
+		cur := s.season.Number
+		s.mu.Unlock()
+		return SeasonState{}, backupPath, fmt.Errorf("season conflict: current season is %d, expected %d", cur, expectedSeason)
+	}
 	topName := ""
 	if top := s.topTeamsLocked(1); len(top) > 0 {
 		topName = top[0].Name
@@ -2147,6 +2502,8 @@ func (s *Server) AdminAdvanceSeason(resetTerritories bool) (SeasonState, error) 
 		StartUnix: start.Unix(),
 		EndUnix:   start.AddDate(0, 0, days).Unix(),
 	}
+	s.clearSeasonEphemeralLocked()
+	s.lastRolloverBackupErr = ""
 	if resetTerritories {
 		s.clearAllLandBlobsLocked()
 		s.territories = defaultTerritories(now.Unix())
@@ -2161,7 +2518,7 @@ func (s *Server) AdminAdvanceSeason(resetTerritories bool) (SeasonState, error) 
 	err := s.persistStateWhileUnlocking()
 	res := s.season
 	s.mu.Unlock()
-	return res, err
+	return res, backupPath, err
 }
 
 func nonEmptyOr(s, fb string) string {
@@ -2177,6 +2534,8 @@ func (s *Server) AdminSetSeasonDays(days int) (SeasonState, error) {
 	}
 	s.mu.Lock()
 	s.cfg.SeasonDays = days
+	v := days
+	s.overrideSeasonDays = &v
 	start := utcMidnight(time.Unix(s.season.StartUnix, 0).UTC())
 	if s.season.StartUnix <= 0 {
 		start = utcMidnight(time.Now().UTC())
@@ -2230,20 +2589,35 @@ func (s *Server) AdminSetBossOverride(mode string, bossID uint32) (BossOverride,
 
 func (s *Server) AdminSetBossFlags(weekendAll, publish *bool) error {
 	s.mu.Lock()
+	changed := false
 	if weekendAll != nil {
-		s.cfg.AllBossesWeekend = *weekendAll
+		v := *weekendAll
+		s.cfg.AllBossesWeekend = v
+		s.overrideAllBossesWeekend = &v
+		changed = true
 	}
 	if publish != nil {
-		s.cfg.PublishBossMissions = *publish
+		v := *publish
+		s.cfg.PublishBossMissions = v
+		s.overridePublishBossMissions = &v
+		changed = true
+	}
+	var err error
+	if changed {
+		err = s.persistStateWhileUnlocking()
 	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
-func (s *Server) AdminSetAutoResetTerritories(enabled bool) {
+func (s *Server) AdminSetAutoResetTerritories(enabled bool) error {
 	s.mu.Lock()
-	s.cfg.AutoResetTerritories = enabled
+	v := enabled
+	s.cfg.AutoResetTerritories = v
+	s.overrideAutoResetTerritories = &v
+	err := s.persistStateWhileUnlocking()
 	s.mu.Unlock()
+	return err
 }
 
 func (s *Server) AdminDeleteTeam(teamID uint32) error {
@@ -2271,6 +2645,7 @@ func (s *Server) AdminDeleteTeam(teamID uint32) error {
 		}
 		if b.LockedByTeamID == teamID {
 			b.LockedByTeamID = 0
+			b.LockedByArbKey = 0
 			b.LockExpiresUnix = 0
 		}
 	}
@@ -2297,6 +2672,7 @@ func (s *Server) AdminSetTerritoryOwner(blockID, teamID uint32) (TerritoryBlock,
 	b.OwnerTeamID = teamID
 	b.Durability = defaultBlockDurability
 	b.LockedByTeamID = 0
+	b.LockedByArbKey = 0
 	b.LockExpiresUnix = 0
 	b.UpdatedUnix = now.Unix()
 	if teamID != 0 {
@@ -2339,13 +2715,47 @@ func (s *Server) AdminResetTerritories() error {
 	return err
 }
 
-// AdminBackup writes an atomic timestamped JSON snapshot of the live world state into
-// <DataDir>/backups/ (or destFile if non-empty) and returns the written path.
+type worldBackupSnapshot struct {
+	persistedState
+	LandBlobs map[uint32][]byte `json:"land_blobs,omitempty"`
+}
+
+// AdminBackup writes an atomic timestamped JSON snapshot of the live world state
+// (including all custom Conquest defense land/*.bin blobs) into <DataDir>/backups/
+// (or destFile if non-empty) and returns the written path.
 func (s *Server) AdminBackup(destFile string) (string, error) {
 	s.mu.Lock()
 	snap := s.snapshotPersistedStateLocked()
 	dataDir := s.cfg.DataDir
+	landBlobs := make(map[uint32][]byte, len(s.landMemBlobs))
+	var missingOnDisk []uint32
+	for bid, b := range s.territories {
+		if b == nil {
+			continue
+		}
+		if raw := s.landMemBlobs[bid]; len(raw) > 0 {
+			landBlobs[bid] = bytes.Clone(raw)
+		} else if b.HasCustomDefense {
+			missingOnDisk = append(missingOnDisk, bid)
+		}
+	}
+	for bid, raw := range s.landMemBlobs {
+		if len(raw) > 0 {
+			if _, exists := landBlobs[bid]; !exists {
+				landBlobs[bid] = bytes.Clone(raw)
+			}
+		}
+	}
+	store := s.store
 	s.mu.Unlock()
+
+	for _, bid := range missingOnDisk {
+		if store != nil {
+			if raw := store.loadBlob("land", bid, maxLandDataBytes); len(raw) > 0 {
+				landBlobs[bid] = raw
+			}
+		}
+	}
 
 	if destFile == "" {
 		if dataDir == "" {
@@ -2355,14 +2765,32 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 		if err := os.MkdirAll(bdir, 0700); err != nil {
 			return "", err
 		}
-		destFile = filepath.Join(bdir, fmt.Sprintf("world_state_%s.json", time.Now().UTC().Format("20060102_150405")))
+		stamp := time.Now().UTC().Format("20060102_150405")
+		for i := 0; i < 1000; i++ {
+			name := fmt.Sprintf("world_state_%s.json", stamp)
+			if i > 0 {
+				name = fmt.Sprintf("world_state_%s-%d.json", stamp, i)
+			}
+			cand := filepath.Join(bdir, name)
+			if _, serr := os.Lstat(cand); errors.Is(serr, os.ErrNotExist) {
+				destFile = cand
+				break
+			}
+		}
+		if destFile == "" {
+			return "", errors.New("could not pick a free world backup filename")
+		}
 	} else {
 		if err := os.MkdirAll(filepath.Dir(destFile), 0700); err != nil {
 			return "", err
 		}
 	}
 	snap.Version = stateFileVersion
-	raw, err := json.MarshalIndent(snap, "", "  ")
+	full := worldBackupSnapshot{
+		persistedState: snap,
+		LandBlobs:      landBlobs,
+	}
+	raw, err := json.MarshalIndent(full, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -2371,4 +2799,30 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 		return "", err
 	}
 	return destFile, nil
+}
+
+// AdminBackupVerified writes a complete world backup (state JSON + defense land blobs)
+// and reads it back from disk to verify integrity before destructive rollovers.
+func (s *Server) AdminBackupVerified(destFile string) (string, error) {
+	path, err := s.AdminBackup(destFile)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("verify readback %s: %w", path, err)
+	}
+	var chk worldBackupSnapshot
+	if err := json.Unmarshal(raw, &chk); err != nil {
+		return "", fmt.Errorf("verify json %s: %w", path, err)
+	}
+	if chk.Version != stateFileVersion {
+		return "", fmt.Errorf("verify version %s: got %d want %d", path, chk.Version, stateFileVersion)
+	}
+	for bid, tb := range chk.Territories {
+		if tb.HasCustomDefense && len(chk.LandBlobs[bid]) == 0 {
+			return "", fmt.Errorf("verify land blob %s: block %d marked custom defense but blob missing", path, bid)
+		}
+	}
+	return path, nil
 }

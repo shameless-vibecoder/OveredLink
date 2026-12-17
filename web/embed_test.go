@@ -16,6 +16,8 @@ func TestEmbeddedPortalBugReportingAndSaveWarning(t *testing.T) {
 	for _, want := range []string{
 		"1 World Mode Save per OveredLink Account", "GPROG.DAT", "Found save data on server",
 		"dev_hdd0/home/00000001/savedata/BLUS30516*", "BLUS30516GAMEDAT0C8/",
+		"World Mode pilot/team records on the World server remain archived",
+		"PLAY WORLD MODE", "RPCS3 uses direct P2P UDP 3658",
 		`id="btn-report-bug"`, `id="bug-modal"`, `id="btn-copy-diagnostics"`, `aria-labelledby="bug-modal-title"`,
 		"https://github.com/shameless-vibecoder/OveredV/issues/new?template=bug_report.yml",
 		"https://github.com/shameless-vibecoder/OveredLink/issues/new?template=bug_report.yml",

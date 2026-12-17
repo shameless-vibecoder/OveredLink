@@ -1724,7 +1724,7 @@
             <div id="conn-overedv" class="connect-pane active">
               <ol class="step-list">
                 <li>Download <b>OveredV</b> (Download tab). On first launch, the Setup Wizard validates your <code>BLUS30516</code> dump and auto-downloads the official <code>01.03</code> update.</li>
-                <li>In the OveredV launcher, pick <b>OVERED</b> (sign in with your <b>overed.link</b> callsign from the <b>PILOT</b> tab for World Mode, Friends &amp; RPCS3 crossplay) or <b>INDEPENDENT</b> (no account needed, IP-masked Free Battle lobbies).</li>
+                <li>In the OveredV Hub, sign in with your <b>overed.link</b> callsign to launch <b>PLAY WORLD MODE</b> (persistent 1-save progression, Teams, Conquest &amp; RPCS3 crossplay) or <b>FREE BATTLE (OVERED)</b> (custom rooms &amp; Friends), or pick <b>INDEPENDENT</b> (no account needed, IP-masked Free Battle lobbies).</li>
                 <li>All server addresses and World keys are pre-configured — no patches or disc edits required.</li>
               </ol>
 
@@ -1798,7 +1798,7 @@
             <div class="mode-grid">
               <div class="mode-box or">
                 <b>OVERED</b>
-                <p>Account required. OveredV &amp; RPCS3 crossplay, World Mode (60-day seasons, 5 bosses, v01.03 Shop), Friends &amp; Ranked.</p>
+                <p id="mode-world-desc">Account required. OveredV &amp; RPCS3 crossplay, World Mode (60-day seasons, 5 bosses, v01.03 Shop), Friends &amp; Ranked.</p>
               </div>
               <div class="mode-box cy">
                 <b>INDEPENDENT</b>
@@ -1815,15 +1815,15 @@
 
             <details class="faq">
               <summary>How do World Mode seasons &amp; bosses rotate?</summary>
-              <div class="faq-body">
-                Seasons run 60 days and automatically roll over at 00:00Z with Conquest winners archived to the Hall of Fame. Each week highlights one Flashpoint Sector plus one featured Extra Mission boss (Mon–Fri), with all 5 retail World Bosses unlocked Sat–Sun UTC and during the 4-day Season Finale.
+              <div id="faq-season-summary" class="faq-body">
+                Seasons run 60 days by default and automatically roll over at 00:00Z with Conquest winners archived to the Hall of Fame. Each week highlights one Flashpoint Sector plus one featured Extra Mission boss (Mon–Fri), with all 5 retail World Bosses unlocked Sat–Sun UTC and during the 4-day Season Finale.
               </div>
             </details>
 
             <details class="faq">
               <summary>Why a dedicated RPCN server?</summary>
               <div class="faq-body">
-                OveredLink runs the open-source RPCN stack on its own isolated host so OveredV and RPCS3 pilots share World Mode teams, conquest seasons, web friend links, and IP-masked routing without touching the main public RPCN database.
+                OveredLink runs the open-source RPCN stack on its own isolated host so OveredV and RPCS3 pilots share World Mode teams, conquest seasons, and web friend links without touching the main public RPCN database. OveredV automatically uses IP-masked relay routing; RPCS3 uses direct P2P UDP 3658.
               </div>
             </details>
           </div>
@@ -1933,7 +1933,7 @@
         <details class="danger-zone">
           <summary>Delete Account</summary>
           <form id="form-delete" style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-            <div class="quiet">Permanently deletes your OVERED account on this server. Enter your password to confirm.</div>
+            <div class="quiet">Permanently deletes your OVERED login &amp; friends list on this RPCN server. Note: existing World Mode pilot/team records on the World server remain archived and are not automatically wiped. Enter your password to confirm.</div>
             <input id="del-pass" class="wf-inp" type="password" autocomplete="current-password" placeholder="Current password" required>
             <button class="btn-danger" type="submit" data-label="DELETE ACCOUNT PERMANENTLY" data-busy="DELETING...">DELETE ACCOUNT PERMANENTLY</button>
           </form>

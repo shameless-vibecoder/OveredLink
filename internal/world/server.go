@@ -101,9 +101,12 @@ type session struct {
 	seenNonces         [1024][11]byte
 	seenNonceCount     int
 	seenNonceIdx       int
+	rpcQueue           []RPC
+	rpcRunning         bool
+	rpcClosing         bool
 }
 
-func (ss *session) recordClientNonce(nonce []byte) bool {
+func (ss *session) hasClientNonce(nonce []byte) bool {
 	if len(nonce) != 11 {
 		return false
 	}
@@ -111,9 +114,21 @@ func (ss *session) recordClientNonce(nonce []byte) bool {
 	copy(cur[:], nonce)
 	for i := 0; i < ss.seenNonceCount; i++ {
 		if ss.seenNonces[i] == cur {
-			return false
+			return true
 		}
 	}
+	return false
+}
+
+func (ss *session) recordClientNonce(nonce []byte) bool {
+	if len(nonce) != 11 {
+		return false
+	}
+	if ss.hasClientNonce(nonce) {
+		return false
+	}
+	var cur [11]byte
+	copy(cur[:], nonce)
 	ss.seenNonces[ss.seenNonceIdx] = cur
 	ss.seenNonceIdx = (ss.seenNonceIdx + 1) % len(ss.seenNonces)
 	if ss.seenNonceCount < len(ss.seenNonces) {
@@ -141,17 +156,19 @@ type player struct {
 }
 type Server struct {
 	cfg                  Config
-	mu                   sync.Mutex
-	persistMu            sync.Mutex
-	flushMu              sync.Mutex // serializes whole flush passes (persist loop vs snapshot quiesce)
-	stateGen             uint64
-	lastWrittenGen       uint64
-	blobGen              uint64
-	persistDirty         bool
-	pendingBlobs         map[blobKey]blobWriteOp
-	inflightBlobs        map[blobKey]blobWriteOp
-	lastPersistErr       string
-	finalPersistErr      error
+	mu                    sync.Mutex
+	persistMu             sync.Mutex
+	flushMu               sync.Mutex // serializes whole flush passes (persist loop vs snapshot quiesce)
+	rolloverMu            sync.Mutex // serializes transactional season rollover backup+advance
+	stateGen              uint64
+	lastWrittenGen        uint64
+	blobGen               uint64
+	persistDirty          bool
+	pendingBlobs          map[blobKey]blobWriteOp
+	inflightBlobs         map[blobKey]blobWriteOp
+	lastPersistErr        string
+	lastRolloverBackupErr string
+	finalPersistErr       error
 	persistWake          chan struct{}
 	persistStop          chan struct{}
 	pwFails              map[pwFailKey]*pwFailBucket
@@ -183,10 +200,16 @@ type Server struct {
 	matchingSessions     map[uint64]*matchingSession
 	territories          map[uint32]*TerritoryBlock
 	landMemBlobs         map[uint32][]byte
-	arbitrations         map[uint64]*arbitrationSession
-	arbResults           map[uint64]*arbitrationResultCache
-	headlines            []HeadlineEvent
-	bossOverride         BossOverride
+	arbitrations                 map[uint64]*arbitrationSession
+	arbResults                   map[uint64]*arbitrationResultSlot
+	normalSortieReceipts         map[normalSortieReceiptKey]*normalSortieReceipt
+	gameSessionReceipts          map[gameSessionSortieKey]*normalSortieReceipt
+	headlines                    []HeadlineEvent
+	bossOverride                 BossOverride
+	overrideAllBossesWeekend     *bool
+	overridePublishBossMissions  *bool
+	overrideAutoResetTerritories *bool
+	overrideSeasonDays           *int
 	shopCatalog          *compiledShopCatalog
 	junkPool             []JunkListing
 	nextPlayer, nextTeam uint32
@@ -298,8 +321,10 @@ func New(cfg Config) (*Server, error) {
 		matchingSessions: make(map[uint64]*matchingSession),
 		territories:      make(map[uint32]*TerritoryBlock),
 		landMemBlobs:     make(map[uint32][]byte),
-		arbitrations:     make(map[uint64]*arbitrationSession),
-		arbResults:       make(map[uint64]*arbitrationResultCache),
+		arbitrations:         make(map[uint64]*arbitrationSession),
+		arbResults:           make(map[uint64]*arbitrationResultSlot),
+		normalSortieReceipts: make(map[normalSortieReceiptKey]*normalSortieReceipt),
+		gameSessionReceipts:  make(map[gameSessionSortieKey]*normalSortieReceipt),
 		pwFails:          make(map[pwFailKey]*pwFailBucket),
 		pwOpLimits:       make(map[uint32]*pwFailBucket),
 		mercMsgCooldown:  make(map[mercMsgKey]time.Time),
@@ -317,6 +342,22 @@ func New(cfg Config) (*Server, error) {
 		srv.season = loaded.Season
 		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
 		srv.bossOverride = normalizeBossOverride(loaded.BossOverride, srv.bossCatalog())
+		if loaded.AllBossesWeekend != nil {
+			srv.overrideAllBossesWeekend = cloneBoolPtr(loaded.AllBossesWeekend)
+			srv.cfg.AllBossesWeekend = *loaded.AllBossesWeekend
+		}
+		if loaded.PublishBossMissions != nil {
+			srv.overridePublishBossMissions = cloneBoolPtr(loaded.PublishBossMissions)
+			srv.cfg.PublishBossMissions = *loaded.PublishBossMissions
+		}
+		if loaded.AutoResetTerritories != nil {
+			srv.overrideAutoResetTerritories = cloneBoolPtr(loaded.AutoResetTerritories)
+			srv.cfg.AutoResetTerritories = *loaded.AutoResetTerritories
+		}
+		if loaded.SeasonDays != nil && *loaded.SeasonDays >= 1 && *loaded.SeasonDays <= 365 {
+			srv.overrideSeasonDays = cloneIntPtr(loaded.SeasonDays)
+			srv.cfg.SeasonDays = *loaded.SeasonDays
+		}
 		srv.headlines = append([]HeadlineEvent(nil), loaded.Headlines...)
 		srv.junkPool = cloneJunkPool(loaded.JunkPool)
 		repairedLegacyCats := false
@@ -410,6 +451,11 @@ func New(cfg Config) (*Server, error) {
 		}
 		for bid, tb := range loaded.Territories {
 			cp := tb
+			// Arbitration locks are ephemeral in-memory state; clear any persisted lock
+			// on restart so blocks are never stranded waiting for a dead arbitration.
+			cp.LockedByTeamID = 0
+			cp.LockedByArbKey = 0
+			cp.LockExpiresUnix = 0
 			srv.territories[bid] = &cp
 			if blob := st.loadBlob("land", bid, maxLandDataBytes); len(blob) > 0 {
 				srv.landMemBlobs[bid] = blob
@@ -421,8 +467,12 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	nowInit := time.Now().UTC()
-	changed := srv.ensureSeasonCurrentLocked(nowInit)
-	if srv.ensureTerritoriesInitializedLocked(nowInit) {
+	changed := srv.ensureTerritoriesInitializedLocked(nowInit)
+	if srv.season.Number == 0 || srv.season.EndUnix <= srv.season.StartUnix {
+		srv.season = defaultSeason(nowInit, clampSeasonDays(srv.cfg.SeasonDays))
+		changed = true
+	}
+	if srv.ensureSeasonCurrentTransactional(nowInit) {
 		changed = true
 	}
 	if changed || (st != nil && loaded == nil) {
@@ -1116,12 +1166,20 @@ func (s *Server) safeSweepLocked(now time.Time) {
 			ttl = unboundSessionTTL
 		}
 		if now.Sub(ss.lastSeen) > ttl {
-			s.deleteSessionLocked(id, ss)
+			if ss.rpcRunning {
+				ss.rpcClosing = true
+			} else {
+				s.deleteSessionLocked(id, ss)
+			}
 			continue
 		}
 		packets, closed := ss.conn.Tick(now)
 		if closed {
-			s.deleteSessionLocked(id, ss)
+			if ss.rpcRunning {
+				ss.rpcClosing = true
+			} else {
+				s.deleteSessionLocked(id, ss)
+			}
 			continue
 		}
 		s.sendPackets(ss, packets)
@@ -1202,7 +1260,9 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 		}
 		return
 	}
-	freshNonce := ss.recordClientNonce(b[8:19])
+	// Check nonce freshness WITHOUT consuming it yet so a cross-IP packet arriving
+	// before the 3s silence window does not burn its own nonce before retry.
+	freshNonce := !ss.hasClientNonce(b[8:19])
 	roaming := false
 	if ss.peer == nil {
 		if flag == 0 || (p.Type != SYN && p.Type != SYNACK) {
@@ -1258,6 +1318,7 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 	if flag != 0 && !strings.EqualFold(cleanIdentity(np), ss.identity) {
 		return
 	}
+	ss.recordClientNonce(b[8:19])
 	// Handle may report a dropped record alongside ACKs and decoded requests.
 	// Same-peer verbatim retransmits pass cleanly through Handle, which is idempotent by FSDP seq.
 	out, requests, closed, e := ss.conn.Handle(p)
@@ -1276,6 +1337,87 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 	}
 	ss.lastSeen = now
 	s.sendPackets(ss, out)
+	if len(requests) == 0 {
+		if closed {
+			if ss.rpcRunning {
+				ss.rpcClosing = true
+			} else {
+				s.deleteSessionLocked(id, ss)
+			}
+		}
+		return
+	}
+	// Decouple slow RPCs (PBKDF2, disk reads) from the single UDP gameLoop goroutine
+	// via a per-session serialized queue so other players' ACKs/RPCs never stall.
+	if s.started && !s.closed {
+		const maxQueuedSessionRPCs = maxRPCsPerSecSession
+		for _, req := range requests {
+			if len(ss.rpcQueue) < maxQueuedSessionRPCs {
+				ss.rpcQueue = append(ss.rpcQueue, req)
+			} else {
+				// Never silently drop an already-ACKed RPC; fail fast with rpcError so
+				// the client never hangs waiting for a reply to this correlation ID.
+				if fallback, fe := ss.conn.SendRPC(RPC{ID: 0, Correlation: req.Correlation, Body: rpcError()}); fe == nil {
+					s.sendPackets(ss, fallback)
+				}
+			}
+		}
+		if closed {
+			ss.rpcClosing = true
+		}
+		if !ss.rpcRunning && len(ss.rpcQueue) > 0 {
+			ss.rpcRunning = true
+			s.ioWG.Add(1)
+			go s.drainSessionRPCs(ss)
+		} else if closed && !ss.rpcRunning {
+			s.deleteSessionLocked(id, ss)
+		}
+		return
+	}
+	s.processSessionRPCsLocked(ss, requests, closed)
+}
+
+func (s *Server) runQueuedSessionRPC(ss *session, req RPC) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			s.cfg.Logger.Printf("session RPC worker panic recovered (rpc=%d): %v", req.ID, r)
+		}
+	}()
+	if s.sessions[ss.id] != ss {
+		return
+	}
+	s.processSessionRPCsLocked(ss, []RPC{req}, false)
+}
+
+func (s *Server) drainSessionRPCs(ss *session) {
+	defer s.ioWG.Done()
+	for {
+		s.mu.Lock()
+		if s.sessions[ss.id] != ss {
+			ss.rpcQueue = nil
+			ss.rpcRunning = false
+			s.mu.Unlock()
+			return
+		}
+		if len(ss.rpcQueue) == 0 {
+			closing := ss.rpcClosing || s.closed
+			ss.rpcRunning = false
+			if closing {
+				s.deleteSessionLocked(ss.id, ss)
+			}
+			s.mu.Unlock()
+			return
+		}
+		req := ss.rpcQueue[0]
+		ss.rpcQueue = ss.rpcQueue[1:]
+		s.mu.Unlock()
+		s.runQueuedSessionRPC(ss, req)
+	}
+}
+
+func (s *Server) processSessionRPCsLocked(ss *session, requests []RPC, closed bool) {
 	for _, req := range requests {
 		nowRPC := time.Now()
 		if ss.rpcWindowStart.IsZero() || nowRPC.Sub(ss.rpcWindowStart) >= time.Second {
@@ -1297,7 +1439,7 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 				s.cfg.Logger.Printf("RPC %d returned error (result=%d detail=%d)", req.ID, resCode, detailCode)
 			}
 		}
-		// Re-check session liveness after dispatch (disk persistence releases s.mu).
+		// Re-check session liveness after dispatch (disk persistence / PBKDF2 releases s.mu).
 		if s.closed || s.sessions[ss.id] != ss {
 			return
 		}
@@ -1318,7 +1460,7 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 		}
 	}
 	if closed {
-		s.deleteSessionLocked(id, ss)
+		s.deleteSessionLocked(ss.id, ss)
 	}
 }
 func marshalOK(m any) []byte {
@@ -1329,7 +1471,13 @@ func marshalOK(m any) []byte {
 	return OKResponse(b)
 }
 
-const rpcErrUserNotFound uint32 = 0x1C // ACV GetUserInfo not-found detail code (checked at 0x009821CC / 0x00982144)
+const (
+	rpcErrUserNotFound     uint32 = 0x1C // ACV GetUserInfo not-found detail code (0x009821CC / 0x00982144)
+	rpcErrSeasonReset      uint32 = 0x20 // ACV Conquest season reset in progress (0x0100D8C0 FMG 31200)
+	rpcErrTerritoryChanged uint32 = 0x21 // ACV Conquest territory ownership changed (0x0100D8C0 FMG 31202)
+	rpcErrNotFound         uint32 = 0x23 // ACV registration not found (0x0097CFF4 FMG 32002)
+	rpcErrAlreadyExists    uint32 = 0x24 // ACV registration already exists (0x0097CFF4 FMG 32003)
+)
 
 func rpcError() []byte { return rpcErrorCode(1, 0) }
 func rpcErrorCode(result, detail uint32) []byte {
@@ -1686,10 +1834,13 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 				return rpcError(), false
 			}
 			rawPw := trimField(q.F8, maxPlayerFieldBytes)
-			s.mu.Unlock()
-			pwSalt, pwHash = hashTeamPassword(rawPw)
-			s.mu.Lock()
-			if s.closed {
+			wasRegistered := ss.id != 0 && s.sessions[ss.id] == ss
+			func() {
+				s.mu.Unlock()
+				defer s.mu.Lock()
+				pwSalt, pwHash = hashTeamPassword(rawPw)
+			}()
+			if s.closed || (wasRegistered && s.sessions[ss.id] != ss) {
 				return rpcError(), false
 			}
 			p = s.lookupPlayer(ss.identity)
@@ -1773,7 +1924,13 @@ func (s *Server) dispatch(ss *session, r RPC) ([]byte, bool) {
 			worldID = defaultConquestWorldID
 		}
 		now := time.Now().UTC()
-		if s.ensureSeasonCurrentLocked(now) {
+		if s.seasonRolloverDueLocked(now) {
+			func() {
+				s.mu.Unlock()
+				defer s.mu.Lock()
+				_ = s.ensureSeasonCurrentTransactional(now)
+			}()
+		} else if s.ensureSeasonCurrentLocked(now) {
 			_ = s.persistStateWhileUnlocking()
 		}
 		// ACV WorldInfo (RPC 1044, func_00FE68D8 / func_00FE6BC0) requires F2 <= F3 <= F6:

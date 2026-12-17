@@ -2,10 +2,12 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -34,20 +36,54 @@ type tuiState struct {
 	promptExec   func(input string) (cliCmd string, msg string, err error)
 
 	lastSync   time.Time
+	syncGen    uint64
+	healthErr  string
 	statusMsg  string
 	statusErr  bool
 	lastCLICmd string
 
-	health    HealthResponse
-	rooms     []psnr.AdminRoomView
-	pilots    []psnr.AdminPilotView
-	bans      []psnr.AdminBanEntry
-	worldOn   bool
-	worldDet  world.AdminWorldDetail
-	backups   []BackupEntry
-	logs      []psnr.AdminLogEntry
-	rpcnUsers []RPCNUserView
-	rpcnQuery string
+	health      HealthResponse
+	rooms       []psnr.AdminRoomView
+	pilots      []psnr.AdminPilotView
+	bans        []psnr.AdminBanEntry
+	worldSynced bool
+	worldOn     bool
+	worldErr    string
+	worldDet    world.AdminWorldDetail
+	backups     []BackupEntry
+	logs        []psnr.AdminLogEntry
+	rpcnUsers   []RPCNUserView
+	rpcnQuery   string
+
+	// Stateful SSH escape parser for split CSI/SS3 packets across TTY reads.
+	escBuf []byte
+	escAt  time.Time
+}
+
+type tuiSnapshot struct {
+	gen         uint64
+	logFilter   string
+	rpcnQuery   string
+	manual      bool
+	healthOK    bool
+	healthErr   string
+	health      HealthResponse
+	roomsOK     bool
+	rooms       []psnr.AdminRoomView
+	pilotsOK    bool
+	pilots      []psnr.AdminPilotView
+	bansOK      bool
+	bans        []psnr.AdminBanEntry
+	worldOK     bool
+	worldErr    string
+	worldOn     bool
+	worldDet    world.AdminWorldDetail
+	backupsOK   bool
+	backups     []BackupEntry
+	logsOK      bool
+	logs        []psnr.AdminLogEntry
+	rpcnUsersOK bool
+	rpcnUsers   []RPCNUserView
 }
 
 var tabNames = []string{
@@ -80,7 +116,33 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 		noColor:   noColor,
 		statusMsg: "Connected. Press ? for keybindings, q to quit.",
 	}
-	st.refresh()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	snapCh := make(chan tuiSnapshot, 1)
+	refreshing := false
+	startAsyncRefresh := func(manual bool) {
+		if refreshing {
+			return
+		}
+		refreshing = true
+		st.syncGen++
+		gen := st.syncGen
+		logFilter := st.logFilter
+		rpcnQuery := st.rpcnQuery
+		go func() {
+			snap := fetchTUISnapshot(ctx, cli, logFilter, rpcnQuery, manual)
+			snap.gen = gen
+			snap.logFilter = logFilter
+			snap.rpcnQuery = rpcnQuery
+			select {
+			case snapCh <- snap:
+			case <-ctx.Done():
+			}
+		}()
+	}
+	startAsyncRefresh(false)
 
 	buf := make([]byte, 256)
 	lastTick := time.Now()
@@ -90,12 +152,15 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 		select {
 		case <-sigCh:
 			return nil
+		case snap := <-snapCh:
+			refreshing = false
+			st.applySnapshot(snap)
+			dirty = true
 		default:
 		}
-		if !st.paused && time.Since(lastTick) >= 3*time.Second && !st.promptMode {
-			st.refresh()
+		if !st.paused && !refreshing && time.Since(lastTick) >= 3*time.Second && !st.promptMode {
+			startAsyncRefresh(false)
 			lastTick = time.Now()
-			dirty = true
 		}
 		cols, rows := terminalSize(stdout)
 		if dirty || cols != lastCols || rows != lastRows {
@@ -104,7 +169,7 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 			dirty = false
 		}
 
-		n, eof, rerr := readTTYInput(stdin, buf, 100)
+		n, eof, rerr := readTTYInput(stdin, buf, 60)
 		if rerr != nil {
 			return rerr
 		}
@@ -112,73 +177,250 @@ func RunTUI(cli *Client, stdin, stdout *os.File, noColor bool) error {
 			return nil
 		}
 		if n <= 0 {
+			if st.flushPendingEsc(time.Now()) {
+				dirty = true
+			}
 			continue
 		}
-		if st.handleKey(buf[:n]) {
+		if st.feedTTYInput(buf[:n], time.Now()) {
 			return nil
 		}
 		dirty = true
 	}
 }
 
-func (st *tuiState) refresh() bool {
-	var h HealthResponse
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/health", nil, &h); err != nil {
-		st.statusMsg = "Refresh failed: " + err.Error()
-		st.statusErr = true
-		return false
+func fetchTUISnapshot(ctx context.Context, cli *Client, logFilter, rpcnQuery string, manual bool) tuiSnapshot {
+	snap := tuiSnapshot{manual: manual}
+	if ctx.Err() != nil {
+		return snap
 	}
-	st.health = h
-	st.lastSync = time.Now()
+	if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/health", nil, &snap.health); err != nil {
+		snap.healthErr = err.Error()
+		return snap
+	}
+	snap.healthOK = true
 
 	var rr struct {
 		Rooms []psnr.AdminRoomView `json:"rooms"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/rooms", nil, &rr); err == nil {
-		st.rooms = rr.Rooms
+	if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/rooms", nil, &rr); err == nil {
+		snap.roomsOK, snap.rooms = true, rr.Rooms
 	}
 	var pp struct {
 		Pilots []psnr.AdminPilotView `json:"pilots"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/pilots", nil, &pp); err == nil {
-		st.pilots = pp.Pilots
+	if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/pilots", nil, &pp); err == nil {
+		snap.pilotsOK, snap.pilots = true, pp.Pilots
 	}
 	var bb struct {
 		Bans []psnr.AdminBanEntry `json:"bans"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/bans", nil, &bb); err == nil {
-		st.bans = bb.Bans
+	if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/bans", nil, &bb); err == nil {
+		snap.bansOK, snap.bans = true, bb.Bans
 	}
 	var ww struct {
 		Enabled bool                   `json:"enabled"`
 		Detail  world.AdminWorldDetail `json:"detail"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/world", nil, &ww); err == nil {
-		st.worldOn = ww.Enabled
-		st.worldDet = ww.Detail
+	if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/world", nil, &ww); err == nil {
+		snap.worldOK, snap.worldOn, snap.worldDet = true, ww.Enabled, ww.Detail
+	} else {
+		snap.worldErr = err.Error()
 	}
 	var bk struct {
 		Backups []BackupEntry `json:"backups"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/backups", nil, &bk); err == nil {
-		st.backups = bk.Backups
+	if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/backups", nil, &bk); err == nil {
+		snap.backupsOK, snap.backups = true, bk.Backups
 	}
 	var lg struct {
 		Entries []psnr.AdminLogEntry `json:"entries"`
 	}
-	if _, err := st.cli.DoJSON("GET", "/admin/v1/logs?limit=100&service="+url.QueryEscape(st.logFilter), nil, &lg); err == nil {
-		st.logs = lg.Entries
+	if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/logs?limit=100&service="+url.QueryEscape(logFilter), nil, &lg); err == nil {
+		snap.logsOK, snap.logs = true, lg.Entries
 	}
-	if st.health.RPCN.Available {
+	if snap.health.RPCN.Available {
 		var ru struct {
 			Users []RPCNUserView `json:"users"`
 		}
-		if _, err := st.cli.DoJSON("GET", "/admin/v1/rpcn/users?limit=100&q="+url.QueryEscape(st.rpcnQuery), nil, &ru); err == nil {
-			st.rpcnUsers = ru.Users
+		if _, err := cli.DoJSONContext(ctx, "GET", "/admin/v1/rpcn/users?limit=100&q="+url.QueryEscape(rpcnQuery), nil, &ru); err == nil {
+			snap.rpcnUsersOK, snap.rpcnUsers = true, ru.Users
 		}
 	}
+	return snap
+}
+
+func (st *tuiState) applySnapshot(snap tuiSnapshot) bool {
+	if snap.gen != 0 && snap.gen < st.syncGen {
+		return false
+	}
+	if !snap.healthOK {
+		st.healthErr = snap.healthErr
+		if snap.healthErr != "" {
+			st.statusMsg = "Refresh failed: " + snap.healthErr
+			st.statusErr = true
+		}
+		return false
+	}
+	st.healthErr = ""
+	st.health = snap.health
+	st.lastSync = time.Now()
+	if snap.roomsOK {
+		st.rooms = snap.rooms
+	}
+	if snap.pilotsOK {
+		st.pilots = snap.pilots
+	}
+	if snap.bansOK {
+		st.bans = snap.bans
+	}
+	if snap.worldOK {
+		st.worldSynced = true
+		st.worldOn = snap.worldOn
+		st.worldDet = snap.worldDet
+		st.worldErr = ""
+	} else if snap.worldErr != "" {
+		st.worldErr = snap.worldErr
+	}
+	if snap.backupsOK {
+		st.backups = snap.backups
+	}
+	if snap.logsOK && (snap.gen == 0 || snap.logFilter == st.logFilter) {
+		st.logs = snap.logs
+	}
+	if snap.rpcnUsersOK && (snap.gen == 0 || snap.rpcnQuery == st.rpcnQuery) {
+		st.rpcnUsers = snap.rpcnUsers
+	}
 	st.clampSel()
+	if snap.manual {
+		if st.worldErr != "" {
+			st.statusMsg = "Refreshed (World feed stale: " + st.worldErr + ")"
+			st.statusErr = true
+		} else {
+			st.statusMsg = "Refreshed."
+			st.statusErr = false
+		}
+	}
 	return true
+}
+
+func (st *tuiState) refresh() bool {
+	st.syncGen++
+	gen := st.syncGen
+	snap := fetchTUISnapshot(context.Background(), st.cli, st.logFilter, st.rpcnQuery, false)
+	snap.gen = gen
+	snap.logFilter = st.logFilter
+	snap.rpcnQuery = st.rpcnQuery
+	return st.applySnapshot(snap)
+}
+
+// feedTTYInput reassembles split CSI/SS3 escape sequences across SSH packet
+// boundaries before dispatching tokens to handleKey.
+func (st *tuiState) feedTTYInput(raw []byte, now time.Time) (quit bool) {
+	if len(raw) == 0 {
+		return false
+	}
+	if len(st.escBuf) > 0 {
+		raw = append(append([]byte(nil), st.escBuf...), raw...)
+		st.escBuf = nil
+	}
+	if st.promptMode {
+		if raw[0] == 27 {
+			if len(raw) == 1 {
+				st.escBuf = []byte{27}
+				st.escAt = now
+				return false
+			}
+			if raw[1] == '[' || raw[1] == 'O' {
+				seqLen, complete := parseEscapeSeq(raw)
+				if !complete {
+					st.escBuf = append([]byte(nil), raw...)
+					st.escAt = now
+					return false
+				}
+				// Ignore arrow/function sequence inside prompt; process any trailing text.
+				if seqLen < len(raw) {
+					return st.handleKey(raw[seqLen:])
+				}
+				return false
+			}
+		}
+		return st.handleKey(raw)
+	}
+	for len(raw) > 0 {
+		if raw[0] == 27 {
+			if len(raw) == 1 {
+				st.escBuf = []byte{27}
+				st.escAt = now
+				return false
+			}
+			if raw[1] == '[' || raw[1] == 'O' {
+				seqLen, complete := parseEscapeSeq(raw)
+				if !complete {
+					st.escBuf = append([]byte(nil), raw...)
+					st.escAt = now
+					return false
+				}
+				if st.handleKey(raw[:seqLen]) {
+					return true
+				}
+				raw = raw[seqLen:]
+				continue
+			}
+			if st.handleKey(raw[:1]) {
+				return true
+			}
+			raw = raw[1:]
+			continue
+		}
+		if st.handleKey(raw[:1]) {
+			return true
+		}
+		raw = raw[1:]
+	}
+	return false
+}
+
+func (st *tuiState) flushPendingEsc(now time.Time) bool {
+	if len(st.escBuf) == 0 {
+		return false
+	}
+	if now.Sub(st.escAt) < 50*time.Millisecond {
+		return false
+	}
+	pending := st.escBuf
+	st.escBuf = nil
+	if len(pending) == 1 && pending[0] == 27 {
+		st.handleKey(pending)
+		return true
+	}
+	return false
+}
+
+// parseEscapeSeq inspects a CSI (ESC [ ...) or SS3 (ESC O ...) prefix.
+// Returns (length, true) when complete or (0, false) if more bytes are needed.
+func parseEscapeSeq(b []byte) (int, bool) {
+	if len(b) < 2 || b[0] != 27 {
+		return 1, true
+	}
+	if b[1] == 'O' {
+		if len(b) < 3 {
+			return 0, false
+		}
+		return 3, true
+	}
+	if b[1] == '[' {
+		for i := 2; i < len(b); i++ {
+			if b[i] >= 0x40 && b[i] <= 0x7e {
+				return i + 1, true
+			}
+			if i >= 16 {
+				return i + 1, true
+			}
+		}
+		return 0, false
+	}
+	return 1, true
 }
 
 func (st *tuiState) maxSel() int {
@@ -489,8 +731,8 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 		return false
 	}
 
-	// CSI escape sequences (arrows, Shift+Tab, PgUp/PgDn, Home/End)
-	if len(raw) >= 3 && raw[0] == 27 && raw[1] == '[' {
+	// CSI (\x1b[...) and SS3 (\x1bO...) escape sequences (arrows, Shift+Tab, PgUp/PgDn, Home/End)
+	if len(raw) >= 3 && raw[0] == 27 && (raw[1] == '[' || raw[1] == 'O') {
 		switch raw[2] {
 		case 'A': // Up
 			st.sel--
@@ -540,7 +782,9 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 	case 'k':
 		st.sel--
 		st.clampSel()
-	case 'g': // Top of list OR Set Pilot Au Balance on Conquest->Pilots
+	case 'g': // Top of list (consistent across all tabs)
+		st.sel = 0
+	case 'e', '$': // Edit Pilot Au Balance on Conquest->Pilots
 		if st.tab == 3 && st.subView == 1 && st.sel < len(st.worldDet.Pilots) {
 			p := st.worldDet.Pilots[st.sel]
 			st.startPromptDefault(fmt.Sprintf("Set Au balance for %s (#%d) (0..999999999)", p.OnlineID, p.ID), "", strconv.FormatUint(p.Money, 10), func(in string) (string, string, error) {
@@ -555,8 +799,6 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 				return fmt.Sprintf("overedlink admin world pilots set-money %s %d --yes", p.OnlineID, amt),
 					fmt.Sprintf("Set %s balance -> %d Au.", p.OnlineID, out.Pilot.Money), err
 			})
-		} else {
-			st.sel = 0
 		}
 	case 'G': // Bottom of list
 		if n := st.maxSel(); n > 0 {
@@ -564,8 +806,13 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 		}
 	case 'r':
 		if st.refresh() {
-			st.statusMsg = "Refreshed."
-			st.statusErr = false
+			if st.worldErr != "" {
+				st.statusMsg = "Refreshed (World feed stale: " + st.worldErr + ")"
+				st.statusErr = true
+			} else {
+				st.statusMsg = "Refreshed."
+				st.statusErr = false
+			}
 		}
 	case ' ':
 		st.paused = !st.paused
@@ -724,8 +971,24 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 			cur := st.worldDet.Status.Season.Number
 			exp := fmt.Sprintf("season %d", cur)
 			st.startPrompt(fmt.Sprintf("End Season %d (keep map) & archive HoF? Type '%s'", cur, exp), exp, func(_ string) (string, string, error) {
-				_, err := st.cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"reset_territories": false}, nil)
-				return "overedlink admin world season advance --yes", fmt.Sprintf("Advanced to Season %d (backup saved).", cur+1), err
+				var out struct {
+					Season      world.SeasonState `json:"season"`
+					Backup      string            `json:"backup"`
+					BackupError string            `json:"backup_error"`
+				}
+				_, err := st.cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"reset_territories": false, "expected_season": cur}, &out)
+				nextNum := out.Season.Number
+				if nextNum == 0 {
+					nextNum = cur + 1
+				}
+				bakNote := "no pre-change backup"
+				if out.Backup != "" {
+					bakNote = "backup: " + filepath.Base(out.Backup)
+				} else if out.BackupError != "" {
+					bakNote = "BACKUP FAILED: " + out.BackupError
+				}
+				return fmt.Sprintf("overedlink admin world season advance --expected-season %d --yes", cur),
+					fmt.Sprintf("Advanced to Season %d (%s).", nextNum, bakNote), err
 			})
 		}
 	case 'N': // Advance Season + Reset Territories
@@ -733,8 +996,24 @@ func (st *tuiState) handleKey(raw []byte) (quit bool) {
 			cur := st.worldDet.Status.Season.Number
 			exp := fmt.Sprintf("reset season %d", cur)
 			st.startPrompt(fmt.Sprintf("End Season %d + RESET MAP? Type '%s'", cur, exp), exp, func(_ string) (string, string, error) {
-				_, err := st.cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"reset_territories": true}, nil)
-				return "overedlink admin world season advance --reset-territories --yes", fmt.Sprintf("Advanced to Season %d with territory reset (backup saved).", cur+1), err
+				var out struct {
+					Season      world.SeasonState `json:"season"`
+					Backup      string            `json:"backup"`
+					BackupError string            `json:"backup_error"`
+				}
+				_, err := st.cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"reset_territories": true, "expected_season": cur}, &out)
+				nextNum := out.Season.Number
+				if nextNum == 0 {
+					nextNum = cur + 1
+				}
+				bakNote := "no pre-change backup"
+				if out.Backup != "" {
+					bakNote = "backup: " + filepath.Base(out.Backup)
+				} else if out.BackupError != "" {
+					bakNote = "BACKUP FAILED: " + out.BackupError
+				}
+				return fmt.Sprintf("overedlink admin world season advance --reset-territories --expected-season %d --yes", cur),
+					fmt.Sprintf("Advanced to Season %d with territory reset (%s).", nextNum, bakNote), err
 			})
 		}
 	case 'd': // Set Season Days (World->Schedule) | Delete Junk Listing (World->Junk) | Delete Team (Conquest->Teams) | Delete RPCN User
@@ -946,7 +1225,7 @@ func (st *tuiState) renderFrame(cols, rows int) string {
 			"  World (3) Schedule:          [a] All Bosses [o] Auto [b] Pin 1..5 [w] Weekend [p] Publish [x] AutoReset [d] Days [n/N] Season",
 			"  World (3) @Welcome/Notices:  [m] Set MOTD (Page 1)  [M] Clear MOTD  [t] Broadcast Team News (1064)",
 			"  World (3) Junk Shop:         [d] Remove listing  [X] Clear all listings",
-			"  Conquest (4) Teams/Pilots:   [s] Teams/Pilots/Blocks  [d] Del Team  [g] Set Au  [t] Notice  [K] Kick",
+			"  Conquest (4) Teams/Pilots:   [s] Teams/Pilots/Blocks  [d] Del Team  [e/$] Set Au  [t] Notice  [K] Kick",
 			"  Conquest (4) Territories:    [A] Assign block -> team ID (0=NPC)  [R] Reset all blocks",
 			"  RPCN (5):                    [/] Search  [b] Ban  [u] Unban  [d] Delete account",
 			"  Logs/Backups (6):            [s] Backups/Logs  [c] World JSON  [C] Full .tar.gz  [v] Verify  [f] Filter",
@@ -977,7 +1256,7 @@ func (st *tuiState) renderFrame(cols, rows int) string {
 			rs := []rune(visBuf)
 			visBuf = "…" + string(rs[len(rs)-(avail-1):])
 		}
-		b.WriteString(truncateANSI(st.c("1;33", prefix)+visBuf+"_", cols) + "\r\n")
+		b.WriteString(truncateANSI(st.c("1;33", sanitizeTUI(prefix))+sanitizeTUI(visBuf)+"_", cols) + "\r\n")
 	} else {
 		msgCol := "32"
 		if st.statusErr {
@@ -1055,7 +1334,7 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			out = append(out, fmt.Sprintf("  Disk & Backups     %d MB free (%d%% used)  |  %d backups (last: %s)%s",
 				st.health.Disk.FreeMB, st.health.Disk.UsedPct, st.health.BackupCount, fmtAgeUnix(st.health.LastBackupUnix), snapInfo))
 		}
-		out = append(out, fmt.Sprintf("  Data Directory     %s", nonEmptyStr(st.health.DataDir, "(memory)")))
+		out = append(out, fmt.Sprintf("  Data Directory     %s", sanitizeTUI(nonEmptyStr(st.health.DataDir, "(memory)"))))
 		if a := st.health.Announcement; a != nil {
 			col := "1;36"
 			switch a.Level {
@@ -1163,15 +1442,25 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 		}
 		out = append(out, fmt.Sprintf("%s  [s] %s",
 			st.c("1;36", "WORLD MODE OPS"), st.c("1;33", subLabels[st.subView])))
+		if !st.worldSynced && st.worldErr != "" {
+			out = append(out, st.c("1;31", "  World telemetry unreachable: "+sanitizeTUI(st.worldErr)))
+			return out
+		}
 		if !st.worldOn {
 			out = append(out, "  World Mode is disabled on this node (start overedlink serve with -world).")
 			return out
 		}
+		if st.worldErr != "" {
+			out = append(out, st.c("1;33", "  STALE WORLD FEED (last refresh failed): "+sanitizeTUI(st.worldErr)))
+		}
 		d := st.worldDet
+		if d.Status.PersistDegraded || (st.health.World != nil && st.health.World.PersistDegraded) {
+			out = append(out, st.c("1;37;41", " PERSIST DEGRADED ")+" "+st.c("1;31", "World state.json save failed — check disk space / permissions / Event Log!"))
+		}
 		switch st.subView {
 		case 0: // SCHEDULE & CATALOG
 			out = append(out, fmt.Sprintf("  Season     : %s (%dd, resets %s, auto_reset=%v)  |  Mercs=%d  Sess=%d",
-				d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"),
+				sanitizeTUI(d.Status.Season.Name), d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"),
 				d.AutoResetTerritories, d.Status.ActiveMercenaries, d.Status.ActiveSessions))
 			if fp := d.Status.Flashpoint; fp != nil {
 				if fp.FinaleActive {
@@ -1179,10 +1468,10 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 						time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))))
 				} else if fp.AreaID != 0 {
 					out = append(out, fmt.Sprintf("  Flashpoint : Wk %d/%d — %s %s (until %s)",
-						fp.Week, fp.TotalWeeks, fp.Code, fp.Name, time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z")))
+						fp.Week, fp.TotalWeeks, sanitizeTUI(fp.Code), sanitizeTUI(fp.Name), time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z")))
 				}
 			}
-			out = append(out, fmt.Sprintf("  Gate/Game  : %s  |  %s", d.GateAddr, d.GameAddr))
+			out = append(out, fmt.Sprintf("  Gate/Game  : %s  |  %s", sanitizeTUI(d.GateAddr), sanitizeTUI(d.GameAddr)))
 			cat := d.Catalog
 			out = append(out, fmt.Sprintf("  Catalog    : %s  parts=%d  OW=%d  keys=%d  exp=%d  meta=%d  clears=%d  subq=%d  npc=%d  cannons=%d",
 				st.badge(cat.Loaded, "LOADED", "NONE"), cat.Parts, cat.RewardParts, cat.KeyItems, cat.ExpansionTiers,
@@ -1192,28 +1481,32 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 				ovStr = fmt.Sprintf("single (#%d)", d.BossOverride.BossID)
 			}
 			out = append(out, fmt.Sprintf("  Boss Flags : mode=%s  override=%s  rotate=%dh  weekend=%v  rpc1131=%v",
-				nonEmptyStr(d.Status.BossScheduleMode, "weekly"), ovStr, d.BossRotateHours, d.AllBossWeekend, d.PublishBosses))
+				sanitizeTUI(nonEmptyStr(d.Status.BossScheduleMode, "weekly")), sanitizeTUI(ovStr), d.BossRotateHours, d.AllBossWeekend, d.PublishBosses))
 			out = append(out, st.c("2", "  Actions    : [a] All  [o] Auto  [b] Pin 1..5  [w] Weekend  [p] Publish  [x] AutoReset  [d] Days  [n/N] Season"))
 			out = append(out, "")
-			out = append(out, st.c("1;33", "ACTIVE WORLD BOSSES"))
+			bossHdr := "ACTIVE WORLD BOSSES"
+			if !d.PublishBosses {
+				bossHdr += " (NOT PUBLISHED IN-GAME — rpc1131=false)"
+			}
+			out = append(out, st.c("1;33", bossHdr))
 			if len(d.Status.ActiveBosses) == 0 {
 				out = append(out, "  (none active)")
 			}
 			for _, b := range d.Status.ActiveBosses {
 				loc := ""
 				if b.AreaName != "" {
-					loc = " (" + b.AreaName + ")"
+					loc = " (" + sanitizeTUI(b.AreaName) + ")"
 				}
-				out = append(out, fmt.Sprintf("  #%-4d %-13s%-21s until %s", b.ID, b.Name, loc, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04Z")))
+				out = append(out, fmt.Sprintf("  #%-4d %-13s%-21s until %s", b.ID, sanitizeTUI(b.Name), loc, time.Unix(b.EndUnix, 0).UTC().Format("2006-01-02 15:04Z")))
 			}
 			if len(d.Status.UpcomingBosses) > 0 {
 				out = append(out, st.c("36", "UPCOMING"))
 				for _, b := range d.Status.UpcomingBosses {
 					loc := ""
 					if b.AreaName != "" {
-						loc = " (" + b.AreaName + ")"
+						loc = " (" + sanitizeTUI(b.AreaName) + ")"
 					}
-					out = append(out, fmt.Sprintf("  #%-4d %-13s%-21s starts %s", b.ID, b.Name, loc, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04Z")))
+					out = append(out, fmt.Sprintf("  #%-4d %-13s%-21s starts %s", b.ID, sanitizeTUI(b.Name), loc, time.Unix(b.StartUnix, 0).UTC().Format("2006-01-02 15:04Z")))
 				}
 			}
 
@@ -1294,15 +1587,25 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 		case 0:
 			hint = "[d] Delete Team  [R] Reset Map"
 		case 1:
-			hint = "[g] Set Au  [t] Send Notice  [K] Kick Session"
+			hint = "[e/$] Set Au  [t] Send Notice  [K] Kick Session"
 		default:
 			hint = "[A] Assign Block  [R] Reset Map"
 		}
 		out = append(out, fmt.Sprintf("%s  [s] %s  |  %s",
 			st.c("1;36", "CONQUEST & PILOTS"), st.c("1;33", subLabels[st.subView]), hint))
+		if !st.worldSynced && st.worldErr != "" {
+			out = append(out, st.c("1;31", "  World telemetry unreachable: "+sanitizeTUI(st.worldErr)))
+			return out
+		}
 		if !st.worldOn {
 			out = append(out, "  World Mode is disabled.")
 			return out
+		}
+		if st.worldErr != "" {
+			out = append(out, st.c("1;33", "  STALE WORLD FEED (last refresh failed): "+sanitizeTUI(st.worldErr)))
+		}
+		if st.worldDet.Status.PersistDegraded || (st.health.World != nil && st.health.World.PersistDegraded) {
+			out = append(out, st.c("1;37;41", " PERSIST DEGRADED ")+" "+st.c("1;31", "World state.json save failed — changes may not persist!"))
 		}
 		avail := maxRows - len(out)
 		switch st.subView {
@@ -1376,11 +1679,11 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			return out
 		}
 		if !st.health.RPCN.Available {
-			out = append(out, "  RPCN DB unavailable: "+st.health.RPCN.Error)
+			out = append(out, "  RPCN DB unavailable: "+sanitizeTUI(st.health.RPCN.Error))
 			return out
 		}
 		out = append(out, fmt.Sprintf("  Total: %d  |  Verified: %d  |  Banned: %d  |  Filter: %q  |  Showing: %d",
-			st.health.RPCN.Users, st.health.RPCN.Verified, st.health.RPCN.Banned, st.rpcnQuery, len(st.rpcnUsers)))
+			st.health.RPCN.Users, st.health.RPCN.Verified, st.health.RPCN.Banned, sanitizeTUI(st.rpcnQuery), len(st.rpcnUsers)))
 		avail := maxRows - len(out)
 		if len(st.rpcnUsers) == 0 {
 			out = append(out, "  No matching RPCN accounts.")
@@ -1418,9 +1721,9 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 				out = append(out, fmt.Sprintf("  Full snapshots: %s  |  last good %s  |  rpcn_db=%v  keys=%v",
 					sched, fmtAgeUnix(sn.LastSuccessUnix), sn.RPCNDB, sn.Keys))
 				if sn.LastError != "" {
-					out = append(out, st.c("1;31", "  SNAPSHOT FAILED: "+sn.LastError))
+					out = append(out, st.c("1;31", "  SNAPSHOT FAILED: "+sanitizeTUI(sn.LastError)))
 				} else if len(sn.LastWarnings) > 0 {
-					out = append(out, st.c("1;33", "  SNAPSHOT INCOMPLETE: "+sn.LastWarnings[0]))
+					out = append(out, st.c("1;33", "  SNAPSHOT INCOMPLETE: "+sanitizeTUI(sn.LastWarnings[0])))
 				}
 			}
 			avail := maxRows - len(out)

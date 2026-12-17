@@ -212,7 +212,7 @@ Usage:
   overedlink admin rooms list|close <id>           Manage Independent relay lobbies
   overedlink admin pilots list|kick|ban|unban|bans Manage relay pilots & bans
   overedlink admin world status                    Show World Mode details & catalog status
-  overedlink admin world season advance [--reset-territories] | set-days <1..365>
+  overedlink admin world season advance [--reset-territories] [--expected-season <N>] | set-days <1..365> | auto-reset <on|off>
   overedlink admin world boss list | set <auto|all|3000..3004|1..5> | weekend <on|off> | publish <on|off>
   overedlink admin world pilots list | set-money <pilot|id> <au> | kick <pilot|id>
   overedlink admin world notices codes | send <all|pilot|id> <code:1000..2004>
@@ -251,6 +251,15 @@ func emitResult(opts cliOpts, raw []byte, human func()) error {
 		human()
 	}
 	return nil
+}
+
+func emitDryRun(opts cliOpts, desc string) {
+	if opts.asJSON {
+		b, _ := json.Marshal(map[string]any{"dry_run": true, "action": desc})
+		fmt.Fprintln(opts.stdout, string(b))
+		return
+	}
+	fmt.Fprintf(opts.stdout, "[dry-run] Would %s.\n", desc)
 }
 
 func confirmDestructive(opts cliOpts, desc string) error {
@@ -493,31 +502,64 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 	switch args[0] {
 	case "season":
 		if len(args) < 2 {
-			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N> | auto-reset <on|off>"}
+			return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] [--expected-season <N>] | set-days <N> | auto-reset <on|off>"}
 		}
 		if args[1] == "advance" {
 			resetTerr := false
-			for _, a := range args[2:] {
+			var expectedSeason uint32
+			for i := 2; i < len(args); i++ {
+				a := args[i]
 				if a == "--reset-territories" || a == "--reset-territories=true" || a == "--reset-territories=1" {
 					resetTerr = true
+				} else if a == "--expected-season" && i+1 < len(args) {
+					i++
+					n, err := strconv.ParseUint(args[i], 10, 32)
+					if err != nil || n == 0 {
+						return &CLIError{Code: ExitUsage, Msg: "--expected-season must be a positive integer"}
+					}
+					expectedSeason = uint32(n)
+				} else if strings.HasPrefix(a, "--expected-season=") {
+					v := strings.TrimPrefix(a, "--expected-season=")
+					n, err := strconv.ParseUint(v, 10, 32)
+					if err != nil || n == 0 {
+						return &CLIError{Code: ExitUsage, Msg: "--expected-season must be a positive integer"}
+					}
+					expectedSeason = uint32(n)
+				} else {
+					return &CLIError{Code: ExitUsage, Msg: fmt.Sprintf("unknown season advance flag %q", a)}
 				}
 			}
-			if err := confirmDestructive(opts, fmt.Sprintf("advance season (reset_territories=%v)", resetTerr)); err != nil {
+			desc := fmt.Sprintf("advance season (reset_territories=%v)", resetTerr)
+			if expectedSeason > 0 {
+				desc = fmt.Sprintf("advance season from #%d (reset_territories=%v)", expectedSeason, resetTerr)
+			}
+			if err := confirmDestructive(opts, desc); err != nil {
 				if ce, ok := err.(*CLIError); ok && ce.Code == ExitOK {
 					return nil
 				}
 				return err
 			}
 			var out struct {
-				Season world.SeasonState `json:"season"`
-				Backup string            `json:"backup"`
+				Season      world.SeasonState `json:"season"`
+				Backup      string            `json:"backup"`
+				BackupError string            `json:"backup_error"`
 			}
-			raw, err := cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"reset_territories": resetTerr}, &out)
+			payload := map[string]any{"reset_territories": resetTerr}
+			if expectedSeason > 0 {
+				payload["expected_season"] = expectedSeason
+			}
+			raw, err := cli.DoJSON("POST", "/admin/v1/world/season/advance", payload, &out)
 			if err != nil {
 				return err
 			}
 			return emitResult(opts, raw, func() {
-				fmt.Fprintf(opts.stdout, "Advanced to %s (pre-change backup: %s)\n", out.Season.Name, out.Backup)
+				if out.Backup != "" {
+					fmt.Fprintf(opts.stdout, "Advanced to %s (pre-change backup: %s)\n", out.Season.Name, out.Backup)
+				} else if out.BackupError != "" {
+					fmt.Fprintf(opts.stdout, "Advanced to %s (WARNING: pre-change backup failed: %s)\n", out.Season.Name, out.BackupError)
+				} else {
+					fmt.Fprintf(opts.stdout, "Advanced to %s\n", out.Season.Name)
+				}
 			})
 		}
 		if args[1] == "set-days" && len(args) >= 3 {
@@ -526,7 +568,7 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 				return &CLIError{Code: ExitUsage, Msg: "days must be 1..365"}
 			}
 			if opts.dryRun {
-				fmt.Fprintf(opts.stdout, "[dry-run] Would set season duration to %d days.\n", days)
+				emitDryRun(opts, fmt.Sprintf("set season duration to %d days", days))
 				return nil
 			}
 			raw, err := cli.DoJSON("POST", "/admin/v1/world/season/days", map[string]any{"days": days}, nil)
@@ -538,7 +580,7 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 		if args[1] == "auto-reset" && len(args) >= 3 && (args[2] == "on" || args[2] == "off") {
 			val := args[2] == "on"
 			if opts.dryRun {
-				fmt.Fprintf(opts.stdout, "[dry-run] Would set season auto-reset territories = %v.\n", val)
+				emitDryRun(opts, fmt.Sprintf("set season auto-reset territories = %v", val))
 				return nil
 			}
 			raw, err := cli.DoJSON("POST", "/admin/v1/world/boss/flags", map[string]any{"auto_reset_territories": val}, nil)
@@ -547,7 +589,7 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			}
 			return emitResult(opts, raw, func() { fmt.Fprintf(opts.stdout, "Set season auto-reset territories = %v.\n", val) })
 		}
-		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] | set-days <N> | auto-reset <on|off>"}
+		return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world season advance [--reset-territories] [--expected-season <N>] | set-days <N> | auto-reset <on|off>"}
 	case "boss", "bosses":
 		if len(args) < 2 || args[1] == "list" {
 			var resp struct {
@@ -690,7 +732,7 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 				return &CLIError{Code: ExitUsage, Msg: "usage: overedlink admin world territories set <block_id> <team_id|0>"}
 			}
 			if opts.dryRun {
-				fmt.Fprintf(opts.stdout, "[dry-run] Would assign territory block #%d -> team #%d.\n", bid, tid)
+				emitDryRun(opts, fmt.Sprintf("assign territory block #%d -> team #%d", bid, tid))
 				return nil
 			}
 			raw, err := cli.DoJSON("POST", "/admin/v1/world/territories/set", map[string]any{"block_id": bid, "team_id": tid}, nil)
@@ -812,7 +854,7 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 					return err
 				}
 			} else if opts.dryRun {
-				fmt.Fprintf(opts.stdout, "[DRY-RUN] Would send Team News notice #%d to %q\n", code, target)
+				emitDryRun(opts, fmt.Sprintf("send Team News notice #%d to %q", code, target))
 				return nil
 			}
 			var out struct {
@@ -1232,7 +1274,7 @@ func cmdMotd(cli *Client, args []string, opts cliOpts) error {
 			}
 		}
 		if opts.dryRun {
-			fmt.Fprintf(opts.stdout, "[dry-run] Would set MOTD [%s]: %s\n", strings.ToUpper(*level), msg)
+			emitDryRun(opts, fmt.Sprintf("set MOTD [%s]: %s", strings.ToUpper(*level), msg))
 			return nil
 		}
 		var resp struct {
@@ -1262,7 +1304,7 @@ func cmdMotd(cli *Client, args []string, opts cliOpts) error {
 
 	case "clear", "delete", "off":
 		if opts.dryRun {
-			fmt.Fprintln(opts.stdout, "[dry-run] Would clear server MOTD banner.")
+			emitDryRun(opts, "clear server MOTD banner")
 			return nil
 		}
 		raw, err := cli.DoJSON("POST", "/admin/v1/motd/clear", map[string]any{}, nil)

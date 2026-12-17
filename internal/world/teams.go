@@ -423,6 +423,7 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 				}
 				if b.LockedByTeamID == tid {
 					b.LockedByTeamID = 0
+					b.LockedByArbKey = 0
 					b.LockExpiresUnix = 0
 				}
 			}
@@ -619,10 +620,13 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 			rawPw := trimField(q.F7, maxPlayerFieldBytes)
 			// Run 60k-iteration PBKDF2 outside s.mu so other goroutines (Gate/Admin/Status)
 			// are not blocked, then re-verify caller leadership under s.mu.
-			s.mu.Unlock()
-			newSalt, newHash = hashTeamPassword(rawPw)
-			s.mu.Lock()
-			if s.closed {
+			wasRegistered := ss.id != 0 && s.sessions[ss.id] == ss
+			func() {
+				s.mu.Unlock()
+				defer s.mu.Lock()
+				newSalt, newHash = hashTeamPassword(rawPw)
+			}()
+			if s.closed || (wasRegistered && s.sessions[ss.id] != ss) {
 				return rpcError(), false, true
 			}
 			p = s.lookupPlayer(ss.identity)
@@ -807,10 +811,14 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		cand := trimField(q.F3, maxPlayerFieldBytes)
 		pid := p.info.F1
 		// Verify PBKDF2 outside s.mu, then re-verify state after re-acquiring s.mu.
-		s.mu.Unlock()
-		pwOK := verifyTeamPassword(exSnap, cand)
-		s.mu.Lock()
-		if s.closed {
+		wasRegistered := ss.id != 0 && s.sessions[ss.id] == ss
+		var pwOK bool
+		func() {
+			s.mu.Unlock()
+			defer s.mu.Lock()
+			pwOK = verifyTeamPassword(exSnap, cand)
+		}()
+		if s.closed || (wasRegistered && s.sessions[ss.id] != ss) {
 			return rpcError(), false, true
 		}
 		if !pwOK {

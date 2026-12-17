@@ -17,6 +17,7 @@ let mapX0 = 0, mapY0 = 0, mapW = 780, mapH = 460;
 let data = { regions: [] };
 let worldData = { enabled: false };
 let worldSyncedOnce = false;
+let worldLastSyncAt = null;
 let territoriesData = null;
 let currentAcct = null;
 let portalEnabled = true;
@@ -278,11 +279,23 @@ document.querySelectorAll('.modal-tab').forEach(t => {
   t.addEventListener('click', () => selectModalTab(t.dataset.mtab));
 });
 $('btn-goto-recover').addEventListener('click', async () => {
+  const btn = $('btn-goto-recover');
+  const prevUser = currentAcct ? currentAcct.username : '';
+  btn.disabled = true;
+  showMsg('pf-msg', '', false);
+  try {
+    await apiPost('/api/rpcn/logout', {});
+  } catch (err) {
+    btn.disabled = false;
+    showMsg('pf-msg', 'Could not sign out before password reset: ' + friendlyErr(err), false);
+    return;
+  }
+  btn.disabled = false;
   closePilotModal();
-  try { await apiPost('/api/rpcn/logout', {}); } catch {}
   renderAccount(null, true);
   selectRightTab('pilot', false);
   selectTab('recover');
+  if (prevUser && $('rc-user')) $('rc-user').value = prevUser;
   $('rc-user').focus();
 });
 
@@ -1188,6 +1201,23 @@ function renderWorldOps(w, terr) {
 
   const seas = worldData.season || {};
   const fp = worldData.flashpoint || null;
+  const seasonDays = worldData.season_days || 60;
+  const bossCatalogCount = worldData.boss_catalog_count || 5;
+  const weekendSurgeOn = worldData.all_boss_weekend !== false;
+  const publishBosses = worldData.publish_bosses !== false;
+
+  const modeDesc = $('mode-world-desc');
+  if (modeDesc) {
+    modeDesc.textContent = `Account required. OveredV & RPCS3 crossplay, World Mode (${seasonDays}-day seasons, ${bossCatalogCount} bosses, v01.03 Shop), Friends & Ranked.`;
+  }
+  const faqSummary = $('faq-season-summary');
+  if (faqSummary) {
+    const wkNote = weekendSurgeOn
+      ? `, with all ${bossCatalogCount} retail World Bosses unlocked Sat–Sun UTC and during the 4-day Season Finale.`
+      : `, with all ${bossCatalogCount} retail World Bosses unlocked during the 4-day Season Finale.`;
+    faqSummary.textContent = `Seasons run ${seasonDays} days and automatically roll over at 00:00Z with Conquest winners archived to the Hall of Fame. Each week highlights one Flashpoint Sector plus one featured Extra Mission boss (Mon–Fri)${wkNote}`;
+  }
+
   const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${fp && fp.finale_active ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
   $('dot-world').className = 'dot or';
   if (activeTerr && activeTerr.enabled !== false && activeTerr.total_blocks) {
@@ -1217,7 +1247,9 @@ function renderWorldOps(w, terr) {
     const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
     if (fp.finale_active) {
       s3.style.color = '#ff8a2a';
-      s3.textContent = 'All 8 Sectors Open · All 5 World Bosses Active';
+      s3.textContent = publishBosses
+        ? `All 8 Sectors Open · All ${bossCatalogCount} World Bosses Active`
+        : 'All 8 Sectors Open · Boss Missions Paused In-Game';
     } else {
       s3.style.color = '#54d4f7';
       const wk = fp.total_weeks ? `Wk ${fp.week}/${fp.total_weeks} · ` : '';
@@ -1240,7 +1272,9 @@ function renderWorldOps(w, terr) {
   const active = Array.isArray(worldData.active_bosses) ? worldData.active_bosses : [];
   const upcoming = Array.isArray(worldData.upcoming_bosses) ? worldData.upcoming_bosses : [];
   const bMode = worldData.boss_schedule_mode || '';
-  if (bMode === 'finale') {
+  if (!publishBosses) {
+    $('tm-boss').textContent = 'Paused (not live)';
+  } else if (bMode === 'finale') {
     $('tm-boss').textContent = `FINALE — ALL ${active.length} BOSSES`;
   } else if (bMode === 'weekend_surge') {
     $('tm-boss').textContent = `WEEKEND SURGE (${active.length})`;
@@ -1252,31 +1286,43 @@ function renderWorldOps(w, terr) {
     $('tm-boss').textContent = 'None';
   }
   bBox.replaceChildren();
+  if (!publishBosses) {
+    const pauseNote = document.createElement('div');
+    pauseNote.className = 'quiet';
+    pauseNote.style.color = '#f5b841';
+    pauseNote.style.marginBottom = '4px';
+    pauseNote.textContent = 'In-game World Bosses (RPC 1131) are currently paused by the operator. Schedule preview:';
+    bBox.append(pauseNote);
+  }
   const sharedTimer = active.length > 1 && active.every(b => b.end_unix && b.end_unix === active[0].end_unix);
   if (sharedTimer) {
     const hdr = document.createElement('div'); hdr.className = 'boss-surge-hdr';
     const lbl = document.createElement('span');
-    lbl.textContent = bMode === 'finale' ? `FINALE · ALL ${active.length} ACTIVE`
-      : bMode === 'weekend_surge' ? `WEEKEND SURGE · ALL ${active.length}`
-      : `ALL ${active.length} BOSSES ACTIVE`;
-    const tm = document.createElement('span'); tm.className = 'r-tag live';
-    tm.textContent = fmtCountdown(active[0].end_unix);
+    if (!publishBosses) {
+      lbl.textContent = `PAUSED · ${active.length} SCHEDULED`;
+    } else {
+      lbl.textContent = bMode === 'finale' ? `FINALE · ALL ${active.length} ACTIVE`
+        : bMode === 'weekend_surge' ? `WEEKEND SURGE · ALL ${active.length}`
+        : `ALL ${active.length} BOSSES ACTIVE`;
+    }
+    const tm = document.createElement('span'); tm.className = publishBosses ? 'r-tag live' : 'r-tag';
+    tm.textContent = publishBosses ? fmtCountdown(active[0].end_unix) : 'PAUSED';
     hdr.append(lbl, tm);
     bBox.append(hdr);
   }
   for (const b of active) {
     const row = document.createElement('div'); row.className = 'boss-row';
-    const n = document.createElement('span'); n.className = 'boss-name';
+    const n = document.createElement('span'); n.className = publishBosses ? 'boss-name' : 'boss-name upcoming';
     n.textContent = b.name;
     n.title = b.area_name ? `${b.name} (${b.area_name})` : b.name;
     if (sharedTimer) {
       const area = document.createElement('span'); area.className = 'boss-time';
-      area.textContent = b.area_name || 'LIVE';
+      area.textContent = b.area_name || (publishBosses ? 'LIVE' : 'PAUSED');
       row.append(n, area);
     } else {
       n.textContent = b.area_name ? `${b.name} (${b.area_name})` : b.name;
-      const tm = document.createElement('span'); tm.className = 'r-tag live';
-      tm.textContent = fmtCountdown(b.end_unix);
+      const tm = document.createElement('span'); tm.className = publishBosses ? 'r-tag live' : 'r-tag';
+      tm.textContent = publishBosses ? fmtCountdown(b.end_unix) : 'PAUSED';
       row.append(n, tm);
     }
     bBox.append(row);
@@ -1292,9 +1338,11 @@ function renderWorldOps(w, terr) {
     tm.textContent = 'in ' + fmtCountdown(b.start_unix).replace(' left', '');
     row.append(n, tm); bBox.append(row);
   }
-  if (bMode === 'weekly' && active.length === 1) {
+  if (publishBosses && bMode === 'weekly' && active.length === 1) {
     const hint = document.createElement('div'); hint.className = 'quiet'; hint.style.marginTop = '4px';
-    hint.textContent = 'Mon-Fri featured boss · All 5 unlock Sat-Sun 00:00Z';
+    hint.textContent = weekendSurgeOn
+      ? `Mon-Fri featured boss · All ${bossCatalogCount} unlock Sat-Sun 00:00Z`
+      : 'Mon-Fri featured boss · Weekly rotation';
     bBox.append(hint);
   }
   if (!active.length && !upcoming.length) {
@@ -1385,18 +1433,45 @@ async function refresh() {
 
     if (rWorld.status === 'fulfilled') {
       worldSyncedOnce = true;
+      worldLastSyncAt = new Date();
       const wVal = rWorld.value || { enabled: false };
       renderAnnouncement(wVal.announcement || null);
-      const terrVal = rTerr.status === 'fulfilled'
-        ? rTerr.value
-        : (wVal.conquest || territoriesData);
+      const terrVal = wVal.conquest
+        ? wVal.conquest
+        : (rTerr.status === 'fulfilled' ? rTerr.value : territoriesData);
       renderWorldOps(wVal, terrVal);
       renderConquestMap(terrVal);
-    } else if (rTerr.status === 'fulfilled') {
-      renderConquestMap(rTerr.value);
-    } else if (!worldSyncedOnce) {
-      renderWorldOps({ enabled: false }, null);
-      renderConquestMap(null);
+    } else if (worldSyncedOnce) {
+      if (rTerr.status === 'fulfilled') {
+        renderConquestMap(rTerr.value);
+      }
+      $('dot-world').className = 'dot warn';
+      const ts = worldLastSyncAt
+        ? worldLastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : '';
+      const sumEl = $('world-summary');
+      if (sumEl && !sumEl.textContent.includes('STALE')) {
+        sumEl.textContent = `${sumEl.textContent} · STALE`;
+      }
+      const tmEl = $('tm-season');
+      if (tmEl && !tmEl.textContent.includes('STALE')) {
+        tmEl.textContent = ts ? `${tmEl.textContent} · STALE (${ts})` : `${tmEl.textContent} · STALE`;
+      }
+    } else {
+      if (rTerr.status === 'fulfilled') {
+        renderConquestMap(rTerr.value);
+      } else {
+        renderConquestMap(null);
+      }
+      $('dot-world').className = 'dot err';
+      $('world-summary').textContent = 'Unavailable';
+      $('world-summary').className = 'sb-val dim';
+      $('tm-season').textContent = 'Unavailable';
+      $('tm-counts').textContent = 'Unavailable';
+      $('tm-boss').textContent = 'Unavailable';
+      $('w-season-info').textContent = 'Unable to reach World Mode telemetry feed.';
+      $('w-boss-list').textContent = 'Unable to load boss rotation right now.';
+      $('w-team-list').textContent = 'Unable to load team roster right now.';
     }
 
     if (rBoards.status === 'fulfilled') {

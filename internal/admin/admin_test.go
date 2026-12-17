@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shameless-vibecoder/OveredLink/internal/backup"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
@@ -706,5 +707,130 @@ func TestCLIAndTUIM1Hardening(t *testing.T) {
 	frame := st.renderFrame(110, 28)
 	if !strings.Contains(frame, "PERSIST DEGRADED") {
 		t.Fatalf("Overview missing PERSIST DEGRADED alert:\n%s", frame)
+	}
+}
+
+func TestSlice3DAdminSeasonConflictEscParserStalenessAndLogBridge(t *testing.T) {
+	_, _, _, adm := setupTestStack(t)
+
+	// 1. Season advance with stale --expected-season must fail with conflict (409 -> ExitError) without advancing.
+	code, out, _ := runCLI(t, adm, "world", "status", "--json")
+	if code != ExitOK {
+		t.Fatalf("world status failed: %d", code)
+	}
+	var wresp struct {
+		Detail world.AdminWorldDetail `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(out), &wresp); err != nil {
+		t.Fatalf("unmarshal world status: %v", err)
+	}
+	cur := wresp.Detail.Status.Season.Number
+	code, _, errOut := runCLI(t, adm, "world", "season", "advance", "--expected-season", "999", "--yes")
+	if code == ExitOK || !strings.Contains(strings.ToLower(errOut), "season conflict") {
+		t.Fatalf("expected season conflict error, got code=%d err=%q", code, errOut)
+	}
+	// Matching --expected-season succeeds and reports actual backup file.
+	code, out, errOut = runCLI(t, adm, "world", "season", "advance", "--expected-season", "1", "--yes")
+	if code != ExitOK || !strings.Contains(out, "pre-change backup:") {
+		t.Fatalf("expected matching season advance (%d) to succeed with backup, got code=%d out=%q err=%q", cur, code, out, errOut)
+	}
+
+	// 2. --dry-run + --json emits valid JSON.
+	code, out, errOut = runCLI(t, adm, "--dry-run", "--json", "world", "season", "set-days", "45")
+	if code != ExitOK {
+		t.Fatalf("dry-run json set-days failed: %d %s", code, errOut)
+	}
+	var dry map[string]any
+	if err := json.Unmarshal([]byte(out), &dry); err != nil || dry["dry_run"] != true {
+		t.Fatalf("dry-run json invalid: err=%v out=%q", err, out)
+	}
+
+	// 3. RecordEvent bridges world events into /admin/v1/logs?service=world.
+	adm.RecordEvent("world", "warn", "Simulated persistence check")
+	code, out, errOut = runCLI(t, adm, "logs", "20", "world")
+	if code != ExitOK || !strings.Contains(out, "Simulated persistence check") {
+		t.Fatalf("world log bridge missing event (%d): out=%q err=%q", code, out, errOut)
+	}
+
+	// 4. TUI split SSH CSI & SS3 escape reassembly, g vs e/$ keybindings, and World staleness/publish flags.
+	cli, err := NewClient(adm.SocketPath(), adm.TCPAddr(), filepath.Join(adm.cfg.DataDir, "admin.token"), adm.cfg.DataDir)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	st := &tuiState{cli: cli, noColor: true}
+	st.refresh()
+	st.tab = 3
+	st.subView = 1
+	st.worldDet.Pilots = []world.AdminPilotInfo{
+		{ID: 1, OnlineID: "Alpha", Money: 1000},
+		{ID: 2, OnlineID: "Bravo", Money: 2000},
+	}
+	st.sel = 0
+	t0 := time.Now()
+	// Split CSI Down arrow across 3 reads: ESC, [, B
+	st.feedTTYInput([]byte{27}, t0)
+	st.feedTTYInput([]byte{'['}, t0.Add(5*time.Millisecond))
+	st.feedTTYInput([]byte{'B'}, t0.Add(10*time.Millisecond))
+	if st.sel != 1 {
+		t.Fatalf("split CSI Down arrow failed: sel=%d, want 1", st.sel)
+	}
+	// g must jump to top of list (NOT open Edit Au prompt).
+	st.feedTTYInput([]byte{'g'}, t0.Add(20*time.Millisecond))
+	if st.sel != 0 || st.promptMode {
+		t.Fatalf("key 'g' on Pilots subview should jump to top without opening prompt: sel=%d prompt=%v", st.sel, st.promptMode)
+	}
+	// e opens Edit Au prompt, and lone ESC flushed after 60ms cancels it.
+	st.feedTTYInput([]byte{'e'}, t0.Add(25*time.Millisecond))
+	if !st.promptMode || !strings.Contains(st.promptTitle, "Set Au balance") {
+		t.Fatalf("key 'e' did not open Edit Au prompt: prompt=%v title=%q", st.promptMode, st.promptTitle)
+	}
+	st.feedTTYInput([]byte{27}, t0.Add(30*time.Millisecond))
+	if !st.promptMode {
+		t.Fatalf("bare ESC should wait briefly in case CSI follows")
+	}
+	if !st.flushPendingEsc(t0.Add(100 * time.Millisecond)) || st.promptMode {
+		t.Fatalf("flushing bare ESC after 70ms should cancel prompt: prompt=%v", st.promptMode)
+	}
+	// Split SS3 Up arrow (\x1b O A) works too.
+	st.sel = 1
+	st.feedTTYInput([]byte{27, 'O'}, t0.Add(110*time.Millisecond))
+	st.feedTTYInput([]byte{'A'}, t0.Add(115*time.Millisecond))
+	if st.sel != 0 {
+		t.Fatalf("split SS3 Up arrow failed: sel=%d, want 0", st.sel)
+	}
+
+	// Transient /admin/v1/world error must show STALE WORLD FEED, NOT "World Mode is disabled".
+	st.applySnapshot(tuiSnapshot{healthOK: true, health: st.health, worldOK: false, worldErr: "timeout"})
+	st.tab = 2
+	st.subView = 0
+	st.worldDet.PublishBosses = false
+	frame := st.renderFrame(110, 30)
+	if !strings.Contains(frame, "STALE WORLD FEED") || strings.Contains(frame, "World Mode is disabled") {
+		t.Fatalf("transient world error rendered wrong message:\n%s", frame)
+	}
+	if !strings.Contains(frame, "NOT PUBLISHED IN-GAME") {
+		t.Fatalf("Tab 3 missing unpublished boss indicator:\n%s", frame)
+	}
+}
+
+func TestWave1AdminRejectsUnknownJSONAndStaleSnapshot(t *testing.T) {
+	// OL-24: Stale lower-generation async snapshot MUST be discarded instead of overwriting newer state.
+	st := &tuiState{syncGen: 5, statusMsg: "fresh"}
+	if st.applySnapshot(tuiSnapshot{gen: 4, healthOK: true, manual: true}) {
+		t.Fatal("stale lower-generation snapshot was applied")
+	}
+	if st.statusMsg != "fresh" {
+		t.Fatalf("stale snapshot mutated statusMsg: %q", st.statusMsg)
+	}
+
+	// OL-25: Unknown JSON fields (e.g., typo'd expected_season_number) MUST return 400 Bad Request
+	// instead of silently disabling optimistic locking.
+	_, _, _, adm := setupTestStack(t)
+	cli, err := NewClient(adm.SocketPath(), adm.TCPAddr(), filepath.Join(adm.cfg.DataDir, "admin.token"), adm.cfg.DataDir)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if raw, err := cli.DoJSON("POST", "/admin/v1/world/season/advance", map[string]any{"expected_season_number": 99}, nil); err == nil {
+		t.Fatalf("unknown JSON field should have been rejected, got body=%q", string(raw))
 	}
 }

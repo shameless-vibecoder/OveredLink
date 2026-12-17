@@ -119,6 +119,10 @@ type APIError struct {
 func (e *APIError) Error() string { return e.Msg }
 
 func (c *Client) DoJSON(method, path string, reqBody, out any) ([]byte, error) {
+	return c.DoJSONContext(context.Background(), method, path, reqBody, out)
+}
+
+func (c *Client) DoJSONContext(ctx context.Context, method, path string, reqBody, out any) ([]byte, error) {
 	var body io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -127,7 +131,7 @@ func (c *Client) DoJSON(method, path string, reqBody, out any) ([]byte, error) {
 		}
 		body = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, c.baseURL+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, err
 	}

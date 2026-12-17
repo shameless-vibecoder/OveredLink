@@ -70,10 +70,14 @@ type persistedState struct {
 	NextKeyItemSerial uint64                      `json:"next_key_item_serial,omitempty"`
 	NextJunkLineupID  uint32                      `json:"next_junk_lineup_id,omitempty"`
 	NextNoticeID      uint32                      `json:"next_notice_id,omitempty"`
-	Season            SeasonState                 `json:"season"`
-	HallOfFame        []SeasonRecord              `json:"hall_of_fame,omitempty"`
-	BossOverride      BossOverride                `json:"boss_override,omitempty"`
-	Players           map[string]persistedPlayer  `json:"players"`
+	Season               SeasonState                 `json:"season"`
+	HallOfFame           []SeasonRecord              `json:"hall_of_fame,omitempty"`
+	BossOverride         BossOverride                `json:"boss_override,omitempty"`
+	AllBossesWeekend     *bool                       `json:"all_bosses_weekend,omitempty"`
+	PublishBossMissions  *bool                       `json:"publish_boss_missions,omitempty"`
+	AutoResetTerritories *bool                       `json:"auto_reset_territories,omitempty"`
+	SeasonDays           *int                        `json:"season_days,omitempty"`
+	Players              map[string]persistedPlayer  `json:"players"`
 	Teams             map[uint32]TeamInfo         `json:"teams"`
 	TeamExtras        map[uint32]teamExtra        `json:"team_extras,omitempty"`
 	UGCOwners         map[uint64]uint32           `json:"ugc_owners,omitempty"`
@@ -388,10 +392,14 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 		NextKeyItemSerial: s.nextKeyItemSerial,
 		NextJunkLineupID:  s.nextJunkLineupID,
 		NextNoticeID:      s.nextNoticeID,
-		Season:            s.season,
-		HallOfFame:        append([]SeasonRecord(nil), s.hallOfFame...),
-		BossOverride:      s.bossOverride,
-		Players:           make(map[string]persistedPlayer, len(s.players)),
+		Season:               s.season,
+		HallOfFame:           append([]SeasonRecord(nil), s.hallOfFame...),
+		BossOverride:         s.bossOverride,
+		AllBossesWeekend:     cloneBoolPtr(s.overrideAllBossesWeekend),
+		PublishBossMissions:  cloneBoolPtr(s.overridePublishBossMissions),
+		AutoResetTerritories: cloneBoolPtr(s.overrideAutoResetTerritories),
+		SeasonDays:           cloneIntPtr(s.overrideSeasonDays),
+		Players:              make(map[string]persistedPlayer, len(s.players)),
 		Teams:             make(map[uint32]TeamInfo, len(s.teams)),
 		TeamExtras:        make(map[uint32]teamExtra, len(s.teamExtras)),
 		UGCOwners:         make(map[uint64]uint32, len(s.ugcOwners)),
@@ -629,24 +637,146 @@ func (s *Server) flushAllPending() error {
 }
 
 func (s *Server) flushAllPendingLocked() error {
-	blobErr := s.flushPendingBlobs()
-	if blobErr != nil {
-		// Never commit state.json ahead of failed blob writes so metadata cannot
-		// reference missing or stale blobs on restart.
+	if s.store == nil {
+		return nil
+	}
+	// Atomically capture pending blobs AND matching state snapshot under ONE s.mu
+	// acquisition so state.json can never advance past the blob generation written
+	// right before it.
+	s.mu.Lock()
+	var batch map[blobKey]blobWriteOp
+	if len(s.pendingBlobs) > 0 {
+		batch = make(map[blobKey]blobWriteOp, len(s.pendingBlobs))
+		for k, op := range s.pendingBlobs {
+			batch[k] = op
+			s.inflightBlobs[k] = op
+		}
+		s.pendingBlobs = make(map[blobKey]blobWriteOp)
+	}
+	needState := s.persistDirty
+	var snap persistedState
+	var gen uint64
+	if needState {
+		gen = s.stateGen
+		snap = s.snapshotPersistedStateLocked()
+		s.persistDirty = false
+	}
+	s.mu.Unlock()
+
+	// Phase 1: Write new/updated blobs BEFORE state.json so metadata never references
+	// an unwritten blob on restart. Defer deletes until AFTER state.json is durable.
+	var deleteOps []struct {
+		k  blobKey
+		op blobWriteOp
+	}
+	var blobErr error
+	for k, op := range batch {
+		if op.del {
+			deleteOps = append(deleteOps, struct {
+				k  blobKey
+				op blobWriteOp
+			}{k: k, op: op})
+			continue
+		}
+		var err error
+		s.persistMu.Lock()
+		if k.is64 {
+			err = s.store.saveBlob64(k.subdir, k.id, op.data)
+		} else {
+			err = s.store.saveBlob(k.subdir, uint32(k.id), op.data)
+		}
+		s.persistMu.Unlock()
+
 		s.mu.Lock()
+		if cur, ok := s.inflightBlobs[k]; ok && cur.gen == op.gen {
+			delete(s.inflightBlobs, k)
+		}
+		if err != nil {
+			s.cfg.Logger.Printf("world persist %s failed: %v", k.subdir, err)
+			if blobErr == nil {
+				blobErr = err
+			}
+			if cur, exists := s.pendingBlobs[k]; !exists || cur.gen < op.gen {
+				s.pendingBlobs[k] = op
+			}
+		}
+		s.mu.Unlock()
+	}
+
+	requeueDeletes := func() {
+		for _, d := range deleteOps {
+			if cur, ok := s.inflightBlobs[d.k]; ok && cur.gen == d.op.gen {
+				delete(s.inflightBlobs, d.k)
+			}
+			if cur, exists := s.pendingBlobs[d.k]; !exists || cur.gen < d.op.gen {
+				s.pendingBlobs[d.k] = d.op
+			}
+		}
+	}
+
+	if blobErr != nil {
+		// Never commit state.json or execute blob deletes ahead of failed blob writes.
+		s.mu.Lock()
+		requeueDeletes()
+		if needState {
+			s.persistDirty = true
+		}
 		s.lastPersistErr = blobErr.Error()
 		s.mu.Unlock()
 		return blobErr
 	}
-	err := s.flushDirtyState()
+
+	// Phase 2: Commit replacement state.json durably BEFORE deleting obsolete blobs,
+	// so if state.json fails to write, the prior state.json on disk still has all blobs intact.
+	var err error
+	if needState {
+		err = s.persistSnapshot(snap, gen)
+		if err != nil {
+			s.mu.Lock()
+			requeueDeletes()
+			s.persistDirty = true
+			s.lastPersistErr = err.Error()
+			s.mu.Unlock()
+			return err
+		}
+	}
+
+	// Phase 3: Execute deferred blob deletions now that replacement state.json is durable.
+	var delErr error
+	for _, d := range deleteOps {
+		var derr error
+		s.persistMu.Lock()
+		if d.k.is64 {
+			derr = s.store.deleteBlob64(d.k.subdir, d.k.id)
+		} else {
+			derr = s.store.deleteBlob(d.k.subdir, uint32(d.k.id))
+		}
+		s.persistMu.Unlock()
+
+		s.mu.Lock()
+		if cur, ok := s.inflightBlobs[d.k]; ok && cur.gen == d.op.gen {
+			delete(s.inflightBlobs, d.k)
+		}
+		if derr != nil {
+			s.cfg.Logger.Printf("world delete %s failed: %v", d.k.subdir, derr)
+			if delErr == nil {
+				delErr = derr
+			}
+			if cur, exists := s.pendingBlobs[d.k]; !exists || cur.gen < d.op.gen {
+				s.pendingBlobs[d.k] = d.op
+			}
+		}
+		s.mu.Unlock()
+	}
+
 	s.mu.Lock()
-	if err != nil {
-		s.lastPersistErr = err.Error()
+	if delErr != nil {
+		s.lastPersistErr = delErr.Error()
 	} else {
 		s.lastPersistErr = ""
 	}
 	s.mu.Unlock()
-	return err
+	return delErr
 }
 
 // QuiesceStore writes all pending blob and state changes to disk, then runs read while
@@ -795,11 +925,14 @@ func (s *Server) persistBlobWhileUnlocking(subdir string, playerID uint32, data 
 		s.wakePersistLocked()
 		return nil
 	}
-	s.mu.Unlock()
-	s.persistMu.Lock()
-	err := s.store.saveBlob(subdir, playerID, cp)
-	s.persistMu.Unlock()
-	s.mu.Lock()
+	var err error
+	func() {
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		s.persistMu.Lock()
+		err = s.store.saveBlob(subdir, playerID, cp)
+		s.persistMu.Unlock()
+	}()
 	if err != nil {
 		s.cfg.Logger.Printf("world persist %s failed: %v", subdir, err)
 	}
@@ -820,11 +953,14 @@ func (s *Server) persistBlob64WhileUnlocking(subdir string, id uint64, data []by
 		s.wakePersistLocked()
 		return nil
 	}
-	s.mu.Unlock()
-	s.persistMu.Lock()
-	err := s.store.saveBlob64(subdir, id, cp)
-	s.persistMu.Unlock()
-	s.mu.Lock()
+	var err error
+	func() {
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		s.persistMu.Lock()
+		err = s.store.saveBlob64(subdir, id, cp)
+		s.persistMu.Unlock()
+	}()
 	if err != nil {
 		s.cfg.Logger.Printf("world persist %s failed: %v", subdir, err)
 	}
@@ -838,16 +974,53 @@ func (s *Server) loadBlob64WhileUnlocking(subdir string, id uint64, maxBytes int
 		}
 		return nil
 	}
+	if subdir == "ugc" {
+		if cached, ok := s.ugcMemBlobs[id]; ok {
+			return append([]byte(nil), cached...)
+		}
+	}
 	if data, found, deleted := s.lookupOverlayBlobLocked(subdir, id, true); found {
 		if deleted || len(data) > maxBytes {
 			return nil
 		}
 		return data
 	}
-	s.mu.Unlock()
-	s.persistMu.Lock()
-	b := s.store.loadBlob64(subdir, id, maxBytes)
-	s.persistMu.Unlock()
-	s.mu.Lock()
+	// Atomic writeFileAtomicSync commits blobs via temp+rename, so readers never
+	// need persistMu (which backups/flushes hold) to read immutable committed blobs.
+	// Capture blobGen before unlocking so a concurrent write/delete cannot be
+	// overwritten by a stale disk read populating ugcMemBlobs.
+	genBefore := s.blobGen
+	var b []byte
+	func() {
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		b = s.store.loadBlob64(subdir, id, maxBytes)
+	}()
+	if subdir == "ugc" && len(b) > 0 && s.blobGen == genBefore {
+		if _, exists := s.ugcMemBlobs[id]; !exists {
+			if _, found, _ := s.lookupOverlayBlobLocked(subdir, id, true); !found && len(s.ugcMemBlobs) < 256 {
+				s.ugcMemBlobs[id] = append([]byte(nil), b...)
+			}
+		}
+	}
+	return b
+}
+
+func (s *Server) loadBlobWhileUnlocking(subdir string, id uint32, maxBytes int) []byte {
+	if s.store == nil {
+		return nil
+	}
+	if data, found, deleted := s.lookupOverlayBlobLocked(subdir, uint64(id), false); found {
+		if deleted || len(data) > maxBytes {
+			return nil
+		}
+		return data
+	}
+	var b []byte
+	func() {
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		b = s.store.loadBlob(subdir, id, maxBytes)
+	}()
 	return b
 }

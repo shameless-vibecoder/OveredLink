@@ -91,7 +91,11 @@ type WorldStatus struct {
 	ActiveMercenaries    int               `json:"active_mercenaries"`
 	ActiveSessions       int               `json:"active_sessions"`
 	Season               SeasonState       `json:"season"`
+	SeasonDays           int               `json:"season_days,omitempty"`
 	AutoResetTerritories bool              `json:"auto_reset_territories,omitempty"`
+	PublishBosses        bool              `json:"publish_bosses"`
+	AllBossWeekend       bool              `json:"all_boss_weekend"`
+	BossCatalogCount     int               `json:"boss_catalog_count,omitempty"`
 	Flashpoint           *FlashpointInfo   `json:"flashpoint,omitempty"`
 	BossScheduleMode     string            `json:"boss_schedule_mode,omitempty"`
 	ActiveBosses         []BossWindow      `json:"active_bosses"`
@@ -244,8 +248,62 @@ func (s *Server) flashpointAtLocked(now time.Time) FlashpointInfo {
 	}
 }
 
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// clearSeasonEphemeralLocked drops queued Conquest matching registrations and
+// unstarted arbitrations when a season rolls over so pre-rollover queues cannot
+// bleed into Season N+1. Already-started battles keep running with their original
+// seasonGen and settle without mutating Season N+1 blocks.
+func (s *Server) clearSeasonEphemeralLocked() {
+	for id, ms := range s.matchingSessions {
+		if ms.isConquest() {
+			delete(s.matchingSessions, id)
+		}
+	}
+	for k, a := range s.arbitrations {
+		if a.started {
+			continue
+		}
+		if a.isAttacker && a.locked {
+			if b := s.territories[a.blockID]; b != nil {
+				s.releaseBlockLockByArbLocked(b, a.attackerTeamID, a.key)
+			}
+		}
+		delete(s.arbitrations, k)
+	}
+	// Clear all territory locks on season rollover (even when resetTerritories == false)
+	// so pre-rollover locks cannot carry into Season N+1.
+	for _, b := range s.territories {
+		if b != nil {
+			b.LockedByTeamID = 0
+			b.LockedByArbKey = 0
+			b.LockExpiresUnix = 0
+		}
+	}
+}
+
+func (s *Server) seasonRolloverDueLocked(now time.Time) bool {
+	return s.season.Number > 0 && s.season.EndUnix > s.season.StartUnix && now.UTC().Unix() >= s.season.EndUnix
+}
+
 // ensureSeasonCurrentLocked advances the season automatically if EndUnix has passed,
 // snapping the next season boundary cleanly to 00:00:00Z.
+// Callers with a disk store should prefer ensureSeasonCurrentTransactional() so a
+// verified full backup (JSON + land blobs) completes before any territory reset.
 // Must be called under s.mu.
 func (s *Server) ensureSeasonCurrentLocked(now time.Time) bool {
 	days := clampSeasonDays(s.cfg.SeasonDays)
@@ -287,6 +345,7 @@ func (s *Server) ensureSeasonCurrentLocked(now time.Time) bool {
 		StartUnix: start.Unix(),
 		EndUnix:   end.Unix(),
 	}
+	s.clearSeasonEphemeralLocked()
 	resetSummary := ""
 	if s.cfg.AutoResetTerritories {
 		s.clearAllLandBlobsLocked()
@@ -307,44 +366,93 @@ func (s *Server) ensureSeasonCurrentLocked(now time.Time) bool {
 	return true
 }
 
-// maybeBackupBeforeRollover writes a pre-rollover world backup outside s.mu
-// if an autonomous territory-reset rollover is due.
-func (s *Server) maybeBackupBeforeRollover(now time.Time) {
+// ensureSeasonCurrentTransactional is the single unified season rollover path used by
+// startup, background ticks, StatusSnapshot, and RPC 1044. When AutoResetTerritories is
+// active on a persisted store, it writes and verifies a complete snapshot (state JSON +
+// custom defense land blobs) BEFORE resetting territories; if backup verification fails,
+// rollover is deferred rather than destroying custom defenses unbacked-up.
+func (s *Server) ensureSeasonCurrentTransactional(now time.Time) bool {
+	// Fast unlocked check before acquiring rolloverMu so ordinary StatusSnapshot / RPC 1044
+	// calls never contend with an active backup unless a rollover is actually due.
 	s.mu.Lock()
-	due := s.cfg.AutoResetTerritories && s.store != nil &&
-		s.season.Number > 0 && s.season.EndUnix > s.season.StartUnix &&
-		now.UTC().Unix() >= s.season.EndUnix
+	if !s.seasonRolloverDueLocked(now) && s.season.Number > 0 && s.season.EndUnix > s.season.StartUnix {
+		s.mu.Unlock()
+		return false
+	}
 	s.mu.Unlock()
-	if !due {
-		return
-	}
-	if path, err := s.AdminBackup(""); err != nil {
-		if s.cfg.Logger != nil {
-			s.cfg.Logger.Printf("pre-rollover world backup failed (proceeding with rollover): %v", err)
+
+	s.rolloverMu.Lock()
+	defer s.rolloverMu.Unlock()
+
+	s.mu.Lock()
+	due := s.seasonRolloverDueLocked(now)
+	needBackup := due && s.cfg.AutoResetTerritories && s.store != nil
+	s.mu.Unlock()
+
+	if needBackup {
+		path, err := s.AdminBackupVerified("")
+		if err != nil {
+			s.mu.Lock()
+			s.lastRolloverBackupErr = fmt.Sprintf("pre-rollover backup failed: %v", err)
+			s.mu.Unlock()
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Printf("pre-rollover world backup failed (deferring territory reset): %v", err)
+			}
+			return false
 		}
-	} else if s.cfg.Logger != nil && path != "" {
-		s.cfg.Logger.Printf("pre-rollover world backup saved: %s", path)
+		if s.cfg.Logger != nil && path != "" {
+			s.cfg.Logger.Printf("pre-rollover verified world backup saved: %s", path)
+		}
 	}
+
+	var persistSnap *persistedState
+	var persistGen uint64
+	s.mu.Lock()
+	// Re-check needBackup in case AutoResetTerritories was flipped on while unlocked.
+	if s.seasonRolloverDueLocked(now) && s.cfg.AutoResetTerritories && s.store != nil && !needBackup {
+		s.mu.Unlock()
+		path, err := s.AdminBackupVerified("")
+		if err != nil {
+			s.mu.Lock()
+			s.lastRolloverBackupErr = fmt.Sprintf("pre-rollover backup failed: %v", err)
+			s.mu.Unlock()
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Printf("pre-rollover world backup failed (deferring territory reset): %v", err)
+			}
+			return false
+		}
+		if s.cfg.Logger != nil && path != "" {
+			s.cfg.Logger.Printf("pre-rollover verified world backup saved: %s", path)
+		}
+		s.mu.Lock()
+	}
+	rolled := s.ensureSeasonCurrentLocked(now)
+	if rolled {
+		s.lastRolloverBackupErr = ""
+		if s.store != nil {
+			if s.markStateDirtyLocked() {
+				cp := s.snapshotPersistedStateLocked()
+				persistSnap = &cp
+				persistGen = s.stateGen
+			}
+		}
+	}
+	s.mu.Unlock()
+	if persistSnap != nil {
+		if err := s.persistSnapshot(*persistSnap, persistGen); err != nil {
+			s.mu.Lock()
+			s.persistDirty = true
+			s.lastPersistErr = err.Error()
+			s.mu.Unlock()
+		}
+	}
+	return rolled
 }
 
 // checkAutonomousSeasonRollover advances an expired season on a background tick
 // even if no players or web visitors are currently connected.
 func (s *Server) checkAutonomousSeasonRollover(now time.Time) {
-	s.maybeBackupBeforeRollover(now)
-	var persistSnap *persistedState
-	var persistGen uint64
-	s.mu.Lock()
-	if s.ensureSeasonCurrentLocked(now) && s.store != nil {
-		if s.markStateDirtyLocked() {
-			cp := s.snapshotPersistedStateLocked()
-			persistSnap = &cp
-			persistGen = s.stateGen
-		}
-	}
-	s.mu.Unlock()
-	if persistSnap != nil {
-		_ = s.persistSnapshot(*persistSnap, persistGen)
-	}
+	_ = s.ensureSeasonCurrentTransactional(now)
 }
 
 func makeBossWindow(b BossSpec, startUnix, endUnix int64, active bool) BossWindow {
@@ -544,17 +652,8 @@ func (s *Server) topTeamsLocked(limit int) []TeamSummary {
 // StatusSnapshot returns a thread-safe public status summary for the web UI.
 func (s *Server) StatusSnapshot() WorldStatus {
 	now := time.Now().UTC()
-	s.maybeBackupBeforeRollover(now)
-	var persistSnap *persistedState
-	var persistGen uint64
+	_ = s.ensureSeasonCurrentTransactional(now)
 	s.mu.Lock()
-	if s.ensureSeasonCurrentLocked(now) && s.store != nil {
-		if s.markStateDirtyLocked() {
-			cp := s.snapshotPersistedStateLocked()
-			persistSnap = &cp
-			persistGen = s.stateGen
-		}
-	}
 	online := 0
 	for _, ss := range s.sessions {
 		if ss.peer != nil {
@@ -581,7 +680,11 @@ func (s *Server) StatusSnapshot() WorldStatus {
 		ActiveMercenaries:    len(s.mercenaries),
 		ActiveSessions:       len(s.matchingSessions) + len(s.battleSessions),
 		Season:               s.season,
+		SeasonDays:           clampSeasonDays(s.cfg.SeasonDays),
 		AutoResetTerritories: s.cfg.AutoResetTerritories,
+		PublishBosses:        s.cfg.PublishBossMissions,
+		AllBossWeekend:       s.cfg.AllBossesWeekend,
+		BossCatalogCount:     len(s.bossCatalog()),
 		Flashpoint:           fpPtr,
 		BossScheduleMode:     bossMode,
 		ActiveBosses:         active,
@@ -589,12 +692,9 @@ func (s *Server) StatusSnapshot() WorldStatus {
 		TopTeams:             s.topTeamsLocked(10),
 		HallOfFame:           append([]SeasonRecord(nil), s.hallOfFame...),
 		Conquest:             &conq,
-		PersistDegraded:      s.lastPersistErr != "",
+		PersistDegraded:      s.lastPersistErr != "" || s.lastRolloverBackupErr != "",
 	}
 	s.mu.Unlock()
-	if persistSnap != nil {
-		_ = s.persistSnapshot(*persistSnap, persistGen)
-	}
 	return st
 }
 

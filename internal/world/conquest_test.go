@@ -729,3 +729,319 @@ func TestPvPConquestMatchmakingAndArbitrationFullFlow(t *testing.T) {
 		t.Fatalf("NPC normal lot mismatch: %+v", npcLot)
 	}
 }
+
+func TestConquestMatchmakingEightBugRegressions(t *testing.T) {
+	dir := t.TempDir()
+	key, err := LoadOrGenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+		AutoResetTerritories:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	callRaw := func(ss *session, rpcID uint32, req any) (uint32, uint32, []byte) {
+		t.Helper()
+		body, err := MarshalProto(req)
+		if err != nil {
+			t.Fatalf("marshal rpc %d: %v", rpcID, err)
+		}
+		srv.mu.Lock()
+		resp, _ := srv.dispatch(ss, RPC{ID: rpcID, Body: body})
+		srv.mu.Unlock()
+		if len(resp) < 16 {
+			t.Fatalf("rpc %d short resp %d", rpcID, len(resp))
+		}
+		return binary.BigEndian.Uint32(resp[0:4]), binary.BigEndian.Uint32(resp[4:8]), resp[16:]
+	}
+	callOK := func(ss *session, rpcID uint32, req any) []byte {
+		t.Helper()
+		st, det, body := callRaw(ss, rpcID, req)
+		if st != 0 {
+			t.Fatalf("rpc %d failed: status=%d detail=%d", rpcID, st, det)
+		}
+		return body
+	}
+
+	sDef := &session{id: 101, identity: "DefLeader"}
+	sAtt1 := &session{id: 102, identity: "AttHost1"}
+	sAtt2 := &session{id: 103, identity: "AttMate2"}
+	sAttOther := &session{id: 104, identity: "AttOtherTeam"}
+
+	var uDef, uAtt1, uAtt2, uOther UserInfo
+	_ = UnmarshalProto(callOK(sDef, 1006, CreateTeam{F3: []byte("Shield"), F4: []byte("SHD")}), &uDef)
+	_ = UnmarshalProto(callOK(sAtt1, 1006, CreateTeam{F3: []byte("Spear"), F4: []byte("SPR"), F7: teamJoinAuto}), &uAtt1)
+	_ = UnmarshalProto(callOK(sAtt2, 1003, CreateUserInfo{}), &uAtt2)
+	callOK(sAtt2, 1040, RequestJoinTeamForAutoType{F1: uAtt2.F1, F2: uAtt1.F3})
+	_ = UnmarshalProto(callOK(sAttOther, 1006, CreateTeam{F3: []byte("Vultures"), F4: []byte("VLT")}), &uOther)
+
+	// Give Defenders block 32 (Area 3 District 2) with custom defense blob (Area 3 District 1 stays NPC).
+	defBlob := []byte("DEF-CUSTOM-TURRETS-32")
+	srv.mu.Lock()
+	srv.ensureTerritoriesInitializedLocked(time.Now().UTC())
+	srv.territories[32].OwnerTeamID = uDef.F3
+	srv.territories[32].Durability = defaultBlockDurability
+	srv.mu.Unlock()
+	callOK(sDef, 1059, RequestUpdateBlockLandData{
+		F1: uDef.F1, F2: uDef.F3, F3: 13, F4: 3, F5: 1, F6: 32, F7: defBlob, F8: 2,
+	})
+
+	// Bug 1: Conquest 1123 rejects non-512B blobs.
+	if st, _, _ := callRaw(sAtt1, 1123, RequestRegisterMatchingSession{
+		F1: 1, F2: true, F3: uAtt1.F1, F4: 0, F5: uAtt1.F3, F6: 13, F7: 3, F11: []byte("SHORT"), F14: 1,
+	}); st == 0 {
+		t.Fatal("Conquest 1123 accepted non-512B metadata blob")
+	}
+
+	// Bug 2: Deterministic F4==0 ID, FIFO strictly by createdAt (not lastSeen), and 1132 signals expired (0x23).
+	blob1 := bytes.Repeat([]byte{0x11}, matchingSessionBlobSize)
+	blob2 := bytes.Repeat([]byte{0x22}, matchingSessionBlobSize)
+	callOK(sAtt1, 1123, RequestRegisterMatchingSession{
+		F1: 1, F2: true, F3: uAtt1.F1, F4: 0, F5: uAtt1.F3, F6: 13, F7: 3, F11: blob1, F14: 1,
+	})
+	// Backdate Att1's createdAt so Att1 is strictly older, then refresh Att1's lastSeen via 1132.
+	srv.mu.Lock()
+	ms1 := srv.matchingSessions[deterministicMatchingSessionID(uAtt1.F1)]
+	if ms1 == nil {
+		srv.mu.Unlock()
+		t.Fatal("expected deterministic F4==0 matching session slot")
+	}
+	ms1.createdAt = time.Now().UTC().Add(-30 * time.Second)
+	srv.mu.Unlock()
+
+	callOK(sAttOther, 1123, RequestRegisterMatchingSession{
+		F1: 1, F2: true, F3: uOther.F1, F4: 55002, F5: uOther.F3, F6: 13, F7: 3, F11: blob2, F14: 1,
+	})
+	// Heartbeat Att1 (updates lastSeen to newer than AttOther, MUST NOT push Att1 behind AttOther in FIFO!).
+	callOK(sAtt1, 1132, RequestContinueMatchingSessionRegistration{F1: 0})
+	// Non-existent registration on 1132 MUST return explicit rpcErrNotFound (0x23).
+	if st, det, _ := callRaw(sDef, 1132, RequestContinueMatchingSessionRegistration{F1: 999999}); st == 0 || det != rpcErrNotFound {
+		t.Fatalf("expired/missing 1132 got st=%d det=0x%x, want err detail 0x%x", st, det, rpcErrNotFound)
+	}
+
+	// Bug 3: Defender 1138 matches older Att1 (blob1) and RESERVES (not deletes) it;
+	// during reservation, 1160 does not double-count it, and after TTL expiry it requeues!
+	var defLot DefenderDecisiveBattleLotResult
+	_ = UnmarshalProto(callOK(sDef, 1138, RequestDefenderDecisiveBattleLot{
+		F1: uDef.F1, F2: uDef.F3, F3: 13, F4: 3, F5: 2, F6: 1, F7: 32,
+	}), &defLot)
+	if !defLot.F1 || !bytes.Equal(defLot.F2, blob1) {
+		t.Fatalf("1138 violated FIFO createdAt order or blob: F1=%v firstByte=0x%x", defLot.F1, defLot.F2[:1])
+	}
+	// Bug 5a: 1138 refuses already-locked block 32 (never overwrites active attacker's lock!).
+	var defBlocked DefenderDecisiveBattleLotResult
+	_ = UnmarshalProto(callOK(sDef, 1138, RequestDefenderDecisiveBattleLot{
+		F1: uDef.F1, F2: uDef.F3, F3: 13, F4: 3, F5: 2, F6: 1, F7: 32,
+	}), &defBlocked)
+	if defBlocked.F1 {
+		t.Fatal("1138 matched onto an already-locked block")
+	}
+	// Expire reservation -> Att1 automatically returns to matchmaking queue!
+	srv.mu.Lock()
+	ms1 = srv.matchingSessions[deterministicMatchingSessionID(uAtt1.F1)]
+	if ms1 == nil || !ms1.isReserved(time.Now().UTC()) {
+		srv.mu.Unlock()
+		t.Fatalf("expected Att1 matching session to stay reserved, got %+v", ms1)
+	}
+	ms1.reservedUntil = time.Now().UTC().Add(-time.Second)
+	srv.territories[32].LockExpiresUnix = time.Now().UTC().Add(-time.Second).Unix()
+	srv.sweepExpiredSessionsLocked(time.Now().UTC())
+	srv.sweepConquestLocked(time.Now().UTC())
+	requeued := srv.matchingSessions[deterministicMatchingSessionID(uAtt1.F1)] != nil && !srv.matchingSessions[deterministicMatchingSessionID(uAtt1.F1)].isReserved(time.Now().UTC())
+	srv.mu.Unlock()
+	if !requeued {
+		t.Fatal("timed-out match reservation did not requeue waiting host")
+	}
+	// Clean up waiting attacker sessions before Invasion test.
+	callOK(sAtt1, 1124, RequestUnregisterMatchingSession{F1: uAtt1.F1})
+	callOK(sAttOther, 1124, RequestUnregisterMatchingSession{F1: uOther.F1})
+
+	// Bug 4: Invasion (1139 F8==2) in Area 3 (where block 31 is NPC and block 32 is player-owned)
+	// MUST pick player-owned block 32 (never strand attacker on NPC block 31!).
+	var invLot AttackMissionBattleLotResult
+	_ = UnmarshalProto(callOK(sAtt1, 1139, RequestAttackMissionBattleLot{
+		F1: uAtt1.F1, F2: uAtt1.F3, F4: 13, F5: 3, F8: 2,
+	}), &invLot)
+	if invLot.F1 != 2 || invLot.F6.F1 != 32 || invLot.F6.F2 != uDef.F3 {
+		t.Fatalf("Invasion 1139 should prefer player-owned block 32, got F1=%d block=%d owner=%d", invLot.F1, invLot.F6.F1, invLot.F6.F2)
+	}
+
+	// Bug 5b: findBlockLocked rejects mismatched area/district when blockID != 0.
+	if st, _, _ := callRaw(sAtt1, 1083, RequestRegisterArbitrationBattlePrepare{
+		F1: uAtt1.F1, F2: uAtt1.F3, F3: 1, F4: true, F6: 13, F7: 1, F8: 1, F11: 32, // Area 1 != block 32's Area 3
+	}); st == 0 {
+		t.Fatal("1083 accepted mismatched areaID for explicit blockID 32")
+	}
+
+	// Bug 6: Match-scoped locks + disconnect safety.
+	var attKey, defKey ArbitrationBattleSessionKey
+	_ = UnmarshalProto(callOK(sAtt1, 1083, RequestRegisterArbitrationBattlePrepare{
+		F1: uAtt1.F1, F2: uAtt1.F3, F3: 1, F4: true, F6: 13, F7: 3, F8: 2, F10: 1, F11: 32,
+	}), &attKey)
+	_ = UnmarshalProto(callOK(sDef, 1083, RequestRegisterArbitrationBattlePrepare{
+		F1: uDef.F1, F2: uDef.F3, F3: 1, F4: false, F6: 13, F7: 3, F8: 2, F10: 1, F11: 32,
+	}), &defKey)
+	// Teammate Att2 searching 1139 MUST NOT clear Att1's prepared lock on block 32!
+	callOK(sAtt2, 1139, RequestAttackMissionBattleLot{F1: uAtt2.F1, F2: uAtt1.F3, F4: 13, F5: 1, F8: 1})
+	srv.mu.Lock()
+	if srv.territories[32].LockedByTeamID != uAtt1.F3 || srv.territories[32].LockedByArbKey != attKey.F1 {
+		srv.mu.Unlock()
+		t.Fatalf("teammate search stripped prepared lock: %+v", srv.territories[32])
+	}
+	// Defender transient disconnect before start MUST NOT clear Attacker's lock!
+	srv.cleanupPlayerConquestLocked(uDef.F1)
+	if srv.territories[32].LockedByTeamID != uAtt1.F3 {
+		srv.mu.Unlock()
+		t.Fatal("defender disconnect cleared attacker's lock")
+	}
+	srv.mu.Unlock()
+
+	// Re-prepare Defender and test Bug 7: 1085 rejects bad pairings, then pairs cleanly;
+	// transient disconnect preserves started==true arbitration; teammates get paid; opposing host cannot flip win!
+	_ = UnmarshalProto(callOK(sDef, 1083, RequestRegisterArbitrationBattlePrepare{
+		F1: uDef.F1, F2: uDef.F3, F3: 1, F4: false, F6: 13, F7: 3, F8: 2, F10: 1, F11: 32,
+	}), &defKey)
+	if st, _, _ := callRaw(sAtt1, 1085, RequestArbitrationBattleStart{F1: uAtt1.F1, F2: attKey.F1, F3: attKey.F1}); st == 0 {
+		t.Fatal("1085 accepted identical attacker and defender keys")
+	}
+	if st, _, _ := callRaw(sDef, 1085, RequestArbitrationBattleStart{F1: uDef.F1, F2: defKey.F1, F3: attKey.F1}); st == 0 {
+		t.Fatal("1085 accepted inverted attacker/defender role keys")
+	}
+	callOK(sDef, 1085, RequestArbitrationBattleStart{F1: uDef.F1, F2: attKey.F1, F3: defKey.F1})
+
+	// Transient disconnect after start MUST preserve started arbitration.
+	srv.mu.Lock()
+	srv.cleanupPlayerConquestLocked(uAtt1.F1)
+	stillLive := srv.arbitrations[attKey.F1] != nil && srv.arbitrations[attKey.F1].started
+	srv.mu.Unlock()
+	if !stillLive {
+		t.Fatal("disconnect destroyed already-started arbitration")
+	}
+
+	// Attacker host settles victory -> teammate Att2 gets paid on same key -> Defender host tries spoofing victory (F5=2,F6=1) -> rejected/forced to canonical loss!
+	var rewAtt1, rewAtt2, rewDef BattleRewardInfo
+	_ = UnmarshalProto(callOK(sAtt1, 1090, RequestCalcArbitrateBattleResult{
+		F1: RequestRegisterArbitrationBattleResult{F1: uAtt1.F1, F2: attKey.F1, F3: uAtt1.F3, F4: uDef.F3, F5: 1, F6: 2, F7: 13, F8: 3, F9: 2, F10: 1, F11: 32},
+	}), &rewAtt1)
+	_ = UnmarshalProto(callOK(sAtt2, 1090, RequestCalcArbitrateBattleResult{
+		F1: RequestRegisterArbitrationBattleResult{F1: uAtt2.F1, F2: attKey.F1, F3: uAtt1.F3, F4: uDef.F3, F5: 1, F6: 2, F7: 13, F8: 3, F9: 2, F10: 1, F11: 32},
+	}), &rewAtt2)
+	_ = UnmarshalProto(callOK(sDef, 1090, RequestCalcArbitrateBattleResult{
+		F1: RequestRegisterArbitrationBattleResult{F1: uDef.F1, F2: defKey.F1, F3: uAtt1.F3, F4: uDef.F3, F5: 2, F6: 1, F7: 13, F8: 3, F9: 2, F10: 1, F11: 32},
+	}), &rewDef)
+	if !rewAtt1.F22 || !rewAtt2.F22 || rewAtt2.F5 != 25000 {
+		t.Fatalf("teammate settlement failed: att1=%+v att2=%+v", rewAtt1, rewAtt2)
+	}
+	if rewDef.F22 || rewDef.F5 != 10000 {
+		t.Fatalf("opposing host flipped canonical battle outcome: def=%+v", rewDef)
+	}
+	srv.mu.Lock()
+	if srv.territories[32].Durability != defaultBlockDurability-attackerWinDamage {
+		srv.mu.Unlock()
+		t.Fatalf("territory durability damaged multiple times: got %d", srv.territories[32].Durability)
+	}
+	if srv.teams[uAtt1.F3].F21 != 300 {
+		srv.mu.Unlock()
+		t.Fatalf("attacking team points double-awarded across teammates: got %d want 300", srv.teams[uAtt1.F3].F21)
+	}
+	srv.mu.Unlock()
+
+	// Bug 7b: 1089 with active GameSession deduplicates retry cleanly.
+	callOK(sAtt1, 1011, CreateGameSessionInfo{F1: 1, F2: 1})
+	var norm1, norm2 BattleNormalResult
+	_ = UnmarshalProto(callOK(sAtt1, 1089, RegisterBattleNormalResult{
+		F1: uAtt1.F1, F2: BattleNormalInfo{F1: 1, F2: 1, F3: 1, F5: 501, F6: 8000, F10: []BattleNormalInfoPerPlayer{{F1: uAtt1.F1}}},
+	}), &norm1)
+	srv.mu.Lock()
+	moneyAfterFirst := srv.playersByID[uAtt1.F1].money
+	srv.mu.Unlock()
+	_ = UnmarshalProto(callOK(sAtt1, 1089, RegisterBattleNormalResult{
+		F1: uAtt1.F1, F2: BattleNormalInfo{F1: 1, F2: 1, F3: 1, F5: 501, F6: 8000, F10: []BattleNormalInfoPerPlayer{{F1: uAtt1.F1}}},
+	}), &norm2)
+	srv.mu.Lock()
+	moneyAfterRetry := srv.playersByID[uAtt1.F1].money
+	srv.mu.Unlock()
+	if moneyAfterRetry != moneyAfterFirst {
+		t.Fatalf("1089 retry within same GameSession double-credited Au: first=%d retry=%d", moneyAfterFirst, moneyAfterRetry)
+	}
+
+	// Bug 8: Season generation binding + AdminAdvanceSeasonWithExpectation + verified backup with LandBlobs + persisted flags!
+	var preRollKey ArbitrationBattleSessionKey
+	_ = UnmarshalProto(callOK(sAtt1, 1083, RequestRegisterArbitrationBattlePrepare{
+		F1: uAtt1.F1, F2: uAtt1.F3, F3: 1, F4: true, F6: 13, F7: 3, F8: 2, F10: 1, F11: 32,
+	}), &preRollKey)
+	callOK(sAtt1, 1085, RequestArbitrationBattleStart{F1: uAtt1.F1, F2: preRollKey.F1})
+
+	// Wrong expectedSeason must fail without advancing.
+	if _, _, err := srv.AdminAdvanceSeasonWithExpectation(true, 99); err == nil {
+		t.Fatal("AdminAdvanceSeasonWithExpectation accepted mismatched expectedSeason")
+	}
+	seas2, bakPath, err := srv.AdminAdvanceSeasonWithExpectation(true, 1)
+	if err != nil || seas2.Number != 2 || bakPath == "" {
+		t.Fatalf("AdminAdvanceSeasonWithExpectation failed: seas=%+v bak=%q err=%v", seas2, bakPath, err)
+	}
+	// Verify backup captured the deleted custom defense blob for block 32!
+	bakRaw, err := os.ReadFile(bakPath)
+	if err != nil || !bytes.Contains(bakRaw, []byte("land_blobs")) {
+		t.Fatalf("pre-rollover backup missing land_blobs: path=%s err=%v", bakPath, err)
+	}
+	// Pre-rollover started battle settling in Season 2 MUST pay player WITHOUT capturing Season 2 block 32!
+	var staleRew BattleRewardInfo
+	_ = UnmarshalProto(callOK(sAtt1, 1090, RequestCalcArbitrateBattleResult{
+		F1: RequestRegisterArbitrationBattleResult{F1: uAtt1.F1, F2: preRollKey.F1, F3: uAtt1.F3, F4: uDef.F3, F5: 1, F6: 2, F7: 13, F8: 3, F9: 2, F10: 1, F11: 32},
+	}), &staleRew)
+	if !staleRew.F22 || staleRew.F5 != 25000 {
+		t.Fatalf("stale-season pilot reward failed: %+v", staleRew)
+	}
+	srv.mu.Lock()
+	if srv.territories[32].OwnerTeamID != 0 {
+		srv.mu.Unlock()
+		t.Fatalf("pre-rollover battle mutated Season 2 block 32 owner=%d", srv.territories[32].OwnerTeamID)
+	}
+	srv.mu.Unlock()
+
+	// Persisted runtime flags survive restart!
+	fFalse, fTrue := false, true
+	if err := srv.AdminSetBossFlags(&fTrue, &fFalse); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.AdminSetAutoResetTerritories(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.AdminSetSeasonDays(45); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+
+	srvReload, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             key,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+		SeasonDays:             60,
+		AllBossesWeekend:       false,
+		PublishBossMissions:    true,
+		AutoResetTerritories:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvReload.Close()
+	det := srvReload.AdminDetail()
+	if !det.AllBossWeekend || det.PublishBosses || det.AutoResetTerritories || det.SeasonDays != 45 {
+		t.Fatalf("runtime schedule flags did not survive restart: weekend=%v publish=%v autoReset=%v days=%d",
+			det.AllBossWeekend, det.PublishBosses, det.AutoResetTerritories, det.SeasonDays)
+	}
+}

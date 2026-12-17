@@ -252,6 +252,9 @@ type FSDPConn struct {
 	state               byte // 0 waiting SYN, 1 waiting ACK, 2 established, 3 closed
 	peerCapacity        uint64
 	peerWindow          byte
+	peerWinAck          uint16
+	peerWinSeq          uint16
+	peerWinSet          bool
 	reorder             map[uint16]FSDPPacket
 	reorderBytes        int
 	record              []byte
@@ -347,6 +350,9 @@ func (c *FSDPConn) Handle(p FSDPPacket) (out []FSDPPacket, rpcs []RPC, closed bo
 		}
 		c.peerCapacity = uint64(binary.BigEndian.Uint32(p.Payload[4:])) + 1
 		c.peerWindow = p.Window
+		c.peerWinAck = p.Ack
+		c.peerWinSeq = p.Seq
+		c.peerWinSet = true
 		c.recv = p.Seq
 		syn := c.packet(SYNACK, SYNPayloadWithHeader(p.Payload[2], p.Payload[3], receiveCapacity))
 		c.pending = append(c.pending, pendingPacket{packet: syn, sent: now})
@@ -357,18 +363,31 @@ func (c *FSDPConn) Handle(p FSDPPacket) (out []FSDPPacket, rpcs []RPC, closed bo
 	if c.state == 0 {
 		return nil, nil, false, errFSDP
 	}
-	if p.Type >= 0x30 || p.Type == AccountingACK {
+	if p.Type >= 0x30 || p.Type == AccountingACK || (p.Type == Heartbeat && c.state == 2) {
 		c.ackPending(p.Ack)
 		if c.state == 1 && p.Ack == c.initial {
 			c.state = 2
 		}
 	}
-	c.peerWindow = p.Window
 	if p.Type == ACK || p.Type == AccountingACK {
+		if seqDistance(c.send, p.Ack) <= 1024 {
+			if !c.peerWinSet || seqDistance(p.Ack, c.peerWinAck) < 2048 {
+				c.peerWindow = p.Window
+				c.peerWinAck = p.Ack
+				c.peerWinSet = true
+			}
+		}
 		return c.flush(now), nil, false, nil
 	}
 	if p.Type == Heartbeat {
-		// A heartbeat can reopen the peer window, so release queued data too.
+		if seqDistance(c.send, p.Ack) <= 1024 {
+			if !c.peerWinSet || seqDistance(p.Ack, c.peerWinAck) < 2048 {
+				c.peerWindow = p.Window
+				c.peerWinAck = p.Ack
+				c.peerWinSet = true
+			}
+		}
+		// A heartbeat can reopen the peer window or carry a fresh cumulative ACK.
 		return append([]FSDPPacket{c.packet(ACK, nil)}, c.flush(now)...), nil, false, nil
 	}
 	if c.state != 2 {
@@ -376,13 +395,28 @@ func (c *FSDPConn) Handle(p FSDPPacket) (out []FSDPPacket, rpcs []RPC, closed bo
 	}
 	distance := seqDistance(p.Seq, c.recv)
 	if distance == 0 || distance >= 2048 {
-		// Duplicate/retransmitted DataACK may have acknowledged pending packets or
-		// reopened peerWindow above; flush any queued outbound packets immediately
-		// rather than stalling until the next Keepalive.
+		// Stale/duplicate sequenced packet: only update peerWindow if p.Ack is live
+		// and does not regress past a newer acknowledged window update.
+		if seqDistance(c.send, p.Ack) <= 1024 && (!c.peerWinSet || seqDistance(p.Ack, c.peerWinAck) < 2048) &&
+			(p.Window > c.peerWindow || p.Type >= 0x30) {
+			c.peerWindow = p.Window
+			c.peerWinAck = p.Ack
+			c.peerWinSet = true
+		}
 		return append([]FSDPPacket{c.packet(ACK, nil)}, c.flush(now)...), nil, false, nil
 	}
-	if distance > 64 || c.reorderBytes+len(p.Payload) > receiveCapacity {
+	if distance > 64 || (distance > 1 && c.reorderBytes+len(p.Payload) > receiveCapacity) {
 		return append([]FSDPPacket{c.packet(ACK, nil)}, c.flush(now)...), nil, false, nil
+	}
+	// Never let an older out-of-order sequenced packet regress peerWindow after a
+	// higher-numbered packet already advertised an updated window.
+	if !c.peerWinSet || seqDistance(p.Seq, c.peerWinSeq) < 2048 {
+		c.peerWindow = p.Window
+		c.peerWinSeq = p.Seq
+		if seqDistance(c.send, p.Ack) <= 1024 && (!c.peerWinSet || seqDistance(p.Ack, c.peerWinAck) < 2048) {
+			c.peerWinAck = p.Ack
+		}
+		c.peerWinSet = true
 	}
 	if _, ok := c.reorder[p.Seq]; !ok {
 		p.Payload = bytes.Clone(p.Payload)
@@ -485,6 +519,21 @@ func (c *FSDPConn) IsPlausibleRoamPacket(p FSDPPacket, crossIP bool) bool {
 		return false
 	}
 }
+// AvailableSendSlots returns how many more FSDP packets can currently be enqueued
+// without hitting the 1024-packet outbound queue limit.
+func (c *FSDPConn) AvailableSendSlots() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state != 2 {
+		return 0
+	}
+	avail := 1024 - (len(c.queued) + len(c.pending))
+	if avail < 0 {
+		return 0
+	}
+	return avail
+}
+
 func (c *FSDPConn) SendRPC(r RPC) ([]FSDPPacket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

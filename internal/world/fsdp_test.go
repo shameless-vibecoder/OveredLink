@@ -848,3 +848,84 @@ func TestFSDPDupACKFlushesQueuedAndTickProbesZeroWindow(t *testing.T) {
 		t.Fatalf("expected 1 Heartbeat zero-window probe from Tick, got done=%v out=%+v", done, probe)
 	}
 }
+
+func TestFSDPReorderCapDoesNotDeadlockNextContiguousAndHeartbeatHonorsAck(t *testing.T) {
+	// 1. Filling reorderBytes >= 16 KiB with out-of-order packets (distance >= 2) MUST still
+	// accept the missing contiguous packet (distance == 1) so the reorder buffer drains!
+	c := NewFSDPConn(100)
+	peer := &fsdpPeer{seq: 200}
+	peer.open(t, c)
+	// Inject 16 KiB of out-of-order valid FSDP fragments starting at peer.seq+2 (skipping peer.seq+1).
+	// Build a valid 17-fragment (16 KiB+) RPC using uncompressed payload so 16 out-of-order
+	// fragments fill reorderBytes to the exact 16 KiB cap.
+	const chunkSize = 1012
+	msg := make([]byte, 17*chunkSize)
+	binary.BigEndian.PutUint32(msg[0:4], 1103) // RPC ID
+	binary.BigEndian.PutUint32(msg[4:8], 42)   // Correlation
+	msg[8] = 0                                 // uncompressed body flag
+	var frags [][]byte
+	for off := 0; off < len(msg); off += chunkSize {
+		end := off + chunkSize
+		if end > len(msg) {
+			end = len(msg)
+		}
+		f, err := EncodeFragment(77, uint32(len(msg)), uint16(len(frags)), msg[off:end])
+		if err != nil {
+			t.Fatal(err)
+		}
+		frags = append(frags, f)
+	}
+	gapSeq := (peer.seq + 1) & 4095
+	for i := 1; i < len(frags); i++ {
+		seq := (peer.seq + 1 + uint16(i)) & 4095
+		_, _, _, err := c.Handle(FSDPPacket{
+			Seq:     seq,
+			Ack:     peer.ack,
+			Type:    Data,
+			Window:  255,
+			Payload: frags[i],
+		})
+		if err != nil {
+			t.Fatalf("out-of-order pkt %d failed: %v", i, err)
+		}
+	}
+	// Now deliver the missing contiguous packet at gapSeq (distance == 1) — MUST NOT drop!
+	out, rpcs, closed, err := c.Handle(FSDPPacket{
+		Seq:     gapSeq,
+		Ack:     peer.ack,
+		Type:    Data,
+		Window:  255,
+		Payload: frags[0],
+	})
+	if err != nil || closed {
+		t.Fatalf("contiguous gap-filler packet rejected under full reorder buffer: closed=%v err=%v", closed, err)
+	}
+	if len(out) == 0 || out[0].Type != ACK || len(rpcs) != 1 || rpcs[0].ID != 1103 {
+		t.Fatalf("expected ACK + decoded RPC after draining reorder buffer, got out=%+v rpcs=%d", out, len(rpcs))
+	}
+	wantAck := (peer.seq + uint16(len(frags))) & 4095
+	if out[0].Ack != wantAck {
+		t.Fatalf("reorder buffer did not drain: ack=%d want=%d", out[0].Ack, wantAck)
+	}
+
+	// 2. Heartbeat packet carrying cumulative Ack MUST retire in-flight packets and flush queued ones.
+	c2 := NewFSDPConn(300)
+	peer2 := &fsdpPeer{seq: 400}
+	peer2.open(t, c2)
+	c2.mu.Lock()
+	c2.peerCapacity = 1024
+	c2.mu.Unlock()
+	sent, err := c2.SendRPC(RPC{ID: 0, Correlation: 12, Body: bytes.Repeat([]byte{0x55}, 2500)})
+	if err != nil || len(sent) != 1 {
+		t.Fatalf("initial SendRPC: len=%d err=%v", len(sent), err)
+	}
+	out2, _, closed2, err2 := c2.Handle(FSDPPacket{
+		Seq:    peer2.seq,
+		Ack:    sent[0].Seq,
+		Type:   Heartbeat,
+		Window: 255,
+	})
+	if err2 != nil || closed2 || len(out2) == 0 {
+		t.Fatalf("Heartbeat Ack failed to flush queued packets: out=%+v closed=%v err=%v", out2, closed2, err2)
+	}
+}
