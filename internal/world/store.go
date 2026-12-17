@@ -60,16 +60,16 @@ func sliceToStringSet(xs []string) map[string]bool {
 }
 
 type persistedState struct {
-	Version           int                         `json:"version"`
-	WorldEpoch        string                      `json:"world_epoch"`
-	NextPlayer        uint32                      `json:"next_player"`
-	NextTeam          uint32                      `json:"next_team"`
-	NextUGC           uint64                      `json:"next_ugc,omitempty"`
-	NextHeadline      uint64                      `json:"next_headline,omitempty"`
-	NextItemID        uint64                      `json:"next_item_id,omitempty"`
-	NextKeyItemSerial uint64                      `json:"next_key_item_serial,omitempty"`
-	NextJunkLineupID  uint32                      `json:"next_junk_lineup_id,omitempty"`
-	NextNoticeID      uint32                      `json:"next_notice_id,omitempty"`
+	Version              int                         `json:"version"`
+	WorldEpoch           string                      `json:"world_epoch"`
+	NextPlayer           uint32                      `json:"next_player"`
+	NextTeam             uint32                      `json:"next_team"`
+	NextUGC              uint64                      `json:"next_ugc,omitempty"`
+	NextHeadline         uint64                      `json:"next_headline,omitempty"`
+	NextItemID           uint64                      `json:"next_item_id,omitempty"`
+	NextKeyItemSerial    uint64                      `json:"next_key_item_serial,omitempty"`
+	NextJunkLineupID     uint32                      `json:"next_junk_lineup_id,omitempty"`
+	NextNoticeID         uint32                      `json:"next_notice_id,omitempty"`
 	Season               SeasonState                 `json:"season"`
 	HallOfFame           []SeasonRecord              `json:"hall_of_fame,omitempty"`
 	BossOverride         BossOverride                `json:"boss_override,omitempty"`
@@ -78,13 +78,13 @@ type persistedState struct {
 	AutoResetTerritories *bool                       `json:"auto_reset_territories,omitempty"`
 	SeasonDays           *int                        `json:"season_days,omitempty"`
 	Players              map[string]persistedPlayer  `json:"players"`
-	Teams             map[uint32]TeamInfo         `json:"teams"`
-	TeamExtras        map[uint32]teamExtra        `json:"team_extras,omitempty"`
-	UGCOwners         map[uint64]uint32           `json:"ugc_owners,omitempty"`
-	MercProfiles      map[uint32]mercenaryProfile `json:"merc_profiles,omitempty"`
-	Territories       map[uint32]TerritoryBlock   `json:"territories,omitempty"`
-	Headlines         []HeadlineEvent             `json:"headlines,omitempty"`
-	JunkPool          []JunkListing               `json:"junk_pool,omitempty"`
+	Teams                map[uint32]TeamInfo         `json:"teams"`
+	TeamExtras           map[uint32]teamExtra        `json:"team_extras,omitempty"`
+	UGCOwners            map[uint64]uint32           `json:"ugc_owners,omitempty"`
+	MercProfiles         map[uint32]mercenaryProfile `json:"merc_profiles,omitempty"`
+	Territories          map[uint32]TerritoryBlock   `json:"territories,omitempty"`
+	Headlines            []HeadlineEvent             `json:"headlines,omitempty"`
+	JunkPool             []JunkListing               `json:"junk_pool,omitempty"`
 }
 
 type worldStore struct {
@@ -382,16 +382,16 @@ func writeFileAtomicSync(dir, name string, data []byte, perm os.FileMode) error 
 // snapshotPersistedStateLocked must be called under s.mu.
 func (s *Server) snapshotPersistedStateLocked() persistedState {
 	ps := persistedState{
-		Version:           stateFileVersion,
-		WorldEpoch:        s.worldEpoch,
-		NextPlayer:        s.nextPlayer,
-		NextTeam:          s.nextTeam,
-		NextUGC:           s.nextUGC,
-		NextHeadline:      s.nextHeadline,
-		NextItemID:        s.nextItemID,
-		NextKeyItemSerial: s.nextKeyItemSerial,
-		NextJunkLineupID:  s.nextJunkLineupID,
-		NextNoticeID:      s.nextNoticeID,
+		Version:              stateFileVersion,
+		WorldEpoch:           s.worldEpoch,
+		NextPlayer:           s.nextPlayer,
+		NextTeam:             s.nextTeam,
+		NextUGC:              s.nextUGC,
+		NextHeadline:         s.nextHeadline,
+		NextItemID:           s.nextItemID,
+		NextKeyItemSerial:    s.nextKeyItemSerial,
+		NextJunkLineupID:     s.nextJunkLineupID,
+		NextNoticeID:         s.nextNoticeID,
 		Season:               s.season,
 		HallOfFame:           append([]SeasonRecord(nil), s.hallOfFame...),
 		BossOverride:         s.bossOverride,
@@ -400,13 +400,13 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 		AutoResetTerritories: cloneBoolPtr(s.overrideAutoResetTerritories),
 		SeasonDays:           cloneIntPtr(s.overrideSeasonDays),
 		Players:              make(map[string]persistedPlayer, len(s.players)),
-		Teams:             make(map[uint32]TeamInfo, len(s.teams)),
-		TeamExtras:        make(map[uint32]teamExtra, len(s.teamExtras)),
-		UGCOwners:         make(map[uint64]uint32, len(s.ugcOwners)),
-		MercProfiles:      make(map[uint32]mercenaryProfile, len(s.mercProfiles)),
-		Territories:       make(map[uint32]TerritoryBlock, len(s.territories)),
-		Headlines:         append([]HeadlineEvent(nil), s.headlines...),
-		JunkPool:          cloneJunkPool(s.junkPool),
+		Teams:                make(map[uint32]TeamInfo, len(s.teams)),
+		TeamExtras:           make(map[uint32]teamExtra, len(s.teamExtras)),
+		UGCOwners:            make(map[uint64]uint32, len(s.ugcOwners)),
+		MercProfiles:         make(map[uint32]mercenaryProfile, len(s.mercProfiles)),
+		Territories:          make(map[uint32]TerritoryBlock, len(s.territories)),
+		Headlines:            append([]HeadlineEvent(nil), s.headlines...),
+		JunkPool:             cloneJunkPool(s.junkPool),
 	}
 	for k, p := range s.players {
 		info := playerUserInfoLocked(p)

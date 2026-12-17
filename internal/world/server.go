@@ -155,51 +155,51 @@ type player struct {
 	notices             []PlayerNotice
 }
 type Server struct {
-	cfg                  Config
-	mu                    sync.Mutex
-	persistMu             sync.Mutex
-	flushMu               sync.Mutex // serializes whole flush passes (persist loop vs snapshot quiesce)
-	rolloverMu            sync.Mutex // serializes transactional season rollover backup+advance
-	stateGen              uint64
-	lastWrittenGen        uint64
-	blobGen               uint64
-	persistDirty          bool
-	pendingBlobs          map[blobKey]blobWriteOp
-	inflightBlobs         map[blobKey]blobWriteOp
-	lastPersistErr        string
-	lastRolloverBackupErr string
-	finalPersistErr       error
-	persistWake          chan struct{}
-	persistStop          chan struct{}
-	pwFails              map[pwFailKey]*pwFailBucket
-	pwOpLimits           map[uint32]*pwFailBucket
-	mercMsgCooldown      map[mercMsgKey]time.Time
-	store                *worldStore
-	worldEpoch           string
-	season               SeasonState
-	hallOfFame           []SeasonRecord
-	gate                 net.Listener
-	game                 *net.UDPConn
-	started, closed      bool
-	connections          map[net.Conn]string
-	gateConnsByIP        map[string]int
-	gateAcceptLimits     map[string]*gateAcceptBucket
-	gateRSASem           chan struct{}
-	sessions             map[uint64]*session
-	sessionsByIP         map[string]int
-	players              map[string]*player
-	playersByID          map[uint32]*player
-	teams                map[uint32]TeamInfo
-	teamExtras           map[uint32]*teamExtra
-	ugcOwners            map[uint64]uint32
-	ugcMemBlobs          map[uint64][]byte
-	mercenaries          map[uint32]*mercenaryListing
-	mercProfiles         map[uint32]*mercenaryProfile
-	gameSessions         map[uint64]*gameSession
-	battleSessions       map[uint64]*battleSession
-	matchingSessions     map[uint64]*matchingSession
-	territories          map[uint32]*TerritoryBlock
-	landMemBlobs         map[uint32][]byte
+	cfg                          Config
+	mu                           sync.Mutex
+	persistMu                    sync.Mutex
+	flushMu                      sync.Mutex // serializes whole flush passes (persist loop vs snapshot quiesce)
+	rolloverMu                   sync.Mutex // serializes transactional season rollover backup+advance
+	stateGen                     uint64
+	lastWrittenGen               uint64
+	blobGen                      uint64
+	persistDirty                 bool
+	pendingBlobs                 map[blobKey]blobWriteOp
+	inflightBlobs                map[blobKey]blobWriteOp
+	lastPersistErr               string
+	lastRolloverBackupErr        string
+	finalPersistErr              error
+	persistWake                  chan struct{}
+	persistStop                  chan struct{}
+	pwFails                      map[pwFailKey]*pwFailBucket
+	pwOpLimits                   map[uint32]*pwFailBucket
+	mercMsgCooldown              map[mercMsgKey]time.Time
+	store                        *worldStore
+	worldEpoch                   string
+	season                       SeasonState
+	hallOfFame                   []SeasonRecord
+	gate                         net.Listener
+	game                         *net.UDPConn
+	started, closed              bool
+	connections                  map[net.Conn]string
+	gateConnsByIP                map[string]int
+	gateAcceptLimits             map[string]*gateAcceptBucket
+	gateRSASem                   chan struct{}
+	sessions                     map[uint64]*session
+	sessionsByIP                 map[string]int
+	players                      map[string]*player
+	playersByID                  map[uint32]*player
+	teams                        map[uint32]TeamInfo
+	teamExtras                   map[uint32]*teamExtra
+	ugcOwners                    map[uint64]uint32
+	ugcMemBlobs                  map[uint64][]byte
+	mercenaries                  map[uint32]*mercenaryListing
+	mercProfiles                 map[uint32]*mercenaryProfile
+	gameSessions                 map[uint64]*gameSession
+	battleSessions               map[uint64]*battleSession
+	matchingSessions             map[uint64]*matchingSession
+	territories                  map[uint32]*TerritoryBlock
+	landMemBlobs                 map[uint32][]byte
 	arbitrations                 map[uint64]*arbitrationSession
 	arbResults                   map[uint64]*arbitrationResultSlot
 	normalSortieReceipts         map[normalSortieReceiptKey]*normalSortieReceipt
@@ -210,17 +210,17 @@ type Server struct {
 	overridePublishBossMissions  *bool
 	overrideAutoResetTerritories *bool
 	overrideSeasonDays           *int
-	shopCatalog          *compiledShopCatalog
-	junkPool             []JunkListing
-	nextPlayer, nextTeam uint32
-	nextUGC              uint64
-	nextHeadline         uint64
-	nextItemID           uint64
-	nextKeyItemSerial    uint64
-	nextJunkLineupID     uint32
-	nextNoticeID         uint32
-	ioWG                 sync.WaitGroup
-	persistWG            sync.WaitGroup
+	shopCatalog                  *compiledShopCatalog
+	junkPool                     []JunkListing
+	nextPlayer, nextTeam         uint32
+	nextUGC                      uint64
+	nextHeadline                 uint64
+	nextItemID                   uint64
+	nextKeyItemSerial            uint64
+	nextJunkLineupID             uint32
+	nextNoticeID                 uint32
+	ioWG                         sync.WaitGroup
+	persistWG                    sync.WaitGroup
 }
 
 func New(cfg Config) (*Server, error) {
@@ -295,39 +295,39 @@ func New(cfg Config) (*Server, error) {
 		rsaSlots = 2
 	}
 	srv := &Server{
-		cfg:              cfg,
-		store:            st,
-		shopCatalog:      compiledCatalog,
-		worldEpoch:       newWorldEpoch(),
-		season:           defaultSeason(time.Now().UTC(), cfg.SeasonDays),
-		pendingBlobs:     make(map[blobKey]blobWriteOp),
-		inflightBlobs:    make(map[blobKey]blobWriteOp),
-		connections:      make(map[net.Conn]string),
-		gateConnsByIP:    make(map[string]int),
-		gateAcceptLimits: make(map[string]*gateAcceptBucket),
-		gateRSASem:       make(chan struct{}, rsaSlots),
-		sessions:         make(map[uint64]*session),
-		sessionsByIP:     make(map[string]int),
-		players:          make(map[string]*player),
-		playersByID:      make(map[uint32]*player),
-		teams:            make(map[uint32]TeamInfo),
-		teamExtras:       make(map[uint32]*teamExtra),
-		ugcOwners:        make(map[uint64]uint32),
-		ugcMemBlobs:      make(map[uint64][]byte),
-		mercenaries:      make(map[uint32]*mercenaryListing),
-		mercProfiles:     make(map[uint32]*mercenaryProfile),
-		gameSessions:     make(map[uint64]*gameSession),
-		battleSessions:   make(map[uint64]*battleSession),
-		matchingSessions: make(map[uint64]*matchingSession),
-		territories:      make(map[uint32]*TerritoryBlock),
-		landMemBlobs:     make(map[uint32][]byte),
+		cfg:                  cfg,
+		store:                st,
+		shopCatalog:          compiledCatalog,
+		worldEpoch:           newWorldEpoch(),
+		season:               defaultSeason(time.Now().UTC(), cfg.SeasonDays),
+		pendingBlobs:         make(map[blobKey]blobWriteOp),
+		inflightBlobs:        make(map[blobKey]blobWriteOp),
+		connections:          make(map[net.Conn]string),
+		gateConnsByIP:        make(map[string]int),
+		gateAcceptLimits:     make(map[string]*gateAcceptBucket),
+		gateRSASem:           make(chan struct{}, rsaSlots),
+		sessions:             make(map[uint64]*session),
+		sessionsByIP:         make(map[string]int),
+		players:              make(map[string]*player),
+		playersByID:          make(map[uint32]*player),
+		teams:                make(map[uint32]TeamInfo),
+		teamExtras:           make(map[uint32]*teamExtra),
+		ugcOwners:            make(map[uint64]uint32),
+		ugcMemBlobs:          make(map[uint64][]byte),
+		mercenaries:          make(map[uint32]*mercenaryListing),
+		mercProfiles:         make(map[uint32]*mercenaryProfile),
+		gameSessions:         make(map[uint64]*gameSession),
+		battleSessions:       make(map[uint64]*battleSession),
+		matchingSessions:     make(map[uint64]*matchingSession),
+		territories:          make(map[uint32]*TerritoryBlock),
+		landMemBlobs:         make(map[uint32][]byte),
 		arbitrations:         make(map[uint64]*arbitrationSession),
 		arbResults:           make(map[uint64]*arbitrationResultSlot),
 		normalSortieReceipts: make(map[normalSortieReceiptKey]*normalSortieReceipt),
 		gameSessionReceipts:  make(map[gameSessionSortieKey]*normalSortieReceipt),
-		pwFails:          make(map[pwFailKey]*pwFailBucket),
-		pwOpLimits:       make(map[uint32]*pwFailBucket),
-		mercMsgCooldown:  make(map[mercMsgKey]time.Time),
+		pwFails:              make(map[pwFailKey]*pwFailBucket),
+		pwOpLimits:           make(map[uint32]*pwFailBucket),
+		mercMsgCooldown:      make(map[mercMsgKey]time.Time),
 	}
 	if loaded != nil {
 		srv.worldEpoch = loaded.WorldEpoch

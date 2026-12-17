@@ -788,7 +788,7 @@ func TestSlice3DAdminSeasonConflictEscParserStalenessAndLogBridge(t *testing.T) 
 	if !st.promptMode {
 		t.Fatalf("bare ESC should wait briefly in case CSI follows")
 	}
-	if !st.flushPendingEsc(t0.Add(100 * time.Millisecond)) || st.promptMode {
+	if !st.flushPendingEsc(t0.Add(100*time.Millisecond)) || st.promptMode {
 		t.Fatalf("flushing bare ESC after 70ms should cancel prompt: prompt=%v", st.promptMode)
 	}
 	// Split SS3 Up arrow (\x1b O A) works too.

@@ -519,6 +519,7 @@ func (c *FSDPConn) IsPlausibleRoamPacket(p FSDPPacket, crossIP bool) bool {
 		return false
 	}
 }
+
 // AvailableSendSlots returns how many more FSDP packets can currently be enqueued
 // without hitting the 1024-packet outbound queue limit.
 func (c *FSDPConn) AvailableSendSlots() int {
