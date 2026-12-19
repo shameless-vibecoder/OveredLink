@@ -162,8 +162,13 @@ func (db *rpcnDB) backupBeforeMutate(ctx context.Context) (string, error) {
 	}
 	bakDir := filepath.Join(filepath.Dir(db.path), "backups")
 	if err := os.MkdirAll(bakDir, 0700); err != nil {
-		// Fallback to OS temp if DB dir is read-only to current user.
-		bakDir = os.TempDir()
+		// Fallback to a private 0700 temp directory if DB dir is read-only to current user.
+		tmpDir, terr := os.MkdirTemp("", "overedlink-rpcn-bak-*")
+		if terr != nil {
+			return "", fmt.Errorf("create private backup temp dir: %w", terr)
+		}
+		_ = os.Chmod(tmpDir, 0700)
+		bakDir = tmpDir
 	}
 	var rnd [4]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
@@ -336,7 +341,10 @@ func (db *rpcnDB) ListUsers(ctx context.Context, query string, limit int) ([]RPC
 	}
 	where := ""
 	if query != "" {
-		where = fmt.Sprintf("WHERE LOWER(u.%s) LIKE '%%%s%%'", sc.ucol, strings.ToLower(query))
+		esc := strings.ReplaceAll(strings.ToLower(query), `\`, `\\`)
+		esc = strings.ReplaceAll(esc, `%`, `\%`)
+		esc = strings.ReplaceAll(esc, `_`, `\_`)
+		where = fmt.Sprintf("WHERE LOWER(u.%s) LIKE '%%%s%%' ESCAPE '\\'", sc.ucol, esc)
 	}
 	q := fmt.Sprintf("SELECT u.%s AS username, %s AS verified, %s AS banned %s %s ORDER BY LOWER(u.%s) ASC LIMIT %d;",
 		sc.ucol, verExpr, banExpr, fromClause, where, sc.ucol, limit)

@@ -240,6 +240,9 @@ func UnmarshalProto(b []byte, message any) error {
 			if f.Wire == 2 && (elem.Kind() == reflect.Uint32 || elem.Kind() == reflect.Uint64) {
 				data := f.Bytes
 				for len(data) > 0 {
+					if dst.Len() >= maxProtoFields {
+						return fmt.Errorf("too many packed repeated elements")
+					}
 					x, n := binary.Uvarint(data)
 					if n <= 0 {
 						return fmt.Errorf("invalid packed varint")

@@ -844,11 +844,14 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return marshalOK(BlockLandData{F1: []byte{}}), false, true
 		}
 		blob := s.landMemBlobs[b.ID]
-		if len(blob) == 0 {
+		if len(blob) == 0 && b.HasCustomDefense {
 			bid := b.ID
+			genBefore := s.blobGen
 			blob = s.loadBlobWhileUnlocking("land", bid, maxLandDataBytes)
-			if len(blob) > 0 {
-				s.landMemBlobs[bid] = bytes.Clone(blob)
+			if len(blob) > 0 && s.blobGen == genBefore {
+				if curBlk := s.territories[bid]; curBlk != nil && curBlk.HasCustomDefense && len(s.landMemBlobs[bid]) == 0 {
+					s.landMemBlobs[bid] = bytes.Clone(blob)
+				}
 			}
 		}
 		return marshalOK(BlockLandData{F1: nonNilBytes(blob)}), false, true
@@ -1265,6 +1268,36 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				s.cfg.Logger.Printf("RPC 1083 reject: block %d locked by team %d arb=%d (caller=%d)", b.ID, b.LockedByTeamID, b.LockedByArbKey, callerTeam)
 				return rpcError(), false, true
 			}
+			// Prevent a single player or team from locking all Conquest territories at once:
+			// release any prior unstarted prepare owned by caller, cap active attacker locks
+			// at 1 per player and 2 per team.
+			playerActiveAtt := 0
+			teamActiveAtt := 0
+			for ak, existing := range s.arbitrations {
+				if !existing.isAttacker || !existing.locked {
+					continue
+				}
+				if existing.ownerPlayerID == p.info.F1 && !existing.started {
+					if eb := s.territories[existing.blockID]; eb != nil && eb.LockedByArbKey == ak {
+						eb.LockedByTeamID = 0
+						eb.LockedByArbKey = 0
+						eb.LockExpiresUnix = 0
+					}
+					delete(s.arbitrations, ak)
+					continue
+				}
+				if existing.ownerPlayerID == p.info.F1 {
+					playerActiveAtt++
+				}
+				if existing.attackerTeamID == callerTeam {
+					teamActiveAtt++
+				}
+			}
+			if playerActiveAtt >= 1 || teamActiveAtt >= 2 {
+				s.cfg.Logger.Printf("RPC 1083 reject: attacker lock cap reached (pid=%d team=%d playerAtt=%d teamAtt=%d)",
+					p.info.F1, callerTeam, playerActiveAtt, teamActiveAtt)
+				return rpcError(), false, true
+			}
 			attackerID = callerTeam
 			defenderID = b.OwnerTeamID
 			locked = true
@@ -1418,18 +1451,23 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			if a == nil {
 				continue
 			}
+			wasStarted := a.started
 			a.started = true
 			if a.startedAt.IsZero() {
 				a.startedAt = now
 			}
-			a.expiresAt = now.Add(arbitrationSessionTTL)
-			if a.isAttacker && a.locked {
-				if b := s.territories[a.blockID]; b != nil &&
-					(b.LockedByTeamID == 0 || now.Unix() >= b.LockExpiresUnix ||
-						(b.LockedByTeamID == a.attackerTeamID && (b.LockedByArbKey == 0 || b.LockedByArbKey == a.key))) {
-					b.LockedByTeamID = a.attackerTeamID
-					b.LockedByArbKey = a.key
-					b.LockExpiresUnix = a.expiresAt.Unix()
+			// Only extend arbitration & territory lock TTL on the initial false->true start
+			// transition; repeat RPC 1085 calls stay idempotent without extending locks forever.
+			if !wasStarted {
+				a.expiresAt = now.Add(arbitrationSessionTTL)
+				if a.isAttacker && a.locked {
+					if b := s.territories[a.blockID]; b != nil &&
+						(b.LockedByTeamID == 0 || now.Unix() >= b.LockExpiresUnix ||
+							(b.LockedByTeamID == a.attackerTeamID && (b.LockedByArbKey == 0 || b.LockedByArbKey == a.key))) {
+						b.LockedByTeamID = a.attackerTeamID
+						b.LockedByArbKey = a.key
+						b.LockExpiresUnix = a.expiresAt.Unix()
+					}
 				}
 			}
 			s.consumeMatchingSessionsForBattleLocked(a.blockID, a.attackerTeamID, a.defenderTeamID, a.ownerPlayerID)
@@ -1570,14 +1608,35 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		prevNextNotice := s.nextNoticeID
 		dirty := false
 
-		// Snapshot every participating player (and their team) up front so persist failure rolls back cleanly.
+		if s.cfg.MinNormalBattleInterval > 0 && !p.lastNormalSortieAt.IsZero() && now.Sub(p.lastNormalSortieAt) < s.cfg.MinNormalBattleInterval {
+			return rpcError(), false, true
+		}
+		// Authorize which non-caller participants may receive server-side state mutations
+		// (Au, weapon growth, mission/subquest rewards): only the caller, teammates on the
+		// caller's team, or a registered mercenary in a mercenary slot (F4 == 2).
+		canMutateParticipant := func(member *player, pp BattleNormalInfoPerPlayer) bool {
+			if member == nil {
+				return false
+			}
+			if member == p {
+				return true
+			}
+			if p.info.F3 != 0 && member.info.F3 == p.info.F3 {
+				return true
+			}
+			if pp.F4 == 2 && (s.mercenaries[member.info.F1] != nil || s.mercProfiles[member.info.F1] != nil) {
+				return true
+			}
+			return false
+		}
+		// Snapshot every authorized participating player (and their team) up front so persist failure rolls back cleanly.
 		memberList := make([]*player, 0, len(participants))
 		for _, pp := range participants {
 			member := s.playersByID[pp.F1]
 			if member == nil && pp.F1 == p.info.F1 {
 				member = p
 			}
-			if member != nil && !backedUp[member.info.F1] {
+			if canMutateParticipant(member, pp) && !backedUp[member.info.F1] {
 				backedUp[member.info.F1] = true
 				memberList = append(memberList, member)
 				backups = append(backups, participantBackup{
@@ -1613,6 +1672,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			if member == nil && pp.F1 == p.info.F1 {
 				member = p
 			}
+			authorizedMember := canMutateParticipant(member, pp)
 			repair := min(uint64(pp.F2), maxMissionExpense)
 			ammo := min(pp.F3, maxMissionExpense)
 			netDelta := int64(grossShare) - int64(repair+ammo)
@@ -1623,6 +1683,9 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			}
 			// Never allow another sortie host to drain a non-caller's balance via spoofed expenses.
 			if member != nil && member != p && netDelta < 0 {
+				netDelta = 0
+			}
+			if !authorizedMember {
 				netDelta = 0
 			}
 			teamID := p.info.F3
@@ -1640,24 +1703,26 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 						prevTeamLvByTeam[teamID] = prevTeamLv
 					}
 				}
-				prevMoney, prevF11 := member.money, member.info.F11
-				_ = addPlayerMoneyLocked(member, netDelta)
-				if member.money != prevMoney || member.info.F11 != prevF11 {
-					dirty = true
-				}
-				if q.F2.F3 == 1 {
-					if teamID != 0 {
-						baseTeamPts = s.missionBaseTeamPointsLocked(q.F2.F5)
-						if baseTeamPts > 0 && !awardedBaseTeam[teamID] {
-							awardedBaseTeam[teamID] = true
-							s.addTeamPointsLocked(teamID, uint64(baseTeamPts), now)
-							dirty = true
-						}
-					}
-					if got, sqPts, changed := s.grantMissionAndSubQuestRewardsLocked(member, q.F2.F5, q.F2.F11, now); changed {
+				if authorizedMember {
+					prevMoney, prevF11 := member.money, member.info.F11
+					_ = addPlayerMoneyLocked(member, netDelta)
+					if member.money != prevMoney || member.info.F11 != prevF11 {
 						dirty = true
-						integrated = got
-						bonusTeamPts = sqPts
+					}
+					if q.F2.F3 == 1 {
+						if teamID != 0 {
+							baseTeamPts = s.missionBaseTeamPointsLocked(q.F2.F5)
+							if baseTeamPts > 0 && !awardedBaseTeam[teamID] {
+								awardedBaseTeam[teamID] = true
+								s.addTeamPointsLocked(teamID, uint64(baseTeamPts), now)
+								dirty = true
+							}
+						}
+						if got, sqPts, changed := s.grantMissionAndSubQuestRewardsLocked(member, q.F2.F5, q.F2.F11, now); changed {
+							dirty = true
+							integrated = got
+							bonusTeamPts = sqPts
+						}
 					}
 				}
 			}
@@ -1714,6 +1779,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				return rpcError(), false, true
 			}
 		}
+		p.lastNormalSortieAt = now
 		resMsg := BattleNormalResult{F1: rewards}
 		if corrKey.sessionID != 0 && corrKey.correlation != 0 {
 			if len(s.normalSortieReceipts) >= 512 {
@@ -2631,6 +2697,17 @@ func (s *Server) AdminDeleteTeam(teamID uint32) error {
 	}
 	delete(s.teams, teamID)
 	delete(s.teamExtras, teamID)
+	s.queueDeleteBlobLocked("team_emblems", teamID)
+	for ak, a := range s.arbitrations {
+		if !a.started && (a.attackerTeamID == teamID || a.defenderTeamID == teamID) {
+			delete(s.arbitrations, ak)
+		}
+	}
+	for mid, ms := range s.matchingSessions {
+		if ms.teamID == teamID {
+			delete(s.matchingSessions, mid)
+		}
+	}
 	for _, p := range s.players {
 		if p.info.F3 == teamID {
 			p.info.F3 = 0
@@ -2757,7 +2834,8 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 		}
 	}
 
-	if destFile == "" {
+	autoDefaultDest := destFile == ""
+	if autoDefaultDest {
 		if dataDir == "" {
 			return "", errors.New("world server is running in memory-only mode; specify a backup file path")
 		}
@@ -2777,7 +2855,8 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 				break
 			}
 		}
-		if destFile == "" {
+		autoDefaultDest := destFile == ""
+		if autoDefaultDest {
 			return "", errors.New("could not pick a free world backup filename")
 		}
 	} else {
@@ -2798,7 +2877,49 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 	if err := writeFileAtomicSync(filepath.Dir(destFile), filepath.Base(destFile), raw, 0600); err != nil {
 		return "", err
 	}
+	if autoDefaultDest {
+		pruneWorldStateBackups(filepath.Dir(destFile), 16)
+	}
 	return destFile, nil
+}
+
+func pruneWorldStateBackups(dir string, keep int) {
+	if dir == "" || keep <= 0 {
+		return
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path string
+		mod  time.Time
+	}
+	var matched []item
+	for _, e := range ents {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "world_state_") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+			matched = append(matched, item{path: filepath.Join(dir, name), mod: info.ModTime()})
+		}
+	}
+	if len(matched) <= keep {
+		return
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if !matched[i].mod.Equal(matched[j].mod) {
+			return matched[i].mod.After(matched[j].mod)
+		}
+		return matched[i].path > matched[j].path
+	})
+	for _, m := range matched[keep:] {
+		_ = os.Remove(m.path)
+	}
 }
 
 // AdminBackupVerified writes a complete world backup (state JSON + defense land blobs)

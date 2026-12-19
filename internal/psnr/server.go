@@ -67,6 +67,8 @@ type client struct {
 	udp         *net.UDPAddr
 	bcastAt     time.Time
 	bcastBytes  int
+	inviteAt    time.Time
+	inviteCount int
 	region      location
 	rooms       map[uint64]uint16
 }
@@ -190,7 +192,15 @@ func New(cfg Config) (*Server, error) {
 }
 func (s *Server) key(ip net.IP) [32]byte {
 	h := hmac.New(sha256.New, s.salt[:])
-	h.Write([]byte(ip.String()))
+	if v4 := ip.To4(); v4 != nil {
+		h.Write([]byte(v4.String()))
+	} else if v16 := ip.To16(); v16 != nil {
+		// Mask IPv6 addresses to /64 so rotating within a single /64 prefix
+		// cannot bypass per-IP auth/HTTP/relay rate limits.
+		h.Write([]byte(v16.Mask(net.CIDRMask(64, 128)).String()))
+	} else {
+		h.Write([]byte(ip.String()))
+	}
 	var k [32]byte
 	copy(k[:], h.Sum(nil))
 	return k

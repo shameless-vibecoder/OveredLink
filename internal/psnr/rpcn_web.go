@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -157,24 +158,90 @@ type rpcnAuthBucket struct {
 }
 
 type rpcnWebStore struct {
-	mu           sync.Mutex
-	sessions     map[string]rpcnWebSession
-	limits       map[[32]byte]*rpcnAuthBucket
-	userLimits   map[string]*rpcnAuthBucket
-	loginFails   map[string]*rpcnAuthBucket
-	lastIPSweep  time.Time
-	lastUsrSweep time.Time
-	dialSem      chan struct{}
+	mu            sync.Mutex
+	sessions      map[string]rpcnWebSession
+	limits        map[[32]byte]*rpcnAuthBucket
+	userLimits    map[string]*rpcnAuthBucket
+	loginFails    map[string]*rpcnAuthBucket
+	resetCooldown map[string]time.Time
+	lastIPSweep   time.Time
+	lastUsrSweep  time.Time
+	dialSem       chan struct{}
+	kdfSem        chan struct{}
 }
 
 func newRPCNWebStore() *rpcnWebStore {
-	return &rpcnWebStore{
-		sessions:   make(map[string]rpcnWebSession),
-		limits:     make(map[[32]byte]*rpcnAuthBucket),
-		userLimits: make(map[string]*rpcnAuthBucket),
-		loginFails: make(map[string]*rpcnAuthBucket),
-		dialSem:    make(chan struct{}, rpcnMaxInflightDials),
+	kdfConc := runtime.NumCPU() / 2
+	if kdfConc < 1 {
+		kdfConc = 1
 	}
+	if kdfConc > 4 {
+		kdfConc = 4
+	}
+	return &rpcnWebStore{
+		sessions:      make(map[string]rpcnWebSession),
+		limits:        make(map[[32]byte]*rpcnAuthBucket),
+		userLimits:    make(map[string]*rpcnAuthBucket),
+		loginFails:    make(map[string]*rpcnAuthBucket),
+		resetCooldown: make(map[string]time.Time),
+		dialSem:       make(chan struct{}, rpcnMaxInflightDials),
+		kdfSem:        make(chan struct{}, kdfConc),
+	}
+}
+
+const rpcnResetSaveCooldown = 5 * time.Minute
+
+func (st *rpcnWebStore) allowResetSave(username string) bool {
+	u := strings.ToLower(strings.TrimSpace(username))
+	if u == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := time.Now()
+	if prev, ok := st.resetCooldown[u]; ok && now.Sub(prev) < rpcnResetSaveCooldown {
+		return false
+	}
+	if len(st.resetCooldown) >= rpcnMaxLimitEntries {
+		for k, v := range st.resetCooldown {
+			if now.Sub(v) >= rpcnResetSaveCooldown {
+				delete(st.resetCooldown, k)
+			}
+		}
+	}
+	return true
+}
+
+func (st *rpcnWebStore) markResetSave(username string) {
+	u := strings.ToLower(strings.TrimSpace(username))
+	if u == "" {
+		return
+	}
+	st.mu.Lock()
+	st.resetCooldown[u] = time.Now()
+	st.mu.Unlock()
+}
+
+// derivePasswordBounded bounds concurrent 200k-iteration PBKDF2-HMAC-SHA3-256
+// work so web-portal auth bursts cannot starve UDP relay/World loops.
+func (st *rpcnWebStore) derivePasswordBounded(ctx context.Context, password string) (string, bool) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case st.kdfSem <- struct{}{}:
+		defer func() { <-st.kdfSem }()
+		return deriveRPCNPassword(password), true
+	case <-ctx.Done():
+		return "", false
+	case <-timer.C:
+		return "", false
+	}
+}
+
+// isRPCNPasswordFailure returns true only for authentication-failure error codes
+// (excluding 9=needs email token, 6=already signed in, and 24=upstream DB error).
+func isRPCNPasswordFailure(code byte) bool {
+	return code != 0 && code != 9 && code != 6 && code != 24
 }
 
 func (st *rpcnWebStore) allowAuth(key [32]byte) bool {
@@ -1229,7 +1296,11 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts for this account — wait a minute"})
 			return
 		}
-		derivedPass := deriveRPCNPassword(req.Password)
+		derivedPass, ok := s.rpcnWeb.derivePasswordBounded(r.Context(), req.Password)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Authentication service busy — retry in a moment"})
+			return
+		}
 		body, err := rpcnEncodeCStrings(req.Username, derivedPass, req.Username, "https://overed.link/avatar.png", req.Email)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
@@ -1294,7 +1365,11 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			return c, rpcnWebSession{}, 0, ""
 		}
 
-		derivedPass := deriveRPCNPassword(req.Password)
+		derivedPass, ok := s.rpcnWeb.derivePasswordBounded(r.Context(), req.Password)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Authentication service busy — retry in a moment"})
+			return
+		}
 		usedPass := derivedPass
 		code, sess, errStatus, errMsg := attemptLogin(usedPass)
 		if errStatus == 0 && code == 8 && req.Password != derivedPass {
@@ -1316,7 +1391,9 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 				})
 				return
 			}
-			s.rpcnWeb.recordUserFailure(req.Username)
+			if isRPCNPasswordFailure(code) {
+				s.rpcnWeb.recordUserFailure(req.Username)
+			}
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": rpcnErrorText(code)})
 			return
 		}
@@ -1379,11 +1456,19 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter your username and password"})
 			return
 		}
+		if s.rpcnWeb.isUserLocked(req.Username) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many failed attempts — wait a few minutes"})
+			return
+		}
 		if !s.rpcnWeb.allowUser(req.Username) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts — wait a minute"})
 			return
 		}
-		derivedPass := deriveRPCNPassword(req.Password)
+		derivedPass, ok := s.rpcnWeb.derivePasswordBounded(r.Context(), req.Password)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Authentication service busy — retry in a moment"})
+			return
+		}
 		body, err := rpcnEncodeCStrings(req.Username, derivedPass)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
@@ -1402,9 +1487,13 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			}
 		}
 		if code != 0 {
+			if isRPCNPasswordFailure(code) {
+				s.rpcnWeb.recordUserFailure(req.Username)
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": rpcnErrorText(code)})
 			return
 		}
+		s.rpcnWeb.clearUserFailures(req.Username)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Verification code resent to your account email."})
 	})
 
@@ -1466,7 +1555,11 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts — wait a minute"})
 			return
 		}
-		derivedNew := deriveRPCNPassword(req.NewPassword)
+		derivedNew, ok := s.rpcnWeb.derivePasswordBounded(r.Context(), req.NewPassword)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Authentication service busy — retry in a moment"})
+			return
+		}
 		body, err := rpcnEncodeCStrings(req.Username, req.Token, derivedNew)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
@@ -1517,7 +1610,11 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Too many attempts — wait a minute"})
 			return
 		}
-		derivedPass := deriveRPCNPassword(req.Password)
+		derivedPass, ok := s.rpcnWeb.derivePasswordBounded(r.Context(), req.Password)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Authentication service busy — retry in a moment"})
+			return
+		}
 		body, err := rpcnEncodeCStrings(sess.Username, derivedPass)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid characters in request"})
@@ -1712,7 +1809,15 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			}
 			return c, rpcnWebSession{}, 0, ""
 		}
-		derivedPass := deriveRPCNPassword(req.Password)
+		if !s.rpcnWeb.allowResetSave(req.Username) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "World save reset cooldown active — wait 5 minutes between resets"})
+			return
+		}
+		derivedPass, ok := s.rpcnWeb.derivePasswordBounded(r.Context(), req.Password)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Authentication service busy — retry in a moment"})
+			return
+		}
 		code, sess, errStatus, errMsg := attemptAuth(derivedPass)
 		if errStatus == 0 && code == 8 && req.Password != derivedPass {
 			code, sess, errStatus, errMsg = attemptAuth(req.Password)
@@ -1722,7 +1827,7 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			return
 		}
 		if code != 0 {
-			if code != 9 {
+			if isRPCNPasswordFailure(code) {
 				s.rpcnWeb.recordUserFailure(req.Username)
 			}
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": rpcnErrorText(code)})
@@ -1738,6 +1843,8 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		s.rpcnWeb.markResetSave(target)
+		s.rpcnWeb.markResetSave(req.Username)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"result":  res,

@@ -40,41 +40,43 @@ type Config struct {
 	TicketVerifier                    func(ticket []byte) (onlineID string, ok bool)
 	TicketVerifierWithSession         func(ticket, sessionKey []byte) (onlineID string, ok bool)
 	MinArbitrationDuration            time.Duration
+	MinNormalBattleInterval           time.Duration
 	AllowUnverifiedTickets            bool
 	Verbose                           bool
 	Logger                            *log.Logger
 }
 
 const (
-	maxGateConnections      = 128
-	maxGateConnsPerIP       = 8
-	maxGateAcceptsPerMinIP  = 30
-	maxGateRateLimitEntries = 4096
-	maxSessions             = 1024
-	maxSessionsPerIP        = 32
-	maxSessionsPerIdentity  = 2
-	maxPlayers              = 4096
-	maxTeams                = 1024
-	maxSearchTeamResults    = 128
-	maxGateRecordSize       = 8192
-	maxGateTicketSize       = 4096
-	maxUDPDatagramSize      = 2048
-	maxUDPPacketsPerSecSess = 200
-	maxBadCWCPerSecSess     = 100
-	maxRPCsPerSecSession    = 120
-	maxClientMessageSize    = 256 << 10
-	maxPlayerFieldBytes     = 128
-	maxACDataBytes          = 131072
-	unboundSessionTTL       = 30 * time.Second
-	idleSessionTTL          = 5 * time.Minute
-	gateHandshakeTotalLimit = 20 * time.Second
-	gateFirstRecordLimit    = 5 * time.Second
-	gateStageLimit          = 10 * time.Second
-	gateRSAAcquireLimit     = 5 * time.Second
-	maxPlayerMoney          = uint64(999_999_999) // ACV clamp (0x3B9AC9FF in func_001BE260 / func_00FF6AC0)
-	maxMissionGrossReward   = uint64(2_000_000)   // bounds client-reported Story/Order/Boss gross payout
-	maxMissionExpense       = uint64(2_000_000)   // bounds client-reported repair/ammo expenses
-	defaultNormalReward     = uint64(5_000)       // fallback gross reward if BattleNormalInfo.F6 is omitted on a clear
+	maxGateConnections       = 128
+	maxGateConnsPerIP        = 8
+	maxGateAcceptsPerMinIP   = 30
+	maxGateRateLimitEntries  = 4096
+	maxSessions              = 1024
+	maxSessionsPerIP         = 32
+	maxSessionsPerIdentity   = 2
+	maxPlayers               = 4096
+	maxTeams                 = 1024
+	maxSearchTeamResults     = 128
+	maxGateRecordSize        = 8192
+	maxGateTicketSize        = 4096
+	maxUDPDatagramSize       = 2048
+	maxUDPPacketsPerSecSess  = 200
+	maxBadCWCPerSecSess      = 100
+	maxRPCsPerSecSession     = 120
+	maxQueuedSessionRPCBytes = 2 << 20 // cap total buffered RPC payload bytes per session
+	maxClientMessageSize     = 256 << 10
+	maxPlayerFieldBytes      = 128
+	maxACDataBytes           = 131072
+	unboundSessionTTL        = 30 * time.Second
+	idleSessionTTL           = 5 * time.Minute
+	gateHandshakeTotalLimit  = 20 * time.Second
+	gateFirstRecordLimit     = 5 * time.Second
+	gateStageLimit           = 10 * time.Second
+	gateRSAAcquireLimit      = 5 * time.Second
+	maxPlayerMoney           = uint64(999_999_999) // ACV clamp (0x3B9AC9FF in func_001BE260 / func_00FF6AC0)
+	maxMissionGrossReward    = uint64(2_000_000)   // bounds client-reported Story/Order/Boss gross payout
+	maxMissionExpense        = uint64(2_000_000)   // bounds client-reported repair/ammo expenses
+	defaultNormalReward      = uint64(5_000)       // fallback gross reward if BattleNormalInfo.F6 is omitted on a clear
 )
 
 type gateAcceptBucket struct {
@@ -98,38 +100,43 @@ type session struct {
 	rpcWindowCount     int
 	noncePrefix        [3]byte
 	nonceCounter       uint64
-	seenNonces         [1024][11]byte
+	seenNonces         [4096][11]byte
+	seenNonceSet       map[[11]byte]struct{}
 	seenNonceCount     int
 	seenNonceIdx       int
 	rpcQueue           []RPC
+	rpcQueueBytes      int
 	rpcRunning         bool
 	rpcClosing         bool
 }
 
 func (ss *session) hasClientNonce(nonce []byte) bool {
-	if len(nonce) != 11 {
+	if len(nonce) != 11 || ss.seenNonceSet == nil {
 		return false
 	}
 	var cur [11]byte
 	copy(cur[:], nonce)
-	for i := 0; i < ss.seenNonceCount; i++ {
-		if ss.seenNonces[i] == cur {
-			return true
-		}
-	}
-	return false
+	_, ok := ss.seenNonceSet[cur]
+	return ok
 }
 
 func (ss *session) recordClientNonce(nonce []byte) bool {
 	if len(nonce) != 11 {
 		return false
 	}
-	if ss.hasClientNonce(nonce) {
-		return false
+	if ss.seenNonceSet == nil {
+		ss.seenNonceSet = make(map[[11]byte]struct{}, 64)
 	}
 	var cur [11]byte
 	copy(cur[:], nonce)
+	if _, exists := ss.seenNonceSet[cur]; exists {
+		return false
+	}
+	if ss.seenNonceCount >= len(ss.seenNonces) {
+		delete(ss.seenNonceSet, ss.seenNonces[ss.seenNonceIdx])
+	}
 	ss.seenNonces[ss.seenNonceIdx] = cur
+	ss.seenNonceSet[cur] = struct{}{}
 	ss.seenNonceIdx = (ss.seenNonceIdx + 1) % len(ss.seenNonces)
 	if ss.seenNonceCount < len(ss.seenNonces) {
 		ss.seenNonceCount++
@@ -153,6 +160,7 @@ type player struct {
 	bonusInventorySlots uint32
 	claimedRewards      map[string]bool
 	notices             []PlayerNotice
+	lastNormalSortieAt  time.Time
 }
 type Server struct {
 	cfg                          Config
@@ -166,6 +174,7 @@ type Server struct {
 	persistDirty                 bool
 	pendingBlobs                 map[blobKey]blobWriteOp
 	inflightBlobs                map[blobKey]blobWriteOp
+	blobRetryCount               map[blobKey]int
 	lastPersistErr               string
 	lastRolloverBackupErr        string
 	finalPersistErr              error
@@ -1357,8 +1366,10 @@ func (s *Server) handleDatagram(b []byte, peer *net.UDPAddr) {
 	if s.started && !s.closed {
 		const maxQueuedSessionRPCs = maxRPCsPerSecSession
 		for _, req := range requests {
-			if len(ss.rpcQueue) < maxQueuedSessionRPCs {
+			reqBytes := len(req.Body) + 64
+			if len(ss.rpcQueue) < maxQueuedSessionRPCs && ss.rpcQueueBytes+reqBytes <= maxQueuedSessionRPCBytes {
 				ss.rpcQueue = append(ss.rpcQueue, req)
+				ss.rpcQueueBytes += reqBytes
 			} else {
 				// Never silently drop an already-ACKed RPC; fail fast with rpcError so
 				// the client never hangs waiting for a reply to this correlation ID.
@@ -1402,12 +1413,14 @@ func (s *Server) drainSessionRPCs(ss *session) {
 		s.mu.Lock()
 		if s.sessions[ss.id] != ss {
 			ss.rpcQueue = nil
+			ss.rpcQueueBytes = 0
 			ss.rpcRunning = false
 			s.mu.Unlock()
 			return
 		}
 		if len(ss.rpcQueue) == 0 {
 			closing := ss.rpcClosing || s.closed
+			ss.rpcQueueBytes = 0
 			ss.rpcRunning = false
 			if closing {
 				s.deleteSessionLocked(ss.id, ss)
@@ -1417,6 +1430,10 @@ func (s *Server) drainSessionRPCs(ss *session) {
 		}
 		req := ss.rpcQueue[0]
 		ss.rpcQueue = ss.rpcQueue[1:]
+		ss.rpcQueueBytes -= len(req.Body) + 64
+		if ss.rpcQueueBytes < 0 {
+			ss.rpcQueueBytes = 0
+		}
 		s.mu.Unlock()
 		s.runQueuedSessionRPC(ss, req)
 	}

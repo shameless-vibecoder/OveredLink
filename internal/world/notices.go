@@ -284,7 +284,10 @@ func (s *Server) loadWelcomeBannerPNG(id uint32) []byte {
 //   - Live World War Season & Active World Bosses page
 //   - OveredLink World Mode Quick Guide page
 //   - Any optional operator PNG banners placed in <DataDir>/welcome_banners/<id>.png
-func (s *Server) buildWelcomeMessagesLocked(now time.Time) []WelcomeMessageInfo {
+//
+// buildWelcomeMessagesCoreLocked builds the in-memory @Welcome pages (MOTD,
+// schedule, and OveredLink guide) without performing disk I/O under s.mu.
+func (s *Server) buildWelcomeMessagesCoreLocked(now time.Time) []WelcomeMessageInfo {
 	pages := make([]WelcomeMessageInfo, 0, maxWelcomePages)
 
 	// 1. Live Operator MOTD (same announcement shown on overed.link & OveredV Launcher).
@@ -386,55 +389,70 @@ func (s *Server) buildWelcomeMessagesLocked(now time.Time) []WelcomeMessageInfo 
 		F2: truncateUTF16Units(wrapWelcomeBody(guideBody, 76), maxWelcomeBodyUTF16),
 		F3: truncateWelcomeTitleUTF16("WELCOME TO OVEREDLINK"),
 	})
+	return pages
+}
 
-	// 4. Optional operator PNG banners (<DataDir>/welcome_banners/<id>.png with optional <id>.txt).
-	if s.cfg.DataDir != "" && len(pages) < maxWelcomePages {
-		dir := filepath.Join(s.cfg.DataDir, "welcome_banners")
-		if entries, err := os.ReadDir(dir); err == nil {
-			var ids []uint32
-			for _, ent := range entries {
-				name := ent.Name()
-				if !strings.HasSuffix(strings.ToLower(name), ".png") {
-					continue
+// loadOperatorWelcomeBanners reads optional operator PNG banners and .txt
+// sidecars from <DataDir>/welcome_banners without holding s.mu.
+func (s *Server) loadOperatorWelcomeBanners(dataDir string, limit int) []WelcomeMessageInfo {
+	if dataDir == "" || limit <= 0 {
+		return nil
+	}
+	dir := filepath.Join(dataDir, "welcome_banners")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var ids []uint32
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".png") {
+			continue
+		}
+		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		n, err := strconv.ParseUint(stem, 10, 32)
+		if err != nil || n == 0 {
+			continue
+		}
+		ids = append(ids, uint32(n))
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	var out []WelcomeMessageInfo
+	for _, id := range ids {
+		if len(out) >= limit {
+			break
+		}
+		if s.loadWelcomeBannerPNG(id) == nil {
+			continue
+		}
+		title := fmt.Sprintf("SERVER NOTICE #%d", id)
+		body := ""
+		txtPath := filepath.Join(dir, fmt.Sprintf("%d.txt", id))
+		if info, err := os.Lstat(txtPath); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() <= 4096 {
+			if rawTxt, err := os.ReadFile(txtPath); err == nil && utf8.Valid(rawTxt) {
+				lines := strings.SplitN(strings.TrimSpace(string(rawTxt)), "\n", 2)
+				if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
+					title = strings.TrimSpace(lines[0])
 				}
-				stem := strings.TrimSuffix(name, filepath.Ext(name))
-				n, err := strconv.ParseUint(stem, 10, 32)
-				if err != nil || n == 0 {
-					continue
+				if len(lines) > 1 {
+					body = strings.TrimSpace(lines[1])
 				}
-				ids = append(ids, uint32(n))
-			}
-			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-			for _, id := range ids {
-				if len(pages) >= maxWelcomePages {
-					break
-				}
-				if s.loadWelcomeBannerPNG(id) == nil {
-					continue
-				}
-				title := fmt.Sprintf("SERVER NOTICE #%d", id)
-				body := ""
-				txtPath := filepath.Join(dir, fmt.Sprintf("%d.txt", id))
-				if info, err := os.Lstat(txtPath); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() <= 4096 {
-					if rawTxt, err := os.ReadFile(txtPath); err == nil && utf8.Valid(rawTxt) {
-						lines := strings.SplitN(strings.TrimSpace(string(rawTxt)), "\n", 2)
-						if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
-							title = strings.TrimSpace(lines[0])
-						}
-						if len(lines) > 1 {
-							body = strings.TrimSpace(lines[1])
-						}
-					}
-				}
-				pages = append(pages, WelcomeMessageInfo{
-					F1: id,
-					F2: truncateUTF16Units(wrapWelcomeBody(body, 76), maxWelcomeBodyUTF16),
-					F3: truncateWelcomeTitleUTF16(title),
-				})
 			}
 		}
+		out = append(out, WelcomeMessageInfo{
+			F1: id,
+			F2: truncateUTF16Units(wrapWelcomeBody(body, 76), maxWelcomeBodyUTF16),
+			F3: truncateWelcomeTitleUTF16(title),
+		})
 	}
+	return out
+}
 
+func (s *Server) buildWelcomeMessagesLocked(now time.Time) []WelcomeMessageInfo {
+	pages := s.buildWelcomeMessagesCoreLocked(now)
+	if len(pages) < maxWelcomePages && s.cfg.DataDir != "" {
+		pages = append(pages, s.loadOperatorWelcomeBanners(s.cfg.DataDir, maxWelcomePages-len(pages))...)
+	}
 	if len(pages) > maxWelcomePages {
 		pages = pages[:maxWelcomePages]
 	}
@@ -478,7 +496,21 @@ func (s *Server) dispatchNotices(ss *session, r RPC, now time.Time) ([]byte, boo
 		if !decode(&q) {
 			return rpcError(), false, true
 		}
-		return marshalOK(WelcomeMessageInfoList{F1: s.buildWelcomeMessagesLocked(now)}), false, true
+		pages := s.buildWelcomeMessagesCoreLocked(now)
+		dataDir := s.cfg.DataDir
+		if len(pages) < maxWelcomePages && dataDir != "" {
+			var extra []WelcomeMessageInfo
+			func() {
+				s.mu.Unlock()
+				defer s.mu.Lock()
+				extra = s.loadOperatorWelcomeBanners(dataDir, maxWelcomePages-len(pages))
+			}()
+			pages = append(pages, extra...)
+		}
+		if len(pages) > maxWelcomePages {
+			pages = pages[:maxWelcomePages]
+		}
+		return marshalOK(WelcomeMessageInfoList{F1: pages}), false, true
 
 	case 1094: // RequestGetWelcomeMessageImageList -> WelcomeMessageImageList (PNG banners)
 		var q RequestGetWelcomeMessageImageList

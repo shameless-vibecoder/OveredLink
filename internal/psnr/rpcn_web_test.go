@@ -1292,6 +1292,21 @@ func TestRPCNWorldResetSaveEndpoint(t *testing.T) {
 		t.Fatalf("resetCalledWith = %q, want Gilgamesh", resetCalledWith)
 	}
 
+	// Immediate second reset for the same account must be blocked by cooldown (429).
+	if recCool := doReset(map[string]string{
+		"username": "Gilgamesh", "password": rawPass, "confirm_username": "Gilgamesh",
+	}); recCool.Code != http.StatusTooManyRequests {
+		t.Fatalf("repeat reset inside cooldown = %d, want 429 (%s)", recCool.Code, recCool.Body.String())
+	}
+
+	// IPv6 addresses in the same /64 must hash to the same rate-limit key.
+	if srv.key(net.ParseIP("2001:db8:1:2::1")) != srv.key(net.ParseIP("2001:db8:1:2::abcd")) {
+		t.Fatal("IPv6 addresses in the same /64 produced distinct rate-limit keys")
+	}
+	if srv.key(net.ParseIP("2001:db8:1:2::1")) == srv.key(net.ParseIP("2001:db8:1:3::1")) {
+		t.Fatal("IPv6 addresses in distinct /64s collided")
+	}
+
 	// Disabled World Mode returns 503.
 	cfg2 := DefaultConfig()
 	cfg2.DataDir = t.TempDir()

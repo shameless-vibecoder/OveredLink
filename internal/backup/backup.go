@@ -999,11 +999,22 @@ func (m *Manager) cleanStaleTemps() {
 	}
 	cutoff := m.cfg.Now().Add(-staleTmpAge)
 	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), tmpPrefix) {
+		name := e.Name()
+		isSnapTmp := strings.HasPrefix(name, tmpPrefix)
+		isStageTmp := strings.HasPrefix(name, ".tmp-world-stage-")
+		if !isSnapTmp && !isStageTmp {
+			continue
+		}
+		if e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(m.cfg.Dir, e.Name()))
+			p := filepath.Join(m.cfg.Dir, name)
+			if isStageTmp && info.IsDir() {
+				_ = os.RemoveAll(p)
+			} else {
+				_ = os.Remove(p)
+			}
 		}
 	}
 }

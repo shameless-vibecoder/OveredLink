@@ -606,7 +606,8 @@ func TestOfflineSyncAndTeamTrading(t *testing.T) {
 	}
 	var u1 UserInfo
 	_ = UnmarshalProto(ctBody, &u1)
-	if st, _ := callRPCTest(t, srv, "Alpha", 1008, AddTeamMember{F1: u1.F3, F2: []uint32{pid2}}); st != 0 {
+	// Beta joins Alpha's team via Free/Auto join (RPC 1040).
+	if st, _ := callRPCTest(t, srv, "Beta", 1040, RequestJoinTeamForAutoType{F1: pid2, F2: u1.F3}); st != 0 {
 		t.Fatalf("Beta join team failed: %d", st)
 	}
 

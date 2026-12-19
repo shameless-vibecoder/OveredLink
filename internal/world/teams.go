@@ -695,10 +695,16 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		prevTeam := tm
 		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
 		prevExtra := cloneTeamExtra(s.teamExtras[tid])
+		ex := s.teamExtras[tid]
 		added := make([]*player, 0, len(q.F2))
 		for _, pid := range q.F2 {
 			target := s.playersByID[pid]
 			if target == nil || target.info.F3 != 0 {
+				continue
+			}
+			// Require a pending join request from target so a team leader cannot
+			// forcibly conscript arbitrary teamless pilots.
+			if ex == nil || !containsUint32(ex.JoinRequests, pid) {
 				continue
 			}
 			if s.addPlayerToTeamLocked(tid, target) {

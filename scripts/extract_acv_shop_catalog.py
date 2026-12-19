@@ -544,16 +544,46 @@ def extract_rewards_and_unlocks(
     )
 
 
+def find_file_case_insensitive(base_dir: str, rel_parts: tuple[str, ...]) -> str | None:
+    cur = base_dir
+    for part in rel_parts:
+        cand = os.path.join(cur, part)
+        if os.path.exists(cand):
+            cur = cand
+            continue
+        if not os.path.isdir(cur):
+            return None
+        want = part.lower()
+        hit = None
+        for ent in os.listdir(cur):
+            if ent.lower() == want:
+                hit = os.path.join(cur, ent)
+                break
+        if hit is None:
+            return None
+        cur = hit
+    return cur if os.path.isfile(cur) else None
+
+
 def parse_param_rows_with_stride(data: bytes) -> tuple[dict[int, bytes], int]:
     str_off, _short_off, _unk, _ver, row_cnt = struct.unpack(">IHHHH", data[:12])
     rows = parse_param_bytes(data)
     if not rows:
         return {}, 0
-    stride = (rows[1][1] - rows[0][1]) if len(rows) > 1 else (str_off - rows[0][1])
+    if len(rows) > 1:
+        stride = rows[1][1] - rows[0][1]
+    else:
+        end_off = str_off if str_off > rows[0][1] else len(data)
+        stride = end_off - rows[0][1]
+    if stride <= 0:
+        raise ValueError(f"invalid param table stride {stride} (rows={len(rows)}, str_off={str_off})")
     out: dict[int, bytes] = {}
     for rid, doff, _ in rows:
-        if rid > 0 and doff + stride <= len(data):
-            out[rid] = data[doff : doff + stride]
+        if rid <= 0:
+            continue
+        if doff < 0 or doff + stride > len(data):
+            raise ValueError(f"param row {rid} out of bounds (off={doff}, stride={stride}, size={len(data)})")
+        out[rid] = data[doff : doff + stride]
     return out, stride
 
 
@@ -569,41 +599,49 @@ def extract_bullets_and_explodes(
     override base disc tables when --patch-usrdir is provided.
     """
     bullet_tables: dict[str, bytes] = {}
+    known_bullet_names = {fname.lower() for _, fname in BASE_BULLET_FILES}
     explode_bytes: bytes | None = None
 
     for rel_dir, fname in BASE_BULLET_FILES:
-        fp = os.path.join(usrdir, rel_dir, fname)
-        if os.path.isfile(fp):
+        parts = tuple(p for p in rel_dir.replace("\\", "/").split("/") if p) + (fname,)
+        fp = find_file_case_insensitive(usrdir, parts)
+        if fp is not None:
             bullet_tables[fname.lower()] = open(fp, "rb").read()
-    arise_path = os.path.join(usrdir, "bullet", "bulletarise.bin")
-    if os.path.isfile(arise_path):
+    arise_path = find_file_case_insensitive(usrdir, ("bullet", "bulletarise.bin"))
+    if arise_path is not None:
         explode_bytes = open(arise_path, "rb").read()
 
     if patch_usrdir:
-        patch_bnd = os.path.join(patch_usrdir, "bind", "patch.bnd")
-        if os.path.isfile(patch_bnd):
+        patch_bnd = find_file_case_insensitive(patch_usrdir, ("bind", "patch.bnd"))
+        if patch_bnd is not None:
             for name, payload in parse_bnd3(open(patch_bnd, "rb").read()):
                 if name.replace("\\", "/").lower().endswith("regulation.bnd"):
                     for rname, rpayload in parse_bnd3(payload):
                         bn = os.path.basename(rname.replace("\\", "/")).lower()
                         if bn == "bulletarise.bin":
                             explode_bytes = rpayload
-                        elif bn in bullet_tables:
+                        elif bn in known_bullet_names:
                             bullet_tables[bn] = rpayload
 
     bullets_by_id: dict[int, bytes] = {}
+    bullet_src: dict[int, str] = {}
     for fname_lower in sorted(bullet_tables):
         rows, stride = parse_param_rows_with_stride(bullet_tables[fname_lower])
         for rid, rec in rows.items():
             if len(rec) < 4:
-                continue
+                raise ValueError(f"{fname_lower} row {rid}: truncated record ({len(rec)} bytes)")
             btype = struct.unpack(">I", rec[:4])[0]
             want = BULLET_TYPE_STRIDES.get(btype)
             if want is None or len(rec) != want:
                 raise ValueError(
                     f"{fname_lower} row {rid}: unexpected bullet_type={btype} stride={len(rec)} (want {want})"
                 )
+            if rid in bullets_by_id:
+                raise ValueError(
+                    f"duplicate bullet row ID {rid} across {bullet_src[rid]} and {fname_lower}"
+                )
             bullets_by_id[rid] = rec
+            bullet_src[rid] = fname_lower
 
     explodes_by_id: dict[int, bytes] = {}
     if explode_bytes is not None:

@@ -495,11 +495,20 @@ func (s *Server) markStateDirtyLocked() bool {
 	return false
 }
 
+// persistDegradedLocked reports whether the background persistence loop is
+// currently in an error state (e.g. disk full or read-only storage).
+func (s *Server) persistDegradedLocked() bool {
+	return s.store != nil && s.started && s.lastPersistErr != ""
+}
+
 // persistStateWhileUnlocking queues a coalesced background write when the server is running
 // (never blocking the single UDP loop on disk fsync), or writes synchronously before Start().
 func (s *Server) persistStateWhileUnlocking() error {
 	if s.store == nil {
 		return nil
+	}
+	if s.persistDegradedLocked() {
+		return fmt.Errorf("world persistence degraded: %s", s.lastPersistErr)
 	}
 	if !s.markStateDirtyLocked() {
 		return nil
@@ -693,12 +702,27 @@ func (s *Server) flushAllPendingLocked() error {
 		}
 		if err != nil {
 			s.cfg.Logger.Printf("world persist %s failed: %v", k.subdir, err)
-			if blobErr == nil {
-				blobErr = err
+			if s.blobRetryCount == nil {
+				s.blobRetryCount = make(map[blobKey]int)
 			}
-			if cur, exists := s.pendingBlobs[k]; !exists || cur.gen < op.gen {
-				s.pendingBlobs[k] = op
+			s.blobRetryCount[k]++
+			const maxBlobPersistRetries = 5
+			if s.blobRetryCount[k] >= maxBlobPersistRetries {
+				// Quarantine permanently failing blob after N retries so one corrupted/symlinked
+				// file never permanently blocks state.json commits for all other players.
+				s.cfg.Logger.Printf("world persist %s id=%d quarantined after %d failures: %v",
+					k.subdir, k.id, s.blobRetryCount[k], err)
+				delete(s.blobRetryCount, k)
+			} else {
+				if blobErr == nil {
+					blobErr = err
+				}
+				if cur, exists := s.pendingBlobs[k]; !exists || cur.gen < op.gen {
+					s.pendingBlobs[k] = op
+				}
 			}
+		} else if s.blobRetryCount != nil {
+			delete(s.blobRetryCount, k)
 		}
 		s.mu.Unlock()
 	}

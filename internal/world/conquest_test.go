@@ -459,6 +459,8 @@ func TestRegisterBattleNormalResultMultiMember(t *testing.T) {
 	if uHost.F3 == 0 || uMerc.F3 == 0 || uHost.F3 == uMerc.F3 {
 		t.Fatalf("expected distinct teams: host=%d merc=%d", uHost.F3, uMerc.F3)
 	}
+	// Register uMerc as an active mercenary so cross-team co-op hire in RPC 1089 is authorized.
+	call(sMerc, 1133, RequestRegisterMercenary{F1: uMerc.F1, F2: 13, F5: []byte{1, 2, 3, 4}})
 
 	// Sync distinct money balances (including 0 for Guest).
 	call(sHost, 1145, RequestSyncMoney{F1: uHost.F1, F4: 100000})

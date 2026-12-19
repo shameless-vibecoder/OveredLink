@@ -96,10 +96,14 @@ func EncodeRPC(r RPC) []byte {
 	return append(b, EncodeBody(r.Body)...)
 }
 func DecodeRPC(b []byte) (RPC, error) {
+	return DecodeRPCMax(b, MaxMessageSize)
+}
+
+func DecodeRPCMax(b []byte, maxSize int) (RPC, error) {
 	if len(b) < 9 {
 		return RPC{}, fmt.Errorf("%w: rpc too short (%d)", errFSDP, len(b))
 	}
-	body, e := DecodeBody(b[8:])
+	body, e := DecodeBodyMax(b[8:], maxSize)
 	return RPC{binary.BigEndian.Uint32(b), binary.BigEndian.Uint32(b[4:]), body}, e
 }
 func OKResponse(body []byte) []byte { return append(make([]byte, 16), body...) }
@@ -129,17 +133,24 @@ func EncodeBody(raw []byte) []byte {
 	return append([]byte{0}, raw...)
 }
 func DecodeBody(b []byte) ([]byte, error) {
+	return DecodeBodyMax(b, MaxMessageSize)
+}
+
+func DecodeBodyMax(b []byte, maxSize int) ([]byte, error) {
+	if maxSize <= 0 || maxSize > MaxMessageSize {
+		maxSize = MaxMessageSize
+	}
 	if len(b) == 0 {
 		return nil, fmt.Errorf("%w: empty rpc body", errFSDP)
 	}
 	if b[0] == 0 {
-		if len(b)-1 > MaxMessageSize {
-			return nil, fmt.Errorf("%w: uncompressed body too large (%d)", errFSDP, len(b)-1)
+		if len(b)-1 > maxSize {
+			return nil, fmt.Errorf("%w: uncompressed body too large (%d > %d)", errFSDP, len(b)-1, maxSize)
 		}
 		return bytes.Clone(b[1:]), nil
 	}
-	if len(b) < 5 || binary.BigEndian.Uint32(b[1:]) > MaxMessageSize {
-		return nil, fmt.Errorf("%w: compressed header invalid (flag=0x%02x len=%d hdr=%x)", errFSDP, b[0], len(b), b[:min(len(b), 12)])
+	if len(b) < 5 || binary.BigEndian.Uint32(b[1:]) > uint32(maxSize) {
+		return nil, fmt.Errorf("%w: compressed header invalid (flag=0x%02x len=%d max=%d hdr=%x)", errFSDP, b[0], len(b), maxSize, b[:min(len(b), 12)])
 	}
 	n := int(binary.BigEndian.Uint32(b[1:]))
 	r, e := zlib.NewReader(bytes.NewReader(b[5:]))
@@ -258,6 +269,8 @@ type FSDPConn struct {
 	reorder             map[uint16]FSDPPacket
 	reorderBytes        int
 	record              []byte
+	inflateWindowStart  time.Time
+	inflateWindowBytes  int
 	assembly            fragmentAssembly
 	pending             []pendingPacket
 	queued              []FSDPPacket
@@ -461,7 +474,26 @@ func (c *FSDPConn) Handle(p FSDPPacket) (out []FSDPPacket, rpcs []RPC, closed bo
 				continue
 			}
 			if assembled != nil {
-				r, e := DecodeRPC(assembled)
+				// Enforce per-session inflated-byte budget (2 MiB/s) when inbound cap is configured
+				// so repeated tiny zlib bombs cannot CPU-starve the server lock.
+				if c.maxInboundSize > 0 && c.maxInboundSize < MaxMessageSize && len(assembled) >= 13 && assembled[8] != 0 {
+					wantBytes := int(binary.BigEndian.Uint32(assembled[9:13]))
+					if wantBytes > maxIn {
+						err = errFSDP
+						continue
+					}
+					if c.inflateWindowStart.IsZero() || now.Sub(c.inflateWindowStart) >= time.Second {
+						c.inflateWindowStart = now
+						c.inflateWindowBytes = 0
+					}
+					const maxInflateBytesPerSec = 2 << 20
+					if c.inflateWindowBytes+wantBytes > maxInflateBytesPerSec {
+						err = errFSDP
+						continue
+					}
+					c.inflateWindowBytes += wantBytes
+				}
+				r, e := DecodeRPCMax(assembled, maxIn)
 				if e != nil {
 					err = e
 					continue

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 func main() {
@@ -44,6 +45,8 @@ func run() error {
 		return e
 	}
 	cfg.PrivateKey = key
+	cfg.MinArbitrationDuration = 15 * time.Second
+	cfg.MinNormalBattleInterval = 15 * time.Second
 	cfg.Logger = log.New(os.Stderr, "world: ", log.LstdFlags)
 	if *ticketPubKey != "" {
 		if *serviceID == "" {
@@ -54,8 +57,9 @@ func run() error {
 			return fmt.Errorf("ticket pubkey: %w", err)
 		}
 		verifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
-			Digest:            *ticketDigest,
-			ExpectedServiceID: *serviceID,
+			Digest:             *ticketDigest,
+			ExpectedServiceID:  *serviceID,
+			RejectCookiePrefix: []byte(world.OVRLTicketCookiePrefix),
 		})
 		if err != nil {
 			return fmt.Errorf("ticket verifier: %w", err)

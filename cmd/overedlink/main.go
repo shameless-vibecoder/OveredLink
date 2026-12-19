@@ -267,21 +267,22 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		}
 		worldLog = newWorldLogBridge(os.Stderr)
 		wcfg := world.Config{
-			GateAddr:               *worldGate,
-			GameAddr:               *worldGame,
-			AdvertiseIPv4:          *worldAdvertise,
-			PrivateKey:             priv,
-			DataDir:                filepath.Join(cfg.DataDir, "world"),
-			SeasonDays:             *worldSeasonDays,
-			BossRotateHours:        *worldBossHours,
-			AllBossesWeekend:       *worldAllBossWeekend,
-			AutoResetTerritories:   *worldAutoResetTerr,
-			PublishBossMissions:    *worldPublishBosses,
-			ShopCatalogPath:        *worldShopCatalog,
-			MinArbitrationDuration: 15 * time.Second,
-			AllowUnverifiedTickets: *worldAllowUnverified,
-			Verbose:                *worldVerbose,
-			Logger:                 log.New(worldLog, "world: ", log.LstdFlags),
+			GateAddr:                *worldGate,
+			GameAddr:                *worldGame,
+			AdvertiseIPv4:           *worldAdvertise,
+			PrivateKey:              priv,
+			DataDir:                 filepath.Join(cfg.DataDir, "world"),
+			SeasonDays:              *worldSeasonDays,
+			BossRotateHours:         *worldBossHours,
+			AllBossesWeekend:        *worldAllBossWeekend,
+			AutoResetTerritories:    *worldAutoResetTerr,
+			PublishBossMissions:     *worldPublishBosses,
+			ShopCatalogPath:         *worldShopCatalog,
+			MinArbitrationDuration:  15 * time.Second,
+			MinNormalBattleInterval: 15 * time.Second,
+			AllowUnverifiedTickets:  *worldAllowUnverified,
+			Verbose:                 *worldVerbose,
+			Logger:                  log.New(worldLog, "world: ", log.LstdFlags),
 		}
 		if *worldTicketPubKey != "" {
 			if *worldServiceID == "" {
@@ -539,6 +540,8 @@ func runWorldOnly(args []string) error {
 	}
 	worldLog := newWorldLogBridge(os.Stderr)
 	cfg.PrivateKey = key
+	cfg.MinArbitrationDuration = 15 * time.Second
+	cfg.MinNormalBattleInterval = 15 * time.Second
 	cfg.Logger = log.New(worldLog, "world: ", log.LstdFlags)
 	if *ticketPubKey != "" {
 		if strings.TrimSpace(*serviceID) == "" {
@@ -549,8 +552,9 @@ func runWorldOnly(args []string) error {
 			return fmt.Errorf("ticket pubkey: %w", err)
 		}
 		verifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
-			Digest:            *ticketDigest,
-			ExpectedServiceID: *serviceID,
+			Digest:             *ticketDigest,
+			ExpectedServiceID:  *serviceID,
+			RejectCookiePrefix: []byte(world.OVRLTicketCookiePrefix),
 		})
 		if err != nil {
 			return fmt.Errorf("ticket verifier: %w", err)

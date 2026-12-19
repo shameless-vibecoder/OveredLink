@@ -541,6 +541,16 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 			fail(ENotFound)
 			return
 		}
+		now := time.Now()
+		if now.Sub(c.inviteAt) >= time.Second {
+			c.inviteAt = now
+			c.inviteCount = 0
+		}
+		if c.inviteCount >= 5 {
+			fail(EBadRequest)
+			return
+		}
+		c.inviteCount++
 		var push enc
 		push.n32(c.id)
 		push.fixed(c.name, 16)
@@ -548,7 +558,7 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 		push.b(byte(len(r.members)))
 		push.b(r.max)
 		push.blob(payload)
-		s.send(target, InviteReceived, 0, push)
+		s.sendWithPolicy(target, InviteReceived, 0, push, true)
 		s.send(c, OK, req, nil)
 	case RecordScore, GetRanking, GetRankingByID:
 		s.scoreRequest(c, t, req, p)

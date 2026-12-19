@@ -63,7 +63,7 @@ const (
 	ovrlBindQueueSize       = 64
 	ovrlMaxPendingBindsSes  = 2
 	ovrlUsedNonceMax        = 65536
-	ovrlUsedNonceTTL        = 6 * time.Minute
+	ovrlUsedNonceTTL        = 11 * time.Minute
 	ovrlMaxPktsPerSecSes    = 600
 	ovrlMaxBytesPerSecSes   = 512 << 10
 	ovrlMaxBytesPerSecPair  = 256 << 10
@@ -110,7 +110,7 @@ type ovrlSession struct {
 	regNonce     [16]byte
 	udp          *net.UDPAddr
 	rooms        map[uint64]time.Time
-	roomOpGen    map[uint64]uint64
+	opGen        uint64
 	pendingBinds int
 	lastSeen     time.Time
 	rateWindow   time.Time
@@ -526,7 +526,7 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 		return
 	}
 	// If a LEAVE arrived while verification was in flight, never resurrect the room.
-	if ses.roomOpGen[job.roomID] != job.opGen {
+	if ses.opGen != job.opGen {
 		s.mu.Unlock()
 		return
 	}
@@ -634,14 +634,13 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 			delete(s.ovrl.byNPID, npidKey)
 		}
 		ses := &ovrlSession{
-			token:     tok,
-			npid:      npid,
-			npidKey:   npidKey,
-			regNonce:  job.nonce,
-			udp:       cloneUDPAddr(job.addr),
-			rooms:     make(map[uint64]time.Time),
-			roomOpGen: make(map[uint64]uint64),
-			lastSeen:  now,
+			token:    tok,
+			npid:     npid,
+			npidKey:  npidKey,
+			regNonce: job.nonce,
+			udp:      cloneUDPAddr(job.addr),
+			rooms:    make(map[uint64]time.Time),
+			lastSeen: now,
 		}
 		if job.roomID != 0 && roomAllowed {
 			ses.joinRoom(job.roomID, now)
@@ -760,7 +759,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 						kind:    ovrlJobBindJoin,
 						token:   tok,
 						roomID:  roomID,
-						opGen:   ses.roomOpGen[roomID],
+						opGen:   ses.opGen,
 						npid:    ses.npid,
 						npidKey: ses.npidKey,
 						addr:    cloneUDPAddr(addr),
@@ -770,10 +769,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 				}
 			}
 		case ovrlBindLeave:
-			if ses.roomOpGen == nil {
-				ses.roomOpGen = make(map[uint64]uint64)
-			}
-			ses.roomOpGen[roomID]++
+			ses.opGen++
 			delete(ses.rooms, roomID)
 		case ovrlBindKeepalive:
 			// Proactively renew room membership leases before expiry when verification is active.
@@ -790,7 +786,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 								kind:    ovrlJobBindRenew,
 								token:   tok,
 								roomID:  rid,
-								opGen:   ses.roomOpGen[rid],
+								opGen:   ses.opGen,
 								npid:    ses.npid,
 								npidKey: ses.npidKey,
 								addr:    cloneUDPAddr(addr),

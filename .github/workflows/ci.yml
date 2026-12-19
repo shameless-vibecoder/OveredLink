@@ -48,5 +48,5 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o /tmp/overedv-world ./cmd/overedv-world
           CGO_ENABLED=0 go build -trimpath -o /tmp/overedv-mail-bridge ./cmd/overedv-mail-bridge
           /tmp/overedlink-linux-amd64 -h 2>&1 | head -n 10 || true
-          python3 -m py_compile discord-bot/bot.py scripts/build_geoip_csv.py
+          python3 -m py_compile discord-bot/bot.py scripts/build_geoip_csv.py scripts/extract_acv_shop_catalog.py
           node --check web/app.js
