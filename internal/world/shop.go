@@ -185,15 +185,49 @@ func (s *Server) lookupCatalogPartLocked(cat, partsID uint32) (*ShopPartEntry, [
 	return e, raw
 }
 
+func (s *Server) buildWeaponExtrasLocked(cat uint32, raw []byte) (*BulletItem, uint32, *ExplodeData) {
+	if s.shopCatalog == nil || len(raw) == 0 {
+		return nil, 0, nil
+	}
+	bulID, expID := weaponBulletAndExplodeIDs(cat, raw)
+	var bul *BulletItem
+	var bulType uint32
+	if bulID > 0 {
+		if braw := s.shopCatalog.bulletsByID[bulID]; len(braw) > 0 {
+			bul, bulType = buildBulletItem(braw)
+		}
+	}
+	var exp *ExplodeData
+	if expID > 0 {
+		if eraw := s.shopCatalog.explodesByID[expID]; len(eraw) > 0 {
+			exp = buildExplodeData(eraw)
+		}
+	}
+	return bul, bulType, exp
+}
+
+func (s *Server) buildShopLineupDataLocked(e *ShopPartEntry) PlayerShopForPartsLineupData {
+	raw := s.shopCatalog.rawParams[shopPartKey{shopID: e.ShopID, lineupID: e.LineupID}]
+	bul, bulType, exp := s.buildWeaponExtrasLocked(e.Category, raw)
+	return PlayerShopForPartsLineupData{
+		F2:  e.Category,
+		F3:  e.PartsID,
+		F4:  false,
+		F5:  buildPartsItem(e.Category, e.PartsID, e.ModelID, e.Price, e.Weight, e.ENDrain, raw),
+		F6:  bul,
+		F7:  exp,
+		F10: bulType,
+		F11: 0,
+	}
+}
+
 func (s *Server) buildPartsItemForCatalogEntryLocked(e *ShopPartEntry) *PartsItem {
 	raw := s.shopCatalog.rawParams[shopPartKey{shopID: e.ShopID, lineupID: e.LineupID}]
 	return buildPartsItem(e.Category, e.PartsID, e.ModelID, e.Price, e.Weight, e.ENDrain, raw)
 }
 
-func (s *Server) buildPartsItemForOwnedLocked(it OwnedPart) *PartsItem {
-	var raw []byte
-	var modelID, weight, enDrain uint32
-	price := it.Price
+func (s *Server) resolveOwnedPartParamsLocked(it OwnedPart) (raw []byte, modelID, price, weight, enDrain uint32) {
+	price = it.Price
 	if it.RawParamB64 != "" {
 		if dec, err := base64.StdEncoding.DecodeString(it.RawParamB64); err == nil && len(dec) == expectedPartRecordSize(it.Category) {
 			raw = dec
@@ -213,6 +247,11 @@ func (s *Server) buildPartsItemForOwnedLocked(it OwnedPart) *PartsItem {
 	if modelID == 0 {
 		modelID = it.PartsID
 	}
+	return raw, modelID, price, weight, enDrain
+}
+
+func (s *Server) buildPartsItemForOwnedLocked(it OwnedPart) *PartsItem {
+	raw, modelID, price, weight, enDrain := s.resolveOwnedPartParamsLocked(it)
 	return buildPartsItem(it.Category, it.PartsID, modelID, price, weight, enDrain, raw)
 }
 
@@ -227,14 +266,18 @@ func (s *Server) buildACVItemDataLocked(it OwnedPart) ACVItemData {
 	}
 	creatorPSN := nonNilBytes(sanitizeUTF8Bytes([]byte(it.CreatorPSN), maxPlayerFieldBytes))
 	creatorName := nonNilBytes(sanitizeUTF8Bytes([]byte(it.CreatorName), maxPlayerFieldBytes))
+	raw, modelID, price, weight, enDrain := s.resolveOwnedPartParamsLocked(it)
+	bul, bulType, exp := s.buildWeaponExtrasLocked(it.Category, raw)
 	return ACVItemData{
 		F1:  itemID,
 		F2:  it.Category,
 		F3:  it.PartsID,
 		F4:  it.IsCustom,
-		F5:  s.buildPartsItemForOwnedLocked(it),
+		F5:  buildPartsItem(it.Category, it.PartsID, modelID, price, weight, enDrain, raw),
+		F6:  bul,
+		F7:  exp,
 		F9:  customName,
-		F10: 0,
+		F10: bulType,
 		F11: 0,
 		F12: it.GrowType,
 		F13: 0,
@@ -420,14 +463,7 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 		if e == nil {
 			return rpcError(), false, true
 		}
-		return marshalOK(PlayerShopForPartsLineupData{
-			F2:  e.Category,
-			F3:  e.PartsID,
-			F4:  false,
-			F5:  s.buildPartsItemForCatalogEntryLocked(e),
-			F10: 0,
-			F11: 0,
-		}), false, true
+		return marshalOK(s.buildShopLineupDataLocked(e)), false, true
 
 	case 1154: // RequestGetPlayerShopForPartsDataList -> PlayerShopItemDataList
 		var q RequestGetPlayerShopForPartsDataList
@@ -450,14 +486,7 @@ func (s *Server) dispatchShop(ss *session, r RPC) ([]byte, bool, bool) {
 			out = append(out, PlayerShopItemData{
 				F1: k.F1,
 				F2: k.F2,
-				F3: PlayerShopForPartsLineupData{
-					F2:  e.Category,
-					F3:  e.PartsID,
-					F4:  false,
-					F5:  s.buildPartsItemForCatalogEntryLocked(e),
-					F10: 0,
-					F11: 0,
-				},
+				F3: s.buildShopLineupDataLocked(e),
 			})
 		}
 		return marshalOK(PlayerShopItemDataList{F1: out}), false, true

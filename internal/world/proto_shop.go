@@ -100,15 +100,348 @@ type ItemDataList struct {
 func (m ItemDataList) MarshalBinary() ([]byte, error)  { return MarshalProto(m) }
 func (m *ItemDataList) UnmarshalBinary(b []byte) error { return UnmarshalProto(b, m) }
 
-// --- ACVStructMessage.PTSPRM_*_ST & PartsItem ---
+// --- ACVRequestMessage.BulletItem / ExplodeData & ACVStructMessage.BULLET_*_ST ---
+//
+// Binary-verified against BLUS30516 v01.03:
+//   - BulletItem::MergePartialFromCodedStream (0x017C34F0) & ACVItemData unpackers
+//     (func_01705F48 / func_017030D8 / func_01704E28) dispatch on ACVItemData.F10 (1..11):
+//       F10=1 -> F8 (BulletRigidST,       0x38B, func_018B604C)
+//       F10=2 -> F2 (BulletEnergyST,      0x34B, func_018B5FB8)
+//       F10=3 -> F5 (BulletMissileST,     0x9CB, func_018B6300)
+//       F10=4 -> F7 (BulletExplosionST,   0x50B, func_018B66E8)
+//       F10=5 -> F4 (BulletBladeST,       0x28B, func_018B6238)
+//       F10=6 -> F9 (BulletLaunchEnemyST, 0x60B, func_018B6CA0)
+//       F10=7 -> F1 (BulletEcmST,         0x28B, func_018B5F3C)
+//       F10=8 -> F3 (BulletDecoyST,       0x38B, func_018B6158)
+//       F10=9 -> F6 (BulletGlueST,        0x48B, func_018B65D0)
+//       F10=10 -> F12 (BulletStatusErrorST, 0x54B, func_018B67E8)
+//       F10=11 -> F13 (BulletReconST,     0x44B, func_018B68F8)
+//   - ExplodeData::MergePartialFromCodedStream (0x017C3250) carries F10 (BulletAriseST,
+//     0x24B, func_018B60E8).
 
 type BulletItem struct {
+	F1      *BulletEcmST         `pb:"1"`  // F10=7:  bulletecm.bin (40B)
+	F2      *BulletEnergyST      `pb:"2"`  // F10=2:  bulletenergy.bin (52B)
+	F3      *BulletDecoyST       `pb:"3"`  // F10=8:  bulletdecoy.bin (56B)
+	F4      *BulletBladeST       `pb:"4"`  // F10=5:  bulletblade.bin (40B)
+	F5      *BulletMissileST     `pb:"5"`  // F10=3:  bulletmissile.bin (156B)
+	F6      *BulletGlueST        `pb:"6"`  // F10=9:  bulletglue.bin (72B)
+	F7      *BulletExplosionST   `pb:"7"`  // F10=4:  bulletexplosion.bin (80B)
+	F8      *BulletRigidST       `pb:"8"`  // F10=1:  bulletrigid.bin (56B)
+	F9      *BulletLaunchEnemyST `pb:"9"`  // F10=6:  bulletlaunchenemy.bin (96B)
+	F12     *BulletStatusErrorST `pb:"12"` // F10=10: bulletstatuserror.bin (84B)
+	F13     *BulletReconST       `pb:"13"` // F10=11: bulletrecon.bin (68B)
 	Unknown []Field
 }
 
 type ExplodeData struct {
+	F10     *BulletAriseST `pb:"10"` // bulletarise.bin (36B)
 	Unknown []Field
 }
+
+// BulletAriseST (ExplodeData.F10, 0x24B, IsInit 0xFFF, func_01843D90 / func_018B60E8).
+type BulletAriseST struct {
+	F1  uint32  `pb:"1"`
+	F2  int32   `pb:"2"`
+	F3  uint32  `pb:"3"`
+	F4  int32   `pb:"4"`
+	F5  uint32  `pb:"5"`
+	F6  uint32  `pb:"6"`
+	F7  uint32  `pb:"7"`
+	F8  uint32  `pb:"8"`
+	F9  float32 `pb:"9"`
+	F10 float32 `pb:"10"`
+	F11 float32 `pb:"11"`
+	F12 float32 `pb:"12"`
+}
+
+// BulletRigidST (BulletItem.F8, F10=1, 0x38B, IsInit 0x3FFFF, func_018376B0 / func_018B604C).
+type BulletRigidST struct {
+	F1  int32   `pb:"1"`
+	F2  uint32  `pb:"2"`
+	F3  uint32  `pb:"3"`
+	F4  uint32  `pb:"4"`
+	F5  uint32  `pb:"5"`
+	F6  float32 `pb:"6"`
+	F7  float32 `pb:"7"`
+	F8  float32 `pb:"8"`
+	F9  float32 `pb:"9"`
+	F10 float32 `pb:"10"`
+	F11 float32 `pb:"11"`
+	F12 float32 `pb:"12"`
+	F13 float32 `pb:"13"`
+	F14 float32 `pb:"14"`
+	F15 float32 `pb:"15"`
+	F16 uint32  `pb:"16"`
+	F17 uint32  `pb:"17"`
+	F18 float32 `pb:"18"`
+}
+
+// BulletEnergyST (BulletItem.F2, F10=2, 0x34B, IsInit 0x1FFFF, func_01834BE8 / func_018B5FB8).
+type BulletEnergyST struct {
+	F1  int32   `pb:"1"`
+	F2  uint32  `pb:"2"`
+	F3  uint32  `pb:"3"`
+	F4  uint32  `pb:"4"`
+	F5  uint32  `pb:"5"`
+	F6  float32 `pb:"6"`
+	F7  float32 `pb:"7"`
+	F8  float32 `pb:"8"`
+	F9  float32 `pb:"9"`
+	F10 float32 `pb:"10"`
+	F11 float32 `pb:"11"`
+	F12 float32 `pb:"12"`
+	F13 float32 `pb:"13"`
+	F14 int32   `pb:"14"`
+	F15 uint32  `pb:"15"`
+	F16 uint32  `pb:"16"`
+	F17 float32 `pb:"17"`
+}
+
+// BulletMissileST (BulletItem.F5, F10=3, 0x9CB, IsInit 0xFF7FDFFF/0x007FBFFF,
+// func_0183F200 / func_018B6300; unpacker enforces len(F14)==2, len(F24)==2, len(F47)==2, len(F56)==12).
+type BulletMissileST struct {
+	F1  int32    `pb:"1"`
+	F2  uint32   `pb:"2"`
+	F3  uint32   `pb:"3"`
+	F4  uint32   `pb:"4"`
+	F5  uint32   `pb:"5"`
+	F6  float32  `pb:"6"`
+	F7  float32  `pb:"7"`
+	F8  float32  `pb:"8"`
+	F9  float32  `pb:"9"`
+	F10 float32  `pb:"10"`
+	F11 float32  `pb:"11"`
+	F12 uint32   `pb:"12"`
+	F13 uint32   `pb:"13"`
+	F14 []uint32 `pb:"14"`
+	F15 float32  `pb:"15"`
+	F16 float32  `pb:"16"`
+	F17 float32  `pb:"17"`
+	F18 int32    `pb:"18"`
+	F19 int32    `pb:"19"`
+	F20 int32    `pb:"20"`
+	F21 int32    `pb:"21"`
+	F22 uint32   `pb:"22"`
+	F23 uint32   `pb:"23"`
+	F24 []uint32 `pb:"24"`
+	F25 float32  `pb:"25"`
+	F26 float32  `pb:"26"`
+	F27 float32  `pb:"27"`
+	F28 float32  `pb:"28"`
+	F29 float32  `pb:"29"`
+	F30 float32  `pb:"30"`
+	F31 uint32   `pb:"31"`
+	F32 uint32   `pb:"32"`
+	F33 int32    `pb:"33"`
+	F34 float32  `pb:"34"`
+	F35 uint32   `pb:"35"`
+	F36 uint32   `pb:"36"`
+	F37 uint32   `pb:"37"`
+	F38 uint32   `pb:"38"`
+	F39 uint32   `pb:"39"`
+	F40 uint32   `pb:"40"`
+	F41 uint32   `pb:"41"`
+	F42 int32    `pb:"42"`
+	F43 float32  `pb:"43"`
+	F44 float32  `pb:"44"`
+	F45 uint32   `pb:"45"`
+	F46 uint32   `pb:"46"`
+	F47 []uint32 `pb:"47"`
+	F48 uint32   `pb:"48"`
+	F49 uint32   `pb:"49"`
+	F50 uint32   `pb:"50"`
+	F51 uint32   `pb:"51"`
+	F52 uint32   `pb:"52"`
+	F53 uint32   `pb:"53"`
+	F54 float32  `pb:"54"`
+	F55 float32  `pb:"55"`
+	F56 []uint32 `pb:"56"`
+}
+
+// BulletExplosionST (BulletItem.F7, F10=4, 0x50B, IsInit 0xFFFFF,
+// func_0183C860 / func_018B66E8; unpacker enforces len(F21)==18).
+type BulletExplosionST struct {
+	F1  int32    `pb:"1"`
+	F2  uint32   `pb:"2"`
+	F3  uint32   `pb:"3"`
+	F4  uint32   `pb:"4"`
+	F5  uint32   `pb:"5"`
+	F6  float32  `pb:"6"`
+	F7  float32  `pb:"7"`
+	F8  float32  `pb:"8"`
+	F9  float32  `pb:"9"`
+	F10 float32  `pb:"10"`
+	F11 float32  `pb:"11"`
+	F12 float32  `pb:"12"`
+	F13 float32  `pb:"13"`
+	F14 float32  `pb:"14"`
+	F15 float32  `pb:"15"`
+	F16 float32  `pb:"16"`
+	F17 float32  `pb:"17"`
+	F18 float32  `pb:"18"`
+	F19 uint32   `pb:"19"`
+	F20 uint32   `pb:"20"`
+	F21 []uint32 `pb:"21"`
+}
+
+// BulletBladeST (BulletItem.F4, F10=5, 0x28B, IsInit 0x2FFF,
+// func_0183E7A8 / func_018B6238; unpacker enforces len(F13)==3).
+type BulletBladeST struct {
+	F1  int32    `pb:"1"`
+	F2  uint32   `pb:"2"`
+	F3  uint32   `pb:"3"`
+	F4  uint32   `pb:"4"`
+	F5  uint32   `pb:"5"`
+	F6  float32  `pb:"6"`
+	F7  float32  `pb:"7"`
+	F8  float32  `pb:"8"`
+	F9  float32  `pb:"9"`
+	F10 float32  `pb:"10"`
+	F11 float32  `pb:"11"`
+	F12 uint32   `pb:"12"`
+	F13 []uint32 `pb:"13"`
+	F14 float32  `pb:"14"`
+}
+
+// BulletLaunchEnemyST (BulletItem.F9, F10=6, 0x60B, IsInit 0x3FFF,
+// func_01846040 / func_018B6CA0; F12..F14 are non-nil NUL-trimmed ASCII strings).
+type BulletLaunchEnemyST struct {
+	F1  uint32  `pb:"1"`
+	F2  uint32  `pb:"2"`
+	F3  uint32  `pb:"3"`
+	F4  uint32  `pb:"4"`
+	F5  uint32  `pb:"5"`
+	F6  float32 `pb:"6"`
+	F7  float32 `pb:"7"`
+	F8  float32 `pb:"8"`
+	F9  float32 `pb:"9"`
+	F10 float32 `pb:"10"`
+	F11 float32 `pb:"11"`
+	F12 []byte  `pb:"12"`
+	F13 []byte  `pb:"13"`
+	F14 []byte  `pb:"14"`
+}
+
+// BulletEcmST (BulletItem.F1, F10=7, 0x28B, IsInit 0x3FFF, func_01836D90 / func_018B5F3C).
+type BulletEcmST struct {
+	F1  int32   `pb:"1"`
+	F2  uint32  `pb:"2"`
+	F3  uint32  `pb:"3"`
+	F4  uint32  `pb:"4"`
+	F5  uint32  `pb:"5"`
+	F6  float32 `pb:"6"`
+	F7  float32 `pb:"7"`
+	F8  float32 `pb:"8"`
+	F9  float32 `pb:"9"`
+	F10 float32 `pb:"10"`
+	F11 float32 `pb:"11"`
+	F12 int32   `pb:"12"`
+	F13 int32   `pb:"13"`
+	F14 float32 `pb:"14"`
+}
+
+// BulletDecoyST (BulletItem.F3, F10=8, 0x38B, IsInit 0x1BFFF,
+// func_01842158 / func_018B6158; unpacker enforces len(F15)==8).
+type BulletDecoyST struct {
+	F1  int32    `pb:"1"`
+	F2  uint32   `pb:"2"`
+	F3  uint32   `pb:"3"`
+	F4  uint32   `pb:"4"`
+	F5  uint32   `pb:"5"`
+	F6  float32  `pb:"6"`
+	F7  float32  `pb:"7"`
+	F8  float32  `pb:"8"`
+	F9  float32  `pb:"9"`
+	F10 float32  `pb:"10"`
+	F11 float32  `pb:"11"`
+	F12 int32    `pb:"12"`
+	F13 int32    `pb:"13"`
+	F14 float32  `pb:"14"`
+	F15 []uint32 `pb:"15"`
+	F16 float32  `pb:"16"`
+	F17 float32  `pb:"17"`
+}
+
+// BulletGlueST (BulletItem.F6, F10=9, 0x48B, IsInit 0xF7FFFF,
+// func_0183D6C0 / func_018B65D0; unpacker enforces len(F20)==2).
+type BulletGlueST struct {
+	F1  int32    `pb:"1"`
+	F2  uint32   `pb:"2"`
+	F3  uint32   `pb:"3"`
+	F4  uint32   `pb:"4"`
+	F5  uint32   `pb:"5"`
+	F6  float32  `pb:"6"`
+	F7  float32  `pb:"7"`
+	F8  float32  `pb:"8"`
+	F9  float32  `pb:"9"`
+	F10 float32  `pb:"10"`
+	F11 float32  `pb:"11"`
+	F12 uint32   `pb:"12"`
+	F13 float32  `pb:"13"`
+	F14 float32  `pb:"14"`
+	F15 int32    `pb:"15"`
+	F16 float32  `pb:"16"`
+	F17 float32  `pb:"17"`
+	F18 float32  `pb:"18"`
+	F19 uint32   `pb:"19"`
+	F20 []uint32 `pb:"20"`
+	F21 uint32   `pb:"21"`
+	F22 uint32   `pb:"22"`
+	F23 uint32   `pb:"23"`
+	F24 uint32   `pb:"24"`
+}
+
+// BulletStatusErrorST (BulletItem.F12, F10=10, 0x54B, IsInit 0x3FFFFF,
+// func_0184A130 / func_018B67E8; unpacker enforces len(F23)==29).
+type BulletStatusErrorST struct {
+	F1  int32    `pb:"1"`
+	F2  uint32   `pb:"2"`
+	F3  uint32   `pb:"3"`
+	F4  uint32   `pb:"4"`
+	F5  uint32   `pb:"5"`
+	F6  float32  `pb:"6"`
+	F7  float32  `pb:"7"`
+	F8  float32  `pb:"8"`
+	F9  float32  `pb:"9"`
+	F10 float32  `pb:"10"`
+	F11 float32  `pb:"11"`
+	F12 uint32   `pb:"12"`
+	F13 uint32   `pb:"13"`
+	F14 int32    `pb:"14"`
+	F15 int32    `pb:"15"`
+	F16 int32    `pb:"16"`
+	F17 int32    `pb:"17"`
+	F18 int32    `pb:"18"`
+	F19 int32    `pb:"19"`
+	F20 int32    `pb:"20"`
+	F21 int32    `pb:"21"`
+	F22 uint32   `pb:"22"`
+	F23 []uint32 `pb:"23"`
+}
+
+// BulletReconST (BulletItem.F13, F10=11, 0x44B, IsInit 0x7F7F,
+// func_01844D10 / func_018B68F8; unpacker enforces len(F8)==16, len(F16)==16).
+type BulletReconST struct {
+	F1  int32    `pb:"1"`
+	F2  uint32   `pb:"2"`
+	F3  uint32   `pb:"3"`
+	F4  uint32   `pb:"4"`
+	F5  uint32   `pb:"5"`
+	F6  float32  `pb:"6"`
+	F7  float32  `pb:"7"`
+	F8  []uint32 `pb:"8"`
+	F9  int32    `pb:"9"`
+	F10 float32  `pb:"10"`
+	F11 float32  `pb:"11"`
+	F12 int32    `pb:"12"`
+	F13 int32    `pb:"13"`
+	F14 int32    `pb:"14"`
+	F15 int32    `pb:"15"`
+	F16 []uint32 `pb:"16"`
+}
+
+// --- ACVStructMessage.PTSPRM_*_ST & PartsItem ---
 
 // PartsItem (all fields optional; unpackers require matching category submsg).
 type PartsItem struct {

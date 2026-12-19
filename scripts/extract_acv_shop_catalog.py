@@ -44,6 +44,36 @@ CATEGORY_STRIDES = {
     13: 308,  # Recon
 }
 
+BULLET_TYPE_STRIDES = {
+    1: 56,   # bulletrigid.bin
+    2: 52,   # bulletenergy.bin
+    3: 156,  # bulletmissile.bin
+    4: 80,   # bulletexplosion.bin
+    5: 40,   # bulletblade.bin
+    6: 96,   # param/enemy/bullet/bulletlaunchenemy.bin (Sentry Guns)
+    7: 40,   # bulletecm.bin
+    8: 56,   # bulletdecoy.bin
+    9: 72,   # bulletglue.bin
+    10: 84,  # bulletstatuserror.bin
+    11: 68,  # bulletrecon.bin
+}
+
+EXPLODE_STRIDE = 36  # bulletarise.bin
+
+BASE_BULLET_FILES = (
+    ("bullet", "bulletrigid.bin"),
+    ("bullet", "bulletenergy.bin"),
+    ("bullet", "bulletmissile.bin"),
+    ("bullet", "bulletexplosion.bin"),
+    ("bullet", "bulletblade.bin"),
+    ("param/enemy/bullet", "bulletlaunchenemy.bin"),
+    ("bullet", "bulletecm.bin"),
+    ("bullet", "bulletdecoy.bin"),
+    ("bullet", "bulletglue.bin"),
+    ("bullet", "bulletstatuserror.bin"),
+    ("bullet", "bulletrecon.bin"),
+)
+
 KEYITEM_PREFIX_DECAL = 0x00020000
 KEYITEM_PREFIX_WORKSHOP = 0x00030000
 
@@ -514,6 +544,80 @@ def extract_rewards_and_unlocks(
     )
 
 
+def parse_param_rows_with_stride(data: bytes) -> tuple[dict[int, bytes], int]:
+    str_off, _short_off, _unk, _ver, row_cnt = struct.unpack(">IHHHH", data[:12])
+    rows = parse_param_bytes(data)
+    if not rows:
+        return {}, 0
+    stride = (rows[1][1] - rows[0][1]) if len(rows) > 1 else (str_off - rows[0][1])
+    out: dict[int, bytes] = {}
+    for rid, doff, _ in rows:
+        if rid > 0 and doff + stride <= len(data):
+            out[rid] = data[doff : doff + stride]
+    return out, stride
+
+
+def extract_bullets_and_explodes(
+    usrdir: str,
+    patch_usrdir: str | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Extract regulation Bullet*.bin (all 11 types) and BulletArise.bin (ExplodeParam)
+    rows so OveredLink populates ACVItemData.F6 (BulletItem), F7 (ExplodeData), and F10
+    (bullet_type) for both OveredV and RPCS3 clients.
+
+    v01.03 regulation.bnd tables (BulletExplosion, BulletArise, BulletMissile, BulletBlade)
+    override base disc tables when --patch-usrdir is provided.
+    """
+    bullet_tables: dict[str, bytes] = {}
+    explode_bytes: bytes | None = None
+
+    for rel_dir, fname in BASE_BULLET_FILES:
+        fp = os.path.join(usrdir, rel_dir, fname)
+        if os.path.isfile(fp):
+            bullet_tables[fname.lower()] = open(fp, "rb").read()
+    arise_path = os.path.join(usrdir, "bullet", "bulletarise.bin")
+    if os.path.isfile(arise_path):
+        explode_bytes = open(arise_path, "rb").read()
+
+    if patch_usrdir:
+        patch_bnd = os.path.join(patch_usrdir, "bind", "patch.bnd")
+        if os.path.isfile(patch_bnd):
+            for name, payload in parse_bnd3(open(patch_bnd, "rb").read()):
+                if name.replace("\\", "/").lower().endswith("regulation.bnd"):
+                    for rname, rpayload in parse_bnd3(payload):
+                        bn = os.path.basename(rname.replace("\\", "/")).lower()
+                        if bn == "bulletarise.bin":
+                            explode_bytes = rpayload
+                        elif bn in bullet_tables:
+                            bullet_tables[bn] = rpayload
+
+    bullets_by_id: dict[int, bytes] = {}
+    for fname_lower in sorted(bullet_tables):
+        rows, stride = parse_param_rows_with_stride(bullet_tables[fname_lower])
+        for rid, rec in rows.items():
+            if len(rec) < 4:
+                continue
+            btype = struct.unpack(">I", rec[:4])[0]
+            want = BULLET_TYPE_STRIDES.get(btype)
+            if want is None or len(rec) != want:
+                raise ValueError(
+                    f"{fname_lower} row {rid}: unexpected bullet_type={btype} stride={len(rec)} (want {want})"
+                )
+            bullets_by_id[rid] = rec
+
+    explodes_by_id: dict[int, bytes] = {}
+    if explode_bytes is not None:
+        rows, stride = parse_param_rows_with_stride(explode_bytes)
+        if rows and stride != EXPLODE_STRIDE:
+            raise ValueError(f"bulletarise.bin stride {stride} != expected {EXPLODE_STRIDE}")
+        for rid, rec in rows.items():
+            explodes_by_id[rid] = rec
+
+    bullets_json = {str(rid): base64.b64encode(bullets_by_id[rid]).decode("ascii") for rid in sorted(bullets_by_id)}
+    explodes_json = {str(rid): base64.b64encode(explodes_by_id[rid]).decode("ascii") for rid in sorted(explodes_by_id)}
+    return bullets_json, explodes_json
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate OveredLink shop_catalog.json from local BLUS30516 files")
     ap.add_argument("--usrdir", required=True, help="Path to BLUS30516 PS3_GAME/USRDIR directory")
@@ -537,6 +641,8 @@ def main() -> int:
         mission_team_points,
     ) = extract_rewards_and_unlocks(args.usrdir, args.patch_usrdir, parts, all_parts_by_key)
 
+    bullets_map, explodes_map = extract_bullets_and_explodes(args.usrdir, patch_usrdir=args.patch_usrdir)
+
     catalog = {
         "version": 1,
         "parts": parts,
@@ -550,6 +656,8 @@ def main() -> int:
         "available_cannons": available_cannons,
         "team_level_exp": team_level_exp,
         "mission_team_points": mission_team_points,
+        "bullets": bullets_map,
+        "explodes": explodes_map,
     }
 
     out_dir = os.path.dirname(os.path.abspath(args.out))
@@ -572,7 +680,8 @@ def main() -> int:
         f"{len(reward_parts)} reward parts, {decal_cnt} decals, {ws_cnt} workshop items, "
         f"{len(DEFAULT_EXPANSION_TIERS)} expansion tiers, {len(meta_achievements)} meta achievements, "
         f"{len(mission_clear_rewards)} mission clear rewards, {len(subquest_rewards)} subquest rewards, "
-        f"{len(usable_npc_mercs)} Support AI mercs, {len(available_cannons)} defense cannons"
+        f"{len(usable_npc_mercs)} Support AI mercs, {len(available_cannons)} defense cannons, "
+        f"{len(bullets_map)} bullet params, {len(explodes_map)} explode params"
     )
     return 0
 

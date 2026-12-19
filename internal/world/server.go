@@ -275,10 +275,15 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("invalid world shop catalog: %w", err)
 	}
 	if compiledCatalog.totalParts > 0 || compiledCatalog.totalKeyItems > 0 || compiledCatalog.totalRewardParts > 0 {
-		cfg.Logger.Printf("shop catalog loaded: %d parts, %d reward parts, %d key items, %d expansion tiers, %d meta achievements, %d mission clears, %d subquests, %d NPC mercs, %d cannons",
-			compiledCatalog.totalParts, compiledCatalog.totalRewardParts, compiledCatalog.totalKeyItems,
+		cfg.Logger.Printf("shop catalog loaded: %d parts, %d reward parts, %d bullets, %d explodes, %d key items, %d expansion tiers, %d meta achievements, %d mission clears, %d subquests, %d NPC mercs, %d cannons",
+			compiledCatalog.totalParts, compiledCatalog.totalRewardParts,
+			len(compiledCatalog.bulletsByID), len(compiledCatalog.explodesByID),
+			compiledCatalog.totalKeyItems,
 			len(compiledCatalog.expTiers), len(compiledCatalog.metaByID), len(compiledCatalog.missionClearRew),
 			len(compiledCatalog.subQuestRew), len(compiledCatalog.usableNPCMercs), len(compiledCatalog.availableCannons))
+		if compiledCatalog.totalParts > 0 && len(compiledCatalog.bulletsByID) == 0 {
+			cfg.Logger.Printf("WARNING: shop catalog has 0 bullet params (older schema); regenerate shop_catalog.json with scripts/extract_acv_shop_catalog.py so ACVItemData.F6/F7 populate weapon BulletParam/ExplodeParam")
+		}
 	} else if cfg.DataDir != "" {
 		cfg.Logger.Printf("shop catalog not found in %s (shop will be empty until shop_catalog.json is generated)", cfg.DataDir)
 	}

@@ -22,8 +22,12 @@ const (
 	maxMetaAchievements = 64
 	maxMissionRewards   = 512
 	maxSubQuestRewards  = 2048
-	maxUsableNPCMercs   = 80  // ACV SupportAiDoc cap (func_0099BC88)
-	maxAvailableCannons = 255 // ACV AvailableCannonList cap (func_0187A434 rejects > 0xFF)
+	maxUsableNPCMercs   = 80   // ACV SupportAiDoc cap (func_0099BC88)
+	maxAvailableCannons = 255  // ACV AvailableCannonList cap (func_0187A434 rejects > 0xFF)
+	maxShopBullets      = 4096 // regulation Bullet*.bin entries across all 11 types
+	maxShopExplodes     = 2048 // regulation BulletArise.bin (ExplodeParam) entries
+
+	expectedExplodeRecordSize = 36 // BulletArise.bin stride (0x24B)
 
 	shopIDNormal uint32 = 1
 	shopIDJunk   uint32 = 2
@@ -64,6 +68,8 @@ type ShopCatalog struct {
 	AvailableCannons     []uint32                  `json:"available_cannons,omitempty"`
 	TeamLevelExp         []uint64                  `json:"team_level_exp,omitempty"`
 	MissionTeamPoints    map[uint32]uint32         `json:"mission_team_points,omitempty"`
+	Bullets              map[uint32]string         `json:"bullets,omitempty"`
+	Explodes             map[uint32]string         `json:"explodes,omitempty"`
 }
 
 // RewardGrantEntry describes one reward item granted by a mission clear,
@@ -173,6 +179,8 @@ type compiledShopCatalog struct {
 	availableCannons  []uint32
 	teamLevelExp      []uint64
 	missionTeamPoints map[uint32]uint32
+	bulletsByID       map[uint32][]byte
+	explodesByID      map[uint32][]byte
 	totalParts        int
 	totalRewardParts  int
 	totalKeyItems     int
@@ -299,6 +307,35 @@ func expectedPartRecordSize(cat uint32) int {
 	}
 }
 
+func expectedBulletRecordSize(bulletType uint32) int {
+	switch bulletType {
+	case 1:
+		return 56 // BulletRigid (0x38B)
+	case 2:
+		return 52 // BulletEnergy (0x34B)
+	case 3:
+		return 156 // BulletMissile (0x9CB)
+	case 4:
+		return 80 // BulletExplosion (0x50B)
+	case 5:
+		return 40 // BulletBlade (0x28B)
+	case 6:
+		return 96 // BulletLaunchEnemy (0x60B)
+	case 7:
+		return 40 // BulletEcm (0x28B)
+	case 8:
+		return 56 // BulletDecoy (0x38B)
+	case 9:
+		return 72 // BulletGlue (0x48B)
+	case 10:
+		return 84 // BulletStatusError (0x54B)
+	case 11:
+		return 68 // BulletRecon (0x44B)
+	default:
+		return 0
+	}
+}
+
 // LoadShopCatalogFile reads and validates a JSON shop catalog from disk.
 // Symlinks and oversized files are rejected.
 func LoadShopCatalogFile(path string) (*ShopCatalog, error) {
@@ -340,6 +377,8 @@ func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 		metaByID:         make(map[uint32][]RewardGrantEntry),
 		missionClearRew:  make(map[uint32][]RewardGrantEntry),
 		subQuestRew:      make(map[subQuestKey]SubQuestRewardEntry),
+		bulletsByID:      make(map[uint32][]byte),
+		explodesByID:     make(map[uint32][]byte),
 	}
 	if cat == nil {
 		cc.setExpansionTiers(defaultExpansionTiers())
@@ -371,6 +410,12 @@ func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 	}
 	if len(cat.AvailableCannons) > maxAvailableCannons {
 		return nil, fmt.Errorf("shop catalog available_cannons count %d exceeds %d", len(cat.AvailableCannons), maxAvailableCannons)
+	}
+	if len(cat.Bullets) > maxShopBullets {
+		return nil, fmt.Errorf("shop catalog bullets count %d exceeds %d", len(cat.Bullets), maxShopBullets)
+	}
+	if len(cat.Explodes) > maxShopExplodes {
+		return nil, fmt.Errorf("shop catalog explodes count %d exceeds %d", len(cat.Explodes), maxShopExplodes)
 	}
 
 	for i := range cat.Parts {
@@ -542,6 +587,40 @@ func compileShopCatalog(cat *ShopCatalog) (*compiledShopCatalog, error) {
 				cc.missionTeamPoints[mid] = pts
 			}
 		}
+	}
+	for bid, b64 := range cat.Bullets {
+		if bid == 0 || b64 == "" {
+			continue
+		}
+		dec, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return nil, fmt.Errorf("bullet %d invalid base64: %w", bid, err)
+		}
+		if len(dec) < 4 {
+			return nil, fmt.Errorf("bullet %d truncated (%d bytes)", bid, len(dec))
+		}
+		btype := beU32(dec, 0)
+		want := expectedBulletRecordSize(btype)
+		if want == 0 {
+			return nil, fmt.Errorf("bullet %d has unsupported bullet_type %d", bid, btype)
+		}
+		if len(dec) != want {
+			return nil, fmt.Errorf("bullet %d (type %d) length %d != expected %d", bid, btype, len(dec), want)
+		}
+		cc.bulletsByID[bid] = dec
+	}
+	for eid, b64 := range cat.Explodes {
+		if eid == 0 || b64 == "" {
+			continue
+		}
+		dec, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return nil, fmt.Errorf("explode %d invalid base64: %w", eid, err)
+		}
+		if len(dec) != expectedExplodeRecordSize {
+			return nil, fmt.Errorf("explode %d length %d != expected %d", eid, len(dec), expectedExplodeRecordSize)
+		}
+		cc.explodesByID[eid] = dec
 	}
 	return cc, nil
 }
@@ -992,5 +1071,398 @@ func buildPartsItem(cat, partsID, modelID, price, weight, enDrain uint32, raw []
 		return &PartsItem{F13: &PTSPRMReconST{F1: basic}}
 	default:
 		return &PartsItem{}
+	}
+}
+
+// --- Big-endian Bullet*.bin / BulletArise.bin -> BulletItem / ExplodeData builders ---
+
+func beU8Slice(b []byte, off, n int) []uint32 {
+	out := make([]uint32, n)
+	for i := 0; i < n; i++ {
+		out[i] = uint32(b[off+i])
+	}
+	return out
+}
+
+func trimCStringBytes(b []byte, off, maxLen int) []byte {
+	if off >= len(b) || maxLen <= 0 {
+		return []byte{}
+	}
+	end := off + maxLen
+	if end > len(b) {
+		end = len(b)
+	}
+	seg := b[off:end]
+	n := len(seg)
+	for i := 0; i < len(seg); i++ {
+		if seg[i] == 0 {
+			n = i
+			break
+		}
+	}
+	if n >= maxLen {
+		n = maxLen - 1
+	}
+	if n <= 0 {
+		return []byte{}
+	}
+	out := make([]byte, n)
+	copy(out, seg[:n])
+	return out
+}
+
+// weaponBulletAndExplodeIDs extracts positive (bulletID, explodeID) from a weapon
+// part's raw acvparts.bin record (PTSPRM_WEAPON_ST.Shoot +0x08 / +0x10).
+// ArmUnit (cat 10) and Back/OW (cat 11) embed PTSPRM_WEAPON_ST at +0x134;
+// Shoulder (cat 12) embeds it at +0x15C.
+func weaponBulletAndExplodeIDs(cat uint32, raw []byte) (uint32, uint32) {
+	var woff int
+	switch cat {
+	case 10, 11:
+		woff = 0x134
+	case 12:
+		woff = 0x15C
+	default:
+		return 0, 0
+	}
+	if len(raw) < woff+0x14 {
+		return 0, 0
+	}
+	var bulID, expID uint32
+	if v := beS32(raw, woff+0x08); v > 0 {
+		bulID = uint32(v)
+	}
+	if v := beS32(raw, woff+0x10); v > 0 {
+		expID = uint32(v)
+	}
+	return bulID, expID
+}
+
+// buildExplodeData decodes a 36-byte BulletArise.bin row into an IsInitialized()-valid
+// ExplodeData message (ACVItemData.F7 -> ExplodeData.F10 -> func_018B60E8).
+func buildExplodeData(raw []byte) *ExplodeData {
+	if len(raw) != expectedExplodeRecordSize {
+		return nil
+	}
+	return &ExplodeData{
+		F10: &BulletAriseST{
+			F1:  beU32(raw, 0x00),
+			F2:  beS32(raw, 0x04),
+			F3:  beU32(raw, 0x08),
+			F4:  beS32(raw, 0x0C),
+			F5:  uint32(raw[0x10]),
+			F6:  uint32(raw[0x11]),
+			F7:  uint32(raw[0x12]),
+			F8:  uint32(raw[0x13]),
+			F9:  beF32(raw, 0x14),
+			F10: beF32(raw, 0x18),
+			F11: beF32(raw, 0x1C),
+			F12: beF32(raw, 0x20),
+		},
+	}
+}
+
+// buildBulletItem decodes a raw Bullet*.bin row into an IsInitialized()-valid
+// BulletItem message and its ACVItemData.F10 bullet_type discriminator (1..11).
+func buildBulletItem(raw []byte) (*BulletItem, uint32) {
+	if len(raw) < 4 {
+		return nil, 0
+	}
+	btype := beU32(raw, 0)
+	if want := expectedBulletRecordSize(btype); want == 0 || len(raw) != want {
+		return nil, 0
+	}
+	switch btype {
+	case 1: // BulletRigidST (0x38B -> BulletItem.F8)
+		return &BulletItem{
+			F8: &BulletRigidST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: beF32(raw, 0x20),
+				F13: beF32(raw, 0x24),
+				F14: beF32(raw, 0x28),
+				F15: beF32(raw, 0x2C),
+				F16: beU16(raw, 0x30),
+				F17: beU16(raw, 0x32),
+				F18: beF32(raw, 0x34),
+			},
+		}, 1
+	case 2: // BulletEnergyST (0x34B -> BulletItem.F2)
+		return &BulletItem{
+			F2: &BulletEnergyST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: beF32(raw, 0x20),
+				F13: beF32(raw, 0x24),
+				F14: beS32(raw, 0x28),
+				F15: beU16(raw, 0x2C),
+				F16: beU16(raw, 0x2E),
+				F17: beF32(raw, 0x30),
+			},
+		}, 2
+	case 3: // BulletMissileST (0x9CB -> BulletItem.F5)
+		return &BulletItem{
+			F5: &BulletMissileST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: uint32(raw[0x20]),
+				F13: uint32(raw[0x21]),
+				F14: beU8Slice(raw, 0x22, 2),
+				F15: beF32(raw, 0x24),
+				F16: beF32(raw, 0x28),
+				F17: beF32(raw, 0x2C),
+				F18: beS32(raw, 0x30),
+				F19: beS32(raw, 0x34),
+				F20: beS32(raw, 0x38),
+				F21: beS32(raw, 0x3C),
+				F22: uint32(raw[0x40]),
+				F23: uint32(raw[0x41]),
+				F24: beU8Slice(raw, 0x42, 2),
+				F25: beF32(raw, 0x44),
+				F26: beF32(raw, 0x48),
+				F27: beF32(raw, 0x4C),
+				F28: beF32(raw, 0x50),
+				F29: beF32(raw, 0x54),
+				F30: beF32(raw, 0x58),
+				F31: uint32(raw[0x5C]),
+				F32: uint32(raw[0x5D]),
+				F33: beS16(raw, 0x5E),
+				F34: beF32(raw, 0x60),
+				F35: uint32(raw[0x64]),
+				F36: uint32(raw[0x65]),
+				F37: uint32(raw[0x66]),
+				F38: uint32(raw[0x67]),
+				F39: uint32(raw[0x68]),
+				F40: uint32(raw[0x69]),
+				F41: beU16(raw, 0x6A),
+				F42: beS32(raw, 0x6C),
+				F43: beF32(raw, 0x70),
+				F44: beF32(raw, 0x74),
+				F45: uint32(raw[0x78]),
+				F46: uint32(raw[0x79]),
+				F47: beU8Slice(raw, 0x7A, 2),
+				F48: beU32(raw, 0x7C),
+				F49: uint32(raw[0x80]),
+				F50: uint32(raw[0x81]),
+				F51: beU16(raw, 0x82),
+				F52: beU16(raw, 0x84),
+				F53: beU16(raw, 0x86),
+				F54: beF32(raw, 0x88),
+				F55: beF32(raw, 0x8C),
+				F56: beU8Slice(raw, 0x90, 12),
+			},
+		}, 3
+	case 4: // BulletExplosionST (0x50B -> BulletItem.F7)
+		return &BulletItem{
+			F7: &BulletExplosionST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: beF32(raw, 0x20),
+				F13: beF32(raw, 0x24),
+				F14: beF32(raw, 0x28),
+				F15: beF32(raw, 0x2C),
+				F16: beF32(raw, 0x30),
+				F17: beF32(raw, 0x34),
+				F18: beF32(raw, 0x38),
+				F19: uint32(raw[0x3C]),
+				F20: uint32(raw[0x3D]),
+				F21: beU8Slice(raw, 0x3E, 18),
+			},
+		}, 4
+	case 5: // BulletBladeST (0x28B -> BulletItem.F4)
+		return &BulletItem{
+			F4: &BulletBladeST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: uint32(raw[0x20]),
+				F13: beU8Slice(raw, 0x21, 3),
+				F14: beF32(raw, 0x24),
+			},
+		}, 5
+	case 6: // BulletLaunchEnemyST (0x60B -> BulletItem.F9)
+		return &BulletItem{
+			F9: &BulletLaunchEnemyST{
+				F1:  beU32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: trimCStringBytes(raw, 0x20, 16),
+				F13: trimCStringBytes(raw, 0x30, 16),
+				F14: trimCStringBytes(raw, 0x40, 32),
+			},
+		}, 6
+	case 7: // BulletEcmST (0x28B -> BulletItem.F1)
+		return &BulletItem{
+			F1: &BulletEcmST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: beS16(raw, 0x20),
+				F13: beS16(raw, 0x22),
+				F14: beF32(raw, 0x24),
+			},
+		}, 7
+	case 8: // BulletDecoyST (0x38B -> BulletItem.F3)
+		return &BulletItem{
+			F3: &BulletDecoyST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: beS16(raw, 0x20),
+				F13: beS16(raw, 0x22),
+				F14: beF32(raw, 0x24),
+				F15: beU8Slice(raw, 0x28, 8),
+				F16: beF32(raw, 0x30),
+				F17: beF32(raw, 0x34),
+			},
+		}, 8
+	case 9: // BulletGlueST (0x48B -> BulletItem.F6)
+		return &BulletItem{
+			F6: &BulletGlueST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: beU32(raw, 0x20),
+				F13: beF32(raw, 0x24),
+				F14: beF32(raw, 0x28),
+				F15: beS32(raw, 0x2C),
+				F16: beF32(raw, 0x30),
+				F17: beF32(raw, 0x34),
+				F18: beF32(raw, 0x38),
+				F19: beU16(raw, 0x3C),
+				F20: beU8Slice(raw, 0x3E, 2),
+				F21: beU32(raw, 0x40),
+				F22: uint32(raw[0x44]),
+				F23: uint32(raw[0x45]),
+				F24: beU16(raw, 0x46),
+			},
+		}, 9
+	case 10: // BulletStatusErrorST (0x54B -> BulletItem.F12)
+		return &BulletItem{
+			F12: &BulletStatusErrorST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beF32(raw, 0x10),
+				F9:  beF32(raw, 0x14),
+				F10: beF32(raw, 0x18),
+				F11: beF32(raw, 0x1C),
+				F12: beU16(raw, 0x20),
+				F13: beU16(raw, 0x22),
+				F14: beS32(raw, 0x24),
+				F15: beS16(raw, 0x28),
+				F16: beS16(raw, 0x2A),
+				F17: beS16(raw, 0x2C),
+				F18: beS16(raw, 0x2E),
+				F19: beS16(raw, 0x30),
+				F20: beS16(raw, 0x32),
+				F21: beS16(raw, 0x34),
+				F22: uint32(raw[0x36]),
+				F23: beU8Slice(raw, 0x37, 29),
+			},
+		}, 10
+	case 11: // BulletReconST (0x44B -> BulletItem.F13)
+		return &BulletItem{
+			F13: &BulletReconST{
+				F1:  beS32(raw, 0x00),
+				F2:  uint32(raw[0x04]),
+				F3:  uint32(raw[0x05]),
+				F4:  uint32(raw[0x06]),
+				F5:  uint32(raw[0x07]),
+				F6:  beF32(raw, 0x08),
+				F7:  beF32(raw, 0x0C),
+				F8:  beU8Slice(raw, 0x10, 16),
+				F9:  beS32(raw, 0x20),
+				F10: beF32(raw, 0x24),
+				F11: beF32(raw, 0x28),
+				F12: beS16(raw, 0x2C),
+				F13: beS16(raw, 0x2E),
+				F14: beS16(raw, 0x30),
+				F15: beS16(raw, 0x32),
+				F16: beU8Slice(raw, 0x34, 16),
+			},
+		}, 11
+	default:
+		return nil, 0
 	}
 }

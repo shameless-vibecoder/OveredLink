@@ -1016,3 +1016,359 @@ func TestShopTeamLevelUnlockGatingAndTeamPointsProgression(t *testing.T) {
 		t.Fatalf("Lv5 pilot buy locked part failed: %d", st)
 	}
 }
+
+func TestBulletItemAndExplodeDataAllTypesRoundTrip(t *testing.T) {
+	putF32 := func(b []byte, off int, v float32) {
+		binary.BigEndian.PutUint32(b[off:off+4], math.Float32bits(v))
+	}
+
+	// Verify all 11 BulletParam types (F10=1..11) marshal & unmarshal losslessly
+	// with exact binary-verified field mappings and repeated slice lengths.
+	for btype := uint32(1); btype <= 11; btype++ {
+		sz := expectedBulletRecordSize(btype)
+		if sz == 0 {
+			t.Fatalf("bullet_type %d returned size 0", btype)
+		}
+		raw := make([]byte, sz)
+		binary.BigEndian.PutUint32(raw[0:4], btype)
+		raw[4], raw[5], raw[6], raw[7] = 11, 22, 33, 44
+		putF32(raw, 0x08, 12.5)
+		putF32(raw, 0x0C, 3.25)
+
+		switch btype {
+		case 1: // Rigid
+			putF32(raw, 0x2C, 99.5)
+			binary.BigEndian.PutUint16(raw[0x30:0x32], 1234)
+			binary.BigEndian.PutUint16(raw[0x32:0x34], 5678)
+			putF32(raw, 0x34, 0.75)
+		case 2: // Energy
+			binary.BigEndian.PutUint32(raw[0x28:0x2C], ^uint32(4)) // -5
+			binary.BigEndian.PutUint16(raw[0x2C:0x2E], 42)
+			binary.BigEndian.PutUint16(raw[0x2E:0x30], 84)
+			putF32(raw, 0x30, 1.5)
+		case 3: // Missile
+			raw[0x22], raw[0x23] = 7, 8
+			raw[0x42], raw[0x43] = 9, 10
+			binary.BigEndian.PutUint16(raw[0x5E:0x60], 0xFFFE) // -2
+			raw[0x7A], raw[0x7B] = 11, 12
+			putF32(raw, 0x88, 180.0)
+			putF32(raw, 0x8C, 2.5)
+			for i := 0; i < 12; i++ {
+				raw[0x90+i] = byte(100 + i)
+			}
+		case 4: // Explosion
+			raw[0x3C], raw[0x3D] = 5, 6
+			for i := 0; i < 18; i++ {
+				raw[0x3E+i] = byte(i + 1)
+			}
+		case 5: // Blade
+			raw[0x20] = 3
+			raw[0x21], raw[0x22], raw[0x23] = 1, 2, 3
+			putF32(raw, 0x24, 2.25)
+		case 6: // LaunchEnemy
+			copy(raw[0x20:0x30], "sg-gat1")
+			copy(raw[0x30:0x40], "e8000")
+			// Leave +0x40..+0x60 empty to verify non-nil empty bytes emission (IsInit 0x3FFF).
+		case 7: // ECM
+			binary.BigEndian.PutUint16(raw[0x20:0x22], 0xFFFF) // -1
+			binary.BigEndian.PutUint16(raw[0x22:0x24], 300)
+			putF32(raw, 0x24, 45.0)
+		case 8: // Decoy
+			binary.BigEndian.PutUint16(raw[0x20:0x22], 120)
+			binary.BigEndian.PutUint16(raw[0x22:0x24], 0xFFFB) // -5
+			putF32(raw, 0x24, 15.0)
+			for i := 0; i < 8; i++ {
+				raw[0x28+i] = byte(20 + i)
+			}
+			putF32(raw, 0x30, 6.5)
+			putF32(raw, 0x34, 7.5)
+		case 9: // Glue
+			binary.BigEndian.PutUint32(raw[0x20:0x24], 77)
+			raw[0x3E], raw[0x3F] = 13, 14
+			binary.BigEndian.PutUint32(raw[0x40:0x44], 88)
+			raw[0x44], raw[0x45] = 4, 5
+			binary.BigEndian.PutUint16(raw[0x46:0x48], 99)
+		case 10: // StatusError
+			binary.BigEndian.PutUint16(raw[0x20:0x22], 10)
+			binary.BigEndian.PutUint16(raw[0x28:0x2A], 0xFFF0) // -16
+			raw[0x36] = 9
+			for i := 0; i < 29; i++ {
+				raw[0x37+i] = byte(i)
+			}
+		case 11: // Recon
+			for i := 0; i < 16; i++ {
+				raw[0x10+i] = byte(i + 1)
+				raw[0x34+i] = byte(50 + i)
+			}
+			binary.BigEndian.PutUint16(raw[0x2C:0x2E], 0xFFFC) // -4
+		}
+
+		bul, gotType := buildBulletItem(raw)
+		if bul == nil || gotType != btype {
+			t.Fatalf("type %d: buildBulletItem = (%v, %d)", btype, bul, gotType)
+		}
+		wire, err := MarshalProto(bul)
+		if err != nil {
+			t.Fatalf("type %d: MarshalProto: %v", btype, err)
+		}
+		var rt BulletItem
+		if err := UnmarshalProto(wire, &rt); err != nil {
+			t.Fatalf("type %d: UnmarshalProto: %v", btype, err)
+		}
+		switch btype {
+		case 1:
+			if rt.F8 == nil || rt.F8.F1 != 1 || rt.F8.F6 != 12.5 || rt.F8.F16 != 1234 || rt.F8.F17 != 5678 || rt.F8.F18 != 0.75 {
+				t.Fatalf("type 1 mismatch: %+v", rt.F8)
+			}
+		case 2:
+			if rt.F2 == nil || rt.F2.F1 != 2 || rt.F2.F14 != -5 || rt.F2.F15 != 42 || rt.F2.F17 != 1.5 {
+				t.Fatalf("type 2 mismatch: %+v", rt.F2)
+			}
+		case 3:
+			if rt.F5 == nil || rt.F5.F1 != 3 || len(rt.F5.F14) != 2 || len(rt.F5.F24) != 2 || len(rt.F5.F47) != 2 || len(rt.F5.F56) != 12 || rt.F5.F33 != -2 || rt.F5.F54 != 180.0 || rt.F5.F56[11] != 111 {
+				t.Fatalf("type 3 mismatch: %+v", rt.F5)
+			}
+		case 4:
+			if rt.F7 == nil || rt.F7.F1 != 4 || rt.F7.F19 != 5 || len(rt.F7.F21) != 18 || rt.F7.F21[17] != 18 {
+				t.Fatalf("type 4 mismatch: %+v", rt.F7)
+			}
+		case 5:
+			if rt.F4 == nil || rt.F4.F1 != 5 || rt.F4.F6 != 12.5 || rt.F4.F12 != 3 || len(rt.F4.F13) != 3 || rt.F4.F14 != 2.25 {
+				t.Fatalf("type 5 mismatch: %+v", rt.F4)
+			}
+		case 6:
+			if rt.F9 == nil || rt.F9.F1 != 6 || string(rt.F9.F12) != "sg-gat1" || string(rt.F9.F13) != "e8000" || rt.F9.F14 == nil || len(rt.F9.F14) != 0 {
+				t.Fatalf("type 6 mismatch: %+v", rt.F9)
+			}
+		case 7:
+			if rt.F1 == nil || rt.F1.F1 != 7 || rt.F1.F12 != -1 || rt.F1.F13 != 300 || rt.F1.F14 != 45.0 {
+				t.Fatalf("type 7 mismatch: %+v", rt.F1)
+			}
+		case 8:
+			if rt.F3 == nil || rt.F3.F1 != 8 || rt.F3.F13 != -5 || len(rt.F3.F15) != 8 || rt.F3.F16 != 6.5 || rt.F3.F17 != 7.5 {
+				t.Fatalf("type 8 mismatch: %+v", rt.F3)
+			}
+		case 9:
+			if rt.F6 == nil || rt.F6.F1 != 9 || rt.F6.F12 != 77 || len(rt.F6.F20) != 2 || rt.F6.F21 != 88 || rt.F6.F24 != 99 {
+				t.Fatalf("type 9 mismatch: %+v", rt.F6)
+			}
+		case 10:
+			if rt.F12 == nil || rt.F12.F1 != 10 || rt.F12.F15 != -16 || rt.F12.F22 != 9 || len(rt.F12.F23) != 29 || rt.F12.F23[28] != 28 {
+				t.Fatalf("type 10 mismatch: %+v", rt.F12)
+			}
+		case 11:
+			if rt.F13 == nil || rt.F13.F1 != 11 || len(rt.F13.F8) != 16 || rt.F13.F12 != -4 || len(rt.F13.F16) != 16 || rt.F13.F16[15] != 65 {
+				t.Fatalf("type 11 mismatch: %+v", rt.F13)
+			}
+		}
+	}
+
+	// Verify ExplodeData.F10 (BulletAriseST, 36B) wire round-trip.
+	eraw := make([]byte, expectedExplodeRecordSize)
+	binary.BigEndian.PutUint32(eraw[0x00:0x04], 4001)
+	binary.BigEndian.PutUint32(eraw[0x04:0x08], ^uint32(0)) // -1
+	binary.BigEndian.PutUint32(eraw[0x08:0x0C], 25)
+	binary.BigEndian.PutUint32(eraw[0x0C:0x10], 50)
+	eraw[0x10], eraw[0x11], eraw[0x12], eraw[0x13] = 1, 2, 3, 4
+	putF32(eraw, 0x14, 15.0)
+	putF32(eraw, 0x18, 30.0)
+	putF32(eraw, 0x1C, 0.5)
+	putF32(eraw, 0x20, 1.25)
+
+	exp := buildExplodeData(eraw)
+	if exp == nil || exp.F10 == nil {
+		t.Fatal("buildExplodeData returned nil")
+	}
+	ewire, err := MarshalProto(exp)
+	if err != nil {
+		t.Fatalf("MarshalProto(ExplodeData): %v", err)
+	}
+	var ert ExplodeData
+	if err := UnmarshalProto(ewire, &ert); err != nil {
+		t.Fatalf("UnmarshalProto(ExplodeData): %v", err)
+	}
+	if ert.F10 == nil || ert.F10.F1 != 4001 || ert.F10.F2 != -1 || ert.F10.F5 != 1 || ert.F10.F9 != 15.0 || ert.F10.F10 != 30.0 || ert.F10.F12 != 1.25 {
+		t.Fatalf("ExplodeData round-trip mismatch: %+v", ert.F10)
+	}
+}
+
+func TestShopCatalogBulletAndExplodeValidation(t *testing.T) {
+	badCases := []struct {
+		name string
+		cat  *ShopCatalog
+	}{
+		{
+			name: "invalid bullet base64",
+			cat:  &ShopCatalog{Version: 1, Bullets: map[uint32]string{10060: "%%%bad%%%"}},
+		},
+		{
+			name: "truncated bullet",
+			cat:  &ShopCatalog{Version: 1, Bullets: map[uint32]string{10060: base64.StdEncoding.EncodeToString([]byte{0, 5})}},
+		},
+		{
+			name: "unsupported bullet_type 0",
+			cat:  &ShopCatalog{Version: 1, Bullets: map[uint32]string{10060: base64.StdEncoding.EncodeToString(make([]byte, 40))}},
+		},
+		{
+			name: "wrong bullet stride for blade",
+			cat: func() *ShopCatalog {
+				b := make([]byte, 56) // blade must be 40B
+				binary.BigEndian.PutUint32(b[0:4], 5)
+				return &ShopCatalog{Version: 1, Bullets: map[uint32]string{10060: base64.StdEncoding.EncodeToString(b)}}
+			}(),
+		},
+		{
+			name: "wrong explode stride",
+			cat:  &ShopCatalog{Version: 1, Explodes: map[uint32]string{60110: base64.StdEncoding.EncodeToString(make([]byte, 32))}},
+		},
+	}
+	for _, tc := range badCases {
+		if _, err := compileShopCatalog(tc.cat); err == nil {
+			t.Fatalf("%s: expected compileShopCatalog error, got nil", tc.name)
+		}
+	}
+}
+
+func TestShopRPCsPopulateBulletItemAndExplodeData(t *testing.T) {
+	dir := t.TempDir()
+	putF32 := func(b []byte, off int, v float32) {
+		binary.BigEndian.PutUint32(b[off:off+4], math.Float32bits(v))
+	}
+
+	// Cat 10 Laser Blade (KO-4T5, pid=330, bul_id=10060, exp_id=0, growable)
+	bladePartRaw := make([]byte, 416)
+	binary.BigEndian.PutUint16(bladePartRaw[0x00:0x02], 330)
+	binary.BigEndian.PutUint16(bladePartRaw[0x02:0x04], 330)
+	binary.BigEndian.PutUint32(bladePartRaw[0x04:0x08], 25000)
+	bladePartRaw[0x0C] = 10
+	bladePartRaw[0x0D] = 1 // growable
+	binary.BigEndian.PutUint32(bladePartRaw[0x134+0x08:0x134+0x0C], 10060)
+	putF32(bladePartRaw, 0x134+0x58, 3500.0) // base attack power
+
+	// Cat 12 Shoulder Missile (pid=110, bul_id=50110, exp_id=60110)
+	shoulderRaw := make([]byte, 452)
+	binary.BigEndian.PutUint16(shoulderRaw[0x00:0x02], 110)
+	binary.BigEndian.PutUint16(shoulderRaw[0x02:0x04], 110)
+	binary.BigEndian.PutUint32(shoulderRaw[0x04:0x08], 30000)
+	shoulderRaw[0x0C] = 12
+	binary.BigEndian.PutUint32(shoulderRaw[0x15C+0x08:0x15C+0x0C], 50110)
+	binary.BigEndian.PutUint32(shoulderRaw[0x15C+0x10:0x15C+0x14], 60110)
+
+	// Cat 0 Head (non-weapon)
+	headRaw := make([]byte, 324)
+	binary.BigEndian.PutUint16(headRaw[0x00:0x02], 100)
+	binary.BigEndian.PutUint16(headRaw[0x02:0x04], 100)
+	binary.BigEndian.PutUint32(headRaw[0x04:0x08], 10000)
+
+	// BulletBlade row (40B, type=5, len=12.0, width=2.0)
+	bladeBulRaw := make([]byte, 40)
+	binary.BigEndian.PutUint32(bladeBulRaw[0x00:0x04], 5)
+	putF32(bladeBulRaw, 0x08, 12.0)
+	putF32(bladeBulRaw, 0x24, 2.0)
+
+	// BulletMissile row (156B, type=3, speed=140.0)
+	misBulRaw := make([]byte, 156)
+	binary.BigEndian.PutUint32(misBulRaw[0x00:0x04], 3)
+	putF32(misBulRaw, 0x08, 140.0)
+
+	// BulletArise row (36B, r1=18.0, r2=36.0)
+	expRaw := make([]byte, 36)
+	binary.BigEndian.PutUint32(expRaw[0x00:0x04], 4000)
+	putF32(expRaw, 0x14, 18.0)
+	putF32(expRaw, 0x18, 36.0)
+
+	cat := &ShopCatalog{
+		Version: 1,
+		Parts: []ShopPartEntry{
+			{ShopID: 1, LineupID: 1, Category: 10, PartsID: 330, Price: 25000, RawParamB64: base64.StdEncoding.EncodeToString(bladePartRaw)},
+			{ShopID: 1, LineupID: 2, Category: 12, PartsID: 110, Price: 30000, RawParamB64: base64.StdEncoding.EncodeToString(shoulderRaw)},
+			{ShopID: 1, LineupID: 3, Category: 0, PartsID: 100, Price: 10000, RawParamB64: base64.StdEncoding.EncodeToString(headRaw)},
+		},
+		Bullets: map[uint32]string{
+			10060: base64.StdEncoding.EncodeToString(bladeBulRaw),
+			50110: base64.StdEncoding.EncodeToString(misBulRaw),
+		},
+		Explodes: map[uint32]string{
+			60110: base64.StdEncoding.EncodeToString(expRaw),
+		},
+	}
+
+	srv := newShopTestServer(t, dir, cat)
+	defer srv.Close()
+	pid := registerPilotWithAu(t, srv, "BladePilot", 200000)
+
+	// 1. RPC 1077 (single shop item) returns real F6 + F10=5 for laser blade, F6 + F7 + F10=3 for shoulder, nil/0 for head.
+	st, b1077 := callRPCTest(t, srv, "BladePilot", 1077, RequestGetPlayerShopForPartsData{F1: pid, F2: 1, F3: 1})
+	var s1077 PlayerShopForPartsLineupData
+	if st != 0 || UnmarshalProto(b1077, &s1077) != nil {
+		t.Fatalf("1077 blade failed: st=%d", st)
+	}
+	if s1077.F10 != 5 || s1077.F6 == nil || s1077.F6.F4 == nil || s1077.F6.F4.F6 != 12.0 || s1077.F6.F4.F14 != 2.0 || s1077.F7 != nil {
+		t.Fatalf("1077 blade F6/F7/F10 wrong: F10=%d F6=%+v F7=%+v", s1077.F10, s1077.F6, s1077.F7)
+	}
+
+	// 2. RPC 1154 (batch shop items) covers all 3 items cleanly.
+	st, b1154 := callRPCTest(t, srv, "BladePilot", 1154, RequestGetPlayerShopForPartsDataList{
+		F1: pid,
+		F2: []PlayerShopLineupData{{F1: 1, F2: 1}, {F1: 1, F2: 2}, {F1: 1, F2: 3}},
+	})
+	var s1154 PlayerShopItemDataList
+	if st != 0 || UnmarshalProto(b1154, &s1154) != nil || len(s1154.F1) != 3 {
+		t.Fatalf("1154 batch failed: st=%d len=%d", st, len(s1154.F1))
+	}
+	shItem := s1154.F1[1].F3
+	if shItem.F10 != 3 || shItem.F6 == nil || shItem.F6.F5 == nil || shItem.F6.F5.F6 != 140.0 ||
+		shItem.F7 == nil || shItem.F7.F10 == nil || shItem.F7.F10.F9 != 18.0 || shItem.F7.F10.F10 != 36.0 {
+		t.Fatalf("1154 shoulder F6/F7/F10 wrong: F10=%d F6=%+v F7=%+v", shItem.F10, shItem.F6, shItem.F7)
+	}
+	hdItem := s1154.F1[2].F3
+	if hdItem.F10 != 0 || hdItem.F6 != nil || hdItem.F7 != nil {
+		t.Fatalf("1154 head unexpectedly has bullet/explode: F10=%d F6=%v F7=%v", hdItem.F10, hdItem.F6, hdItem.F7)
+	}
+
+	// 3. RPC 1078 (buy laser blade with Power tuning) -> ACVItemData carries F6 + F10=5.
+	st, b1078 := callRPCTest(t, srv, "BladePilot", 1078, RequestBuyPlayerShopForParts{
+		F1: pid, F2: 1, F3: 1, F4: 10, F5: 25000, F6: []byte("KO-4T5"), F7: 2,
+	})
+	var bought ACVItemData
+	if st != 0 || UnmarshalProto(b1078, &bought) != nil {
+		t.Fatalf("1078 buy blade failed: st=%d", st)
+	}
+	if bought.F10 != 5 || bought.F6 == nil || bought.F6.F4 == nil || bought.F6.F4.F6 != 12.0 || bought.F6.F4.F14 != 2.0 {
+		t.Fatalf("1078 bought blade missing BulletBladeST: F10=%d F6=%+v", bought.F10, bought.F6)
+	}
+
+	// 4. Grow the blade 1/9 via RPC 1089 and verify RPC 1029 still returns intact F6 + F10=5 alongside grown F5!
+	if st, _ := callRPCTest(t, srv, "BladePilot", 1089, RegisterBattleNormalResult{
+		F1: pid,
+		F2: BattleNormalInfo{F1: 1, F2: 1, F3: 1, F5: 501, F6: 1000, F12: []uint64{bought.F1}},
+	}); st != 0 {
+		t.Fatalf("1089 grow blade failed: st=%d", st)
+	}
+	st, b1029 := callRPCTest(t, srv, "BladePilot", 1029, RequestGetItemDataList{F1: []uint64{bought.F1}})
+	var l1029 ItemDataList
+	if st != 0 || UnmarshalProto(b1029, &l1029) != nil || len(l1029.F1) != 1 {
+		t.Fatalf("1029 grown blade failed: st=%d len=%d", st, len(l1029.F1))
+	}
+	grown := l1029.F1[0]
+	if grown.F18 != 1 || grown.F10 != 5 || grown.F6 == nil || grown.F6.F4 == nil || grown.F6.F4.F6 != 12.0 || grown.F6.F4.F14 != 2.0 {
+		t.Fatalf("1029 grown blade lost BulletBladeST: curGrow=%d F10=%d F6=%+v", grown.F18, grown.F10, grown.F6)
+	}
+
+	// 5. Sell the grown blade into the Junk Shop (1079) and verify RPC 1127 & 1155 also carry F6 + F10=5!
+	if st, _ := callRPCTest(t, srv, "BladePilot", 1079, RequestSellPartsAtPlayerShop{F1: pid, F2: bought.F1}); st != 0 {
+		t.Fatalf("1079 sell blade failed: st=%d", st)
+	}
+	st, b1127 := callRPCTest(t, srv, "BladePilot", 1127, RequestGetPlayerShopForPartsData{F1: pid, F2: shopIDJunk, F3: 1})
+	var j1127 ACVItemData
+	if st != 0 || UnmarshalProto(b1127, &j1127) != nil || j1127.F10 != 5 || j1127.F6 == nil || j1127.F6.F4 == nil {
+		t.Fatalf("1127 junk blade missing F6: st=%d F10=%d F6=%+v", st, j1127.F10, j1127.F6)
+	}
+	st, b1155 := callRPCTest(t, srv, "BladePilot", 1155, RequestGetPlayerShopForPartsDataList{
+		F1: pid, F2: []PlayerShopLineupData{{F1: shopIDJunk, F2: 1}},
+	})
+	var j1155 PlayerShopForJunkPartsDataList
+	if st != 0 || UnmarshalProto(b1155, &j1155) != nil || len(j1155.F1) != 1 || j1155.F1[0].F3.F10 != 5 || j1155.F1[0].F3.F6 == nil || j1155.F1[0].F3.F6.F4 == nil {
+		t.Fatalf("1155 junk batch blade missing F6: st=%d len=%d", st, len(j1155.F1))
+	}
+}
