@@ -57,13 +57,25 @@ var (
 // ErrNothingToSnapshot is returned when no source file exists yet (a fresh server).
 var ErrNothingToSnapshot = errors.New("nothing to snapshot yet (no state on disk)")
 
+// WorldSource describes an additional title-isolated World storage root
+// (e.g. ACVD at <DataDir>/world-acvd archived under "world-acvd/").
+// Additional title roots must be siblings of WorldDir, never nested inside it.
+type WorldSource struct {
+	Title         string                                      // e.g. "acvd"
+	ArchivePrefix string                                      // defaults to "world-" + Title
+	Dir           string                                      // e.g. <DataDir>/world-acvd
+	BlobDirs      []string                                    // defaults to worldBlobDirs
+	Quiesce       func(read func(flushErr error) error) error // optional store quiesce hook
+}
+
 // Config configures a snapshot Manager.
 type Config struct {
-	DataDir    string // server data dir (scores.json, bans.json)
-	WorldDir   string // world state dir; defaults to <DataDir>/world
-	KeyDir     string // world RSA key dir; only read when IncludeKeys is set
-	Dir        string // snapshot output dir; defaults to <DataDir>/backups/auto
-	RPCNDBPath string // optional self-hosted RPCN sqlite database
+	DataDir     string        // server data dir (scores.json, bans.json)
+	WorldDir    string        // primary ACV world state dir; defaults to <DataDir>/world
+	ExtraWorlds []WorldSource // additional title-isolated world roots (e.g. world-acvd)
+	KeyDir      string        // world RSA key dir; only read when IncludeKeys is set
+	Dir         string        // snapshot output dir; defaults to <DataDir>/backups/auto
+	RPCNDBPath  string        // optional self-hosted RPCN sqlite database
 
 	Interval    time.Duration // time between scheduled snapshots; 0 disables the schedule
 	KeepRecent  int           // newest snapshots always kept (minimum 1)
@@ -90,15 +102,16 @@ type FileEntry struct {
 
 // Manifest is the MANIFEST.json document stored inside every snapshot.
 type Manifest struct {
-	Format      int         `json:"format"`
-	Tool        string      `json:"tool"`
-	CreatedUnix int64       `json:"created_unix"`
-	Created     string      `json:"created"`
-	World       bool        `json:"world"`
-	RPCNDB      bool        `json:"rpcn_db"`
-	Keys        bool        `json:"keys"`
-	Warnings    []string    `json:"warnings,omitempty"`
-	Files       []FileEntry `json:"files"`
+	Format      int             `json:"format"`
+	Tool        string          `json:"tool"`
+	CreatedUnix int64           `json:"created_unix"`
+	Created     string          `json:"created"`
+	World       bool            `json:"world"`
+	ExtraWorlds map[string]bool `json:"extra_worlds,omitempty"`
+	RPCNDB      bool            `json:"rpcn_db"`
+	Keys        bool            `json:"keys"`
+	Warnings    []string        `json:"warnings,omitempty"`
+	Files       []FileEntry     `json:"files"`
 }
 
 // Entry describes a snapshot archive on disk.
@@ -112,12 +125,13 @@ type Entry struct {
 // Result is returned by a completed snapshot run.
 type Result struct {
 	Entry
-	Files    int      `json:"files"`
-	World    bool     `json:"world"`
-	RPCNDB   bool     `json:"rpcn_db"`
-	Keys     bool     `json:"keys"`
-	Warnings []string `json:"warnings,omitempty"`
-	Pruned   []string `json:"pruned,omitempty"`
+	Files       int             `json:"files"`
+	World       bool            `json:"world"`
+	ExtraWorlds map[string]bool `json:"extra_worlds,omitempty"`
+	RPCNDB      bool            `json:"rpcn_db"`
+	Keys        bool            `json:"keys"`
+	Warnings    []string        `json:"warnings,omitempty"`
+	Pruned      []string        `json:"pruned,omitempty"`
 }
 
 // Status summarizes the snapshot schedule for the admin API.
@@ -153,13 +167,84 @@ type Manager struct {
 	stopOnce sync.Once
 }
 
+func validWorldTitle(s string) bool {
+	if len(s) == 0 || len(s) > 24 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSubpathOf(child, parent string) bool {
+	if child == "" || parent == "" {
+		return false
+	}
+	absChild, err1 := filepath.Abs(child)
+	absParent, err2 := filepath.Abs(parent)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absParent, absChild)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 // New validates cfg and returns a Manager. It does not touch the disk.
 func New(cfg Config) (*Manager, error) {
-	if cfg.DataDir == "" && cfg.WorldDir == "" && cfg.RPCNDBPath == "" {
+	if cfg.DataDir == "" && cfg.WorldDir == "" && len(cfg.ExtraWorlds) == 0 && cfg.RPCNDBPath == "" {
 		return nil, errors.New("backup: nothing to back up (no data dir, world dir or RPCN database)")
 	}
 	if cfg.WorldDir == "" && cfg.DataDir != "" {
 		cfg.WorldDir = filepath.Join(cfg.DataDir, "world")
+	}
+	if len(cfg.ExtraWorlds) > 0 {
+		seenTitles := make(map[string]bool, len(cfg.ExtraWorlds))
+		seenPrefixes := make(map[string]bool, len(cfg.ExtraWorlds))
+		normalized := make([]WorldSource, 0, len(cfg.ExtraWorlds))
+		for _, ew := range cfg.ExtraWorlds {
+			title := strings.ToLower(strings.TrimSpace(ew.Title))
+			if !validWorldTitle(title) || title == "acv" {
+				return nil, fmt.Errorf("backup: invalid extra world title %q", ew.Title)
+			}
+			prefix := strings.TrimSpace(ew.ArchivePrefix)
+			wantPrefix := "world-" + title
+			if prefix == "" {
+				prefix = wantPrefix
+			}
+			if prefix != wantPrefix {
+				return nil, fmt.Errorf("backup: extra world %q archive prefix must be %q (got %q)", title, wantPrefix, prefix)
+			}
+			if ew.Dir == "" {
+				return nil, fmt.Errorf("backup: extra world %q requires a storage directory", title)
+			}
+			if cfg.WorldDir != "" && (isSubpathOf(ew.Dir, cfg.WorldDir) || isSubpathOf(cfg.WorldDir, ew.Dir)) {
+				return nil, fmt.Errorf("backup: extra world %q dir %q must be a sibling of primary world dir %q, not nested", title, ew.Dir, cfg.WorldDir)
+			}
+			if seenTitles[title] || seenPrefixes[prefix] {
+				return nil, fmt.Errorf("backup: duplicate extra world %q", title)
+			}
+			seenTitles[title] = true
+			seenPrefixes[prefix] = true
+			blobs := ew.BlobDirs
+			if len(blobs) == 0 {
+				blobs = worldBlobDirs
+			}
+			normalized = append(normalized, WorldSource{
+				Title:         title,
+				ArchivePrefix: prefix,
+				Dir:           ew.Dir,
+				BlobDirs:      append([]string(nil), blobs...),
+				Quiesce:       ew.Quiesce,
+			})
+		}
+		cfg.ExtraWorlds = normalized
 	}
 	if cfg.Dir == "" {
 		if cfg.DataDir == "" {
@@ -847,6 +932,113 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 		}
 	}
 
+	// Additional title-isolated World storage roots (e.g. world-acvd).
+	degradedExtraWorld := false
+	for _, ew := range cfg.ExtraWorlds {
+		if cerr := ctx.Err(); cerr != nil {
+			return res, cerr
+		}
+		if man.ExtraWorlds == nil {
+			man.ExtraWorlds = make(map[string]bool, len(cfg.ExtraWorlds))
+		}
+		stageDir, serr := os.MkdirTemp(cfg.Dir, ".tmp-world-stage-")
+		if serr != nil {
+			return res, serr
+		}
+		defer os.RemoveAll(stageDir)
+		hasStagedState := false
+		hasStagedCatalog := false
+		stageExtra := func(flushErr error) error {
+			if flushErr != nil {
+				degradedExtraWorld = true
+				warnings = append(warnings, fmt.Sprintf("flush of pending %s world writes failed (retention pruning skipped), archived the last state on disk: %v", ew.Title, flushErr))
+			}
+			ok, cerr := copyOrHardlinkFile(filepath.Join(ew.Dir, "state.json"), filepath.Join(stageDir, "state.json"))
+			if cerr != nil {
+				return cerr
+			}
+			if !ok {
+				degradedExtraWorld = true
+				warnings = append(warnings, fmt.Sprintf("%s/state.json missing (retention pruning skipped)", ew.ArchivePrefix))
+				return nil
+			}
+			hasStagedState = true
+			if catOK, cerr2 := copyOrHardlinkFile(filepath.Join(ew.Dir, "shop_catalog.json"), filepath.Join(stageDir, "shop_catalog.json")); cerr2 != nil {
+				return cerr2
+			} else if catOK {
+				hasStagedCatalog = true
+			}
+			for _, sub := range ew.BlobDirs {
+				if cerr := ctx.Err(); cerr != nil {
+					return cerr
+				}
+				srcSub := filepath.Join(ew.Dir, sub)
+				ents, rerr := os.ReadDir(srcSub)
+				if errors.Is(rerr, os.ErrNotExist) {
+					continue
+				}
+				if rerr != nil {
+					return rerr
+				}
+				for _, e := range ents {
+					nm := e.Name()
+					if !e.Type().IsRegular() || strings.Contains(nm, ".tmp") || !strings.HasSuffix(nm, ".bin") {
+						continue
+					}
+					if _, cerr2 := copyOrHardlinkFile(filepath.Join(srcSub, nm), filepath.Join(stageDir, sub, nm)); cerr2 != nil {
+						return cerr2
+					}
+				}
+			}
+			return nil
+		}
+		if ew.Quiesce != nil {
+			err = ew.Quiesce(stageExtra)
+		} else {
+			err = stageExtra(nil)
+		}
+		if err != nil {
+			return res, err
+		}
+		if hasStagedState {
+			stPath := filepath.Join(stageDir, "state.json")
+			_, valid, verr := validateJSONFile(stPath)
+			if verr != nil {
+				return res, verr
+			}
+			if !valid {
+				return res, fmt.Errorf("%s/state.json on disk is not valid JSON; refusing to publish a snapshot of it", ew.ArchivePrefix)
+			}
+			if _, werr := aw.addRegularFile(ew.ArchivePrefix+"/state.json", stPath); werr != nil {
+				return res, werr
+			}
+			man.ExtraWorlds[ew.Title] = true
+			if hasStagedCatalog {
+				catPath := filepath.Join(stageDir, "shop_catalog.json")
+				if _, catValid, cerr := validateJSONFile(catPath); cerr != nil {
+					return res, cerr
+				} else if !catValid {
+					warnings = append(warnings, ew.ArchivePrefix+"/shop_catalog.json on disk is not valid JSON (archived as-is)")
+				}
+				if _, werr := aw.addRegularFile(ew.ArchivePrefix+"/shop_catalog.json", catPath); werr != nil {
+					return res, werr
+				}
+			}
+			for _, sub := range ew.BlobDirs {
+				if cerr := ctx.Err(); cerr != nil {
+					return res, cerr
+				}
+				if _, werr := aw.addDir(filepath.Join(stageDir, sub), ew.ArchivePrefix+"/"+sub, func(n string) bool {
+					return strings.HasSuffix(n, ".bin")
+				}); werr != nil {
+					return res, werr
+				}
+			}
+		} else {
+			man.ExtraWorlds[ew.Title] = false
+		}
+	}
+
 	// World Gate keys (opt-in: the archive then contains a private key).
 	if cfg.IncludeKeys {
 		n, kerr := aw.addDir(cfg.KeyDir, "world-keys", func(string) bool { return true })
@@ -940,11 +1132,17 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 	}
 	res.Files = len(aw.files)
 	res.World, res.RPCNDB, res.Keys = man.World, man.RPCNDB, man.Keys
+	if len(man.ExtraWorlds) > 0 {
+		res.ExtraWorlds = make(map[string]bool, len(man.ExtraWorlds))
+		for k, v := range man.ExtraWorlds {
+			res.ExtraWorlds[k] = v
+		}
+	}
 	res.Warnings = warnings
 
 	// Never prune older complete snapshots when this snapshot is degraded
 	// (e.g. pending world flush failed, world state.json missing, or RPCN DB backup failed).
-	degraded := (cfg.RPCNDBPath != "" && !man.RPCNDB) || (cfg.WorldDir != "" && !man.World) || degradedWorldFlush || degradedWorldMissing
+	degraded := (cfg.RPCNDBPath != "" && !man.RPCNDB) || (cfg.WorldDir != "" && !man.World) || degradedWorldFlush || degradedWorldMissing || degradedExtraWorld
 	if !degraded {
 		pruned, perr := m.pruneLocked(res.Name)
 		res.Pruned = pruned
@@ -954,6 +1152,9 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 		// Keep managed auxiliary world/backups/world_state_*.json and rpcn/backups/rpcn_*.db.bak bounded.
 		if cfg.WorldDir != "" {
 			pruneOldMatches(filepath.Join(cfg.WorldDir, "backups"), worldBackupNameRE.MatchString, 16)
+		}
+		for _, ew := range cfg.ExtraWorlds {
+			pruneOldMatches(filepath.Join(ew.Dir, "backups"), worldBackupNameRE.MatchString, 16)
 		}
 		if cfg.RPCNDBPath != "" {
 			pruneOldMatches(filepath.Join(filepath.Dir(cfg.RPCNDBPath), "backups"), rpcnBackupNameRE.MatchString, 8)
@@ -1156,7 +1357,9 @@ func Verify(archivePath string) (*Manifest, error) {
 			}
 			continue
 		}
-		if name == "world/state.json" {
+		isWorldStateJSON := name == "world/state.json" ||
+			(strings.HasPrefix(name, "world-") && strings.HasSuffix(name, "/state.json") && strings.Count(name, "/") == 1)
+		if isWorldStateJSON {
 			// Stream SHA-256 + JSON validation simultaneously in O(depth) memory
 			// so world/state.json files >64 MiB (up to maxVerifyBytes) verify cleanly.
 			h := sha256.New()
@@ -1233,6 +1436,14 @@ func Verify(archivePath string) (*Manifest, error) {
 	}
 	if man.World != listed["world/state.json"] {
 		return nil, errors.New("manifest world flag disagrees with archive contents")
+	}
+	for title, present := range man.ExtraWorlds {
+		if !validWorldTitle(title) || title == "acv" {
+			return nil, fmt.Errorf("manifest has invalid extra world title %q", title)
+		}
+		if present != listed["world-"+title+"/state.json"] {
+			return nil, fmt.Errorf("manifest extra_worlds[%q] flag disagrees with archive contents", title)
+		}
 	}
 	if man.RPCNDB != listed["rpcn/rpcn.db"] {
 		return nil, errors.New("manifest rpcn_db flag disagrees with archive contents")

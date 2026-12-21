@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
 )
 
 const (
@@ -1759,12 +1762,26 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 			Username        string `json:"username"`
 			Password        string `json:"password"`
 			ConfirmUsername string `json:"confirm_username"`
+			Title           string `json:"title"`
 		}
 		if !decodeBody(w, r, &req) {
 			return
 		}
-		if s.cfg.WorldResetPlayerFn == nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "World Mode is not enabled on this server"})
+		rawTitle := strings.TrimSpace(req.Title)
+		if rawTitle == "" && r.URL != nil {
+			rawTitle = r.URL.Query().Get("title")
+		}
+		worldTitle, validTitle := worldcore.NormalizeTitle(rawTitle)
+		if !validTitle {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported world title"})
+			return
+		}
+		if worldTitle == "" {
+			worldTitle = worldcore.TitleFromHost(r.Host)
+		}
+		hooks, hasHooks := s.cfg.Worlds[worldTitle]
+		if !hasHooks || hooks.ResetPlayerFn == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": fmt.Sprintf("World Mode (%s) is not enabled on this server", worldTitle)})
 			return
 		}
 		req.Username = strings.TrimSpace(req.Username)
@@ -1838,7 +1855,7 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		if target == "" {
 			target = req.Username
 		}
-		res, err := s.cfg.WorldResetPlayerFn(target)
+		res, err := hooks.ResetPlayerFn(target)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -1847,8 +1864,9 @@ func (s *Server) registerRPCNWebRoutes(mux *http.ServeMux) {
 		s.rpcnWeb.markResetSave(req.Username)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
+			"title":   worldTitle,
 			"result":  res,
-			"message": "Server World Mode record cleared. Launch ACV with your chosen local save to upload it cleanly.",
+			"message": "Server World Mode record cleared. Launch the game with your chosen local save to upload it cleanly.",
 		})
 	})
 }

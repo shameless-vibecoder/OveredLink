@@ -32,6 +32,8 @@ services:
       - "127.0.0.1:36101:36101/tcp"
       - "${WORLD_BIND_ADDR:-127.0.0.1}:50017:50017/tcp"
       - "${WORLD_BIND_ADDR:-127.0.0.1}:50018:50018/udp"
+      - "${ACVD_WORLD_BIND_ADDR:-127.0.0.1}:50011:50011/tcp"
+      - "${ACVD_WORLD_BIND_ADDR:-127.0.0.1}:50012:50012/udp"
       - "${RPCN_BIND_ADDR:-0.0.0.0}:31313:31313/tcp"
       - "${RPCN_BIND_ADDR:-0.0.0.0}:3657:3657/udp"
 

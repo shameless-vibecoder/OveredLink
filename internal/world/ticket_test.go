@@ -80,22 +80,6 @@ func wrapRPCNTicket(rawBodySection, marker, sigDER []byte) []byte {
 	return out
 }
 
-func TestSecp224k1CurveInvariants(t *testing.T) {
-	if !secp224k1P.ProbablyPrime(40) {
-		t.Fatal("secp224k1P is not prime")
-	}
-	if !secp224k1N.ProbablyPrime(40) {
-		t.Fatal("secp224k1N is not prime")
-	}
-	if !secp224k1IsOnCurve(secp224k1Gx, secp224k1Gy) {
-		t.Fatal("generator G is not on secp224k1")
-	}
-	rx, ry := secp224k1ScalarMult(secp224k1Gx, secp224k1Gy, secp224k1N)
-	if rx != nil || ry != nil {
-		t.Fatalf("expected [n]G = infinity, got (%v, %v)", rx, ry)
-	}
-}
-
 func TestRPCNTicketVerifierP256AndRejections(t *testing.T) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
 )
 
 // Config configures a standalone or embedded OveredLink ACVSV World Server.
@@ -39,6 +41,7 @@ type Config struct {
 	AnnouncementProvider              func() *AnnouncementBanner
 	TicketVerifier                    func(ticket []byte) (onlineID string, ok bool)
 	TicketVerifierWithSession         func(ticket, sessionKey []byte) (onlineID string, ok bool)
+	RPCHandler                        worldcore.RPCHandler
 	MinArbitrationDuration            time.Duration
 	MinNormalBattleInterval           time.Duration
 	AllowUnverifiedTickets            bool
@@ -785,19 +788,7 @@ func WriteGateRecord(w io.Writer, r GateRecord) error {
 	return nil
 }
 func cleanIdentity(b []byte) string {
-	// Fixed-width identity fields are NUL-terminated; ignore anything after it.
-	if i := bytes.IndexByte(b, 0); i >= 0 {
-		b = b[:i]
-	}
-	if len(b) == 0 || len(b) > 16 {
-		return ""
-	}
-	for _, c := range b {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
-			return ""
-		}
-	}
-	return string(b)
+	return worldcore.CleanIdentity(b)
 }
 
 // TicketOnlineID reads the online-ID member of the PSN/RPCN ticket body TLV.
@@ -1461,6 +1452,13 @@ func (s *Server) processSessionRPCsLocked(ss *session, requests []RPC, closed bo
 		var disconnect bool
 		if ss.rpcWindowCount > maxRPCsPerSecSession {
 			reply = rpcError()
+		} else if s.cfg.RPCHandler != nil {
+			view := worldcore.SessionView{
+				SessionID: ss.id,
+				Identity:  ss.identity,
+				Remote:    cloneUDPAddrWorld(ss.peer),
+			}
+			reply, disconnect = s.callRPCHandlerUnlocked(s.cfg.RPCHandler, view, req)
 		} else {
 			reply, disconnect = s.dispatch(ss, req)
 		}
@@ -1494,6 +1492,12 @@ func (s *Server) processSessionRPCsLocked(ss *session, requests []RPC, closed bo
 	if closed {
 		s.deleteSessionLocked(ss.id, ss)
 	}
+}
+
+func (s *Server) callRPCHandlerUnlocked(h worldcore.RPCHandler, view worldcore.SessionView, req RPC) ([]byte, bool) {
+	s.mu.Unlock()
+	defer s.mu.Lock()
+	return h.HandleRPC(view, req)
 }
 func marshalOK(m any) []byte {
 	b, e := MarshalProto(m)

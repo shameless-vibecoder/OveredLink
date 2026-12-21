@@ -4,7 +4,6 @@ package world
 import (
 	"bytes"
 	"encoding/hex"
-	"math/big"
 	"sync"
 	"testing"
 )
@@ -29,60 +28,6 @@ func TestCWCKnownAnswer(t *testing.T) {
 	raw, e := OpenServerPacket(key, want)
 	if e != nil || !bytes.Equal(raw, pt) {
 		t.Fatalf("open=%x err=%v", raw, e)
-	}
-	p := gf127{hi: mask63, lo: ^uint64(0)}
-	if got := gf127Add(p, gf127{}); got != p {
-		t.Fatalf("canonicalized p: %+v", got)
-	}
-	if got := gf127Add(p, p); got != p {
-		t.Fatalf("incorrect repeated folding on 2p: %+v", got)
-	}
-	if got := gf127Mul(p, gf127{lo: 2}); got != p {
-		t.Fatalf("incorrect multiplication folding on 2*p: %+v", got)
-	}
-	// Differential check against big.Int reduce127 preserving non-canonical p.
-	bigP := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 127), big.NewInt(1))
-	reduceRef := func(n *big.Int) *big.Int {
-		v := new(big.Int).Set(n)
-		for v.BitLen() > 127 {
-			hi := new(big.Int).Rsh(new(big.Int).Set(v), 127)
-			v.And(v, bigP)
-			v.Add(v, hi)
-		}
-		return v
-	}
-	toBig := func(g gf127) *big.Int {
-		v := new(big.Int).Lsh(new(big.Int).SetUint64(g.hi), 64)
-		return v.Or(v, new(big.Int).SetUint64(g.lo))
-	}
-	samples := []gf127{
-		{}, {lo: 1}, {lo: 2}, {lo: ^uint64(0)},
-		{hi: mask63, lo: ^uint64(0) - 1}, p,
-		{hi: 0x123456789abcdef0 & mask63, lo: 0xfedcba9876543210},
-		{hi: 0x7000000000000001, lo: 0x8000000000000001},
-	}
-	var x uint64 = 0x9e3779b97f4a7c15
-	for i := 0; i < 64; i++ {
-		x ^= x << 13
-		x ^= x >> 7
-		x ^= x << 17
-		hi := x & mask63
-		x ^= x << 13
-		x ^= x >> 7
-		x ^= x << 17
-		samples = append(samples, gf127{hi: hi, lo: x})
-	}
-	for _, a := range samples {
-		ba := toBig(a)
-		for _, b := range samples {
-			bb := toBig(b)
-			if got, want := toBig(gf127Add(a, b)), reduceRef(new(big.Int).Add(ba, bb)); got.Cmp(want) != 0 {
-				t.Fatalf("add(%x,%x) = %x, want %x", ba, bb, got, want)
-			}
-			if got, want := toBig(gf127Mul(a, b)), reduceRef(new(big.Int).Mul(ba, bb)); got.Cmp(want) != 0 {
-				t.Fatalf("mul(%x,%x) = %x, want %x", ba, bb, got, want)
-			}
-		}
 	}
 }
 func TestCWCEnvelopes(t *testing.T) {

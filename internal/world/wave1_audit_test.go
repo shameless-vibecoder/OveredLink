@@ -57,11 +57,8 @@ func TestWave1SessionRPCQueueOverflowPanicAndShutdownDrain(t *testing.T) {
 
 	// OL-04: Queued RPCs already accepted onto a live session must drain and flush on graceful Close().
 	c := NewFSDPConn(10)
-	c.mu.Lock()
-	c.state = 2
-	c.peerCapacity = 65535
-	c.peerWindow = 255
-	c.mu.Unlock()
+	peerDrain := &fsdpPeer{seq: 1}
+	peerDrain.open(t, c)
 	peerAddr, _ := net.ResolveUDPAddr("udp", "127.0.0.1:1")
 	liveSess := &session{
 		id:       0xBEEF,
@@ -460,9 +457,7 @@ func TestWave1FSDPReorderedPacketDoesNotRegressPeerWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.mu.Lock()
-	gotWin := c.peerWindow
-	c.mu.Unlock()
+	gotWin := c.PeerWindow()
 	if gotWin != 255 {
 		t.Fatalf("delayed out-of-order packet regressed peerWindow from 255 to %d", gotWin)
 	}

@@ -34,6 +34,7 @@ import (
 	"github.com/shameless-vibecoder/OveredLink/internal/mailbridge"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
 )
 
 func main() {
@@ -223,6 +224,14 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	ovrlServiceIDs := fs.String("ovrl-service-ids", strings.Join(world.DefaultOVRLServiceIDs(), ","), "comma-separated PSN/RPCN service IDs allowed on the shared OVRL v1 UDP relay (ACV + ACVD)")
 	worldAllowUnverified := fs.Bool("world-allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	worldVerbose := fs.Bool("world-verbose", false, "log World Mode RPC dumps (dev only; may include pilot IDs)")
+
+	acvdWorldEnable := fs.Bool("acvd-world", false, "enable embedded ACVD World Server (Verdict War, Phase M4)")
+	acvdWorldGate := fs.String("acvd-world-gate", "127.0.0.1:50011", "ACVD World TCP Gate listen address")
+	acvdWorldGame := fs.String("acvd-world-game", "127.0.0.1:50012", "ACVD World UDP Game listen address")
+	acvdWorldAdvertise := fs.String("acvd-world-advertise", "", "IPv4 address advertised in ACVD World Gate handoff (defaults to -world-advertise)")
+	acvdWorldKeyDir := fs.String("acvd-world-key-dir", "", "ACVD World RSA key directory (defaults to <data-dir>/world-acvd-keys)")
+	acvdWorldServiceID := fs.String("acvd-world-service-id", strings.Join(world.DefaultACVDServiceIDs(), ","), "comma-separated PSN/RPCN service IDs allowed inside verified ACVD World Mode tickets")
+
 	ovrlAllowLegacyCookie := fs.Bool("ovrl-allow-legacy-cookie", false, "temporarily accept OVRL v1 tickets without the OVRL1 cookie domain prefix (migration only)")
 	fs.BoolVar(&cfg.OVRLRequireRoomVerify, "ovrl-require-room-verify", false, "fail closed on OVRL room membership verification against loopback RPCN")
 
@@ -299,6 +308,27 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			}
 			return onlineID, comID, true
 		}
+	}
+
+	if *acvdWorldEnable && !relayOnlySubcmd {
+		if _, _, err := net.SplitHostPort(*acvdWorldGate); err != nil {
+			return fmt.Errorf("invalid -acvd-world-gate %q: %w", *acvdWorldGate, err)
+		}
+		if _, _, err := net.SplitHostPort(*acvdWorldGame); err != nil {
+			return fmt.Errorf("invalid -acvd-world-game %q: %w", *acvdWorldGame, err)
+		}
+		adv := strings.TrimSpace(*acvdWorldAdvertise)
+		if adv == "" {
+			adv = *worldAdvertise
+		}
+		if ip := net.ParseIP(adv); ip == nil || ip.To4() == nil || ip.IsUnspecified() {
+			return fmt.Errorf("invalid -acvd-world-advertise %q: concrete IPv4 required", adv)
+		}
+		if ticketPub != nil && len(parseCSVList(*acvdWorldServiceID)) == 0 {
+			return fmt.Errorf("-acvd-world-service-id must be non-empty when -world-ticket-pubkey is set")
+		}
+		_ = *acvdWorldKeyDir
+		return fmt.Errorf("ACVD World Server (-acvd-world, gate=%s game=%s) is reserved for Phase M4 (Verdict War RPC handlers not yet active); leave -acvd-world=false until Phase M4 lands", *acvdWorldGate, *acvdWorldGame)
 	}
 
 	var ws *world.Server
@@ -390,6 +420,21 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		}
 		cfg.WorldPublicHost = pubHost
 		cfg.WorldGatePort = pubPort
+		if cfg.Worlds == nil {
+			cfg.Worlds = make(map[string]psnr.WorldEndpointHooks)
+		}
+		cfg.Worlds[worldcore.TitleACV] = psnr.WorldEndpointHooks{
+			Title:         worldcore.TitleACV,
+			StatusFn:      cfg.WorldStatusFn,
+			TerritoriesFn: cfg.WorldTerritoriesFn,
+			PilotLookupFn: cfg.PilotLookupFn,
+			ResetPlayerFn: cfg.WorldResetPlayerFn,
+			PubKeyPEM:     cfg.WorldPubKeyPEM,
+			PublicHost:    pubHost,
+			GatePort:      pubPort,
+			PatchBuilder:  psnr.BuildRPCS3WorldPatch,
+			PatchFilename: "overedlink_acv_world_patch.yml",
+		}
 		if pubHost != "" && pubPort != 0 {
 			if _, ok := psnr.BuildRPCS3WorldPatch(pubHost, pubPort); !ok {
 				fmt.Fprintf(os.Stderr, "WARNING: -world-public-host %q (port %d) is invalid or >25 chars; /api/world/rpcs3-patch will return 404\n", pubHost, pubPort)
@@ -451,6 +496,14 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		if ws != nil {
 			bcfg.Quiesce = ws.QuiesceStore
 		}
+		acvdWorldDir := filepath.Join(cfg.DataDir, "world-acvd")
+		if info, statErr := os.Stat(filepath.Join(acvdWorldDir, "state.json")); statErr == nil && info.Mode().IsRegular() {
+			bcfg.ExtraWorlds = append(bcfg.ExtraWorlds, backup.WorldSource{
+				Title:         worldcore.TitleACVD,
+				ArchivePrefix: "world-acvd",
+				Dir:           acvdWorldDir,
+			})
+		}
 		bak, err = backup.New(bcfg)
 		if err != nil {
 			return err
@@ -475,6 +528,10 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		if tcpAddr != "" && tokFile == "" {
 			tokFile = filepath.Join(cfg.DataDir, "admin.token")
 		}
+		admWorlds := map[string]*world.Server{}
+		if ws != nil {
+			admWorlds[worldcore.TitleACV] = ws
+		}
 		admSrv, err = admin.NewServer(admin.Config{
 			SocketPath: sockPath,
 			TCPAddr:    tcpAddr,
@@ -484,6 +541,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			RPCNDBPath: *rpcnDB,
 			Relay:      s,
 			World:      ws,
+			Worlds:     admWorlds,
 			Backups:    bak,
 		})
 		if err != nil {

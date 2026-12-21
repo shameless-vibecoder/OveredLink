@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
 )
 
 const (
@@ -281,18 +283,28 @@ func (s *Server) saveAnnouncementLocked() error {
 	return nil
 }
 
-// worldStatusPayload builds the public /api/world/status JSON object, attaching
-// the active non-expired server announcement whether World Mode is enabled or not.
+// worldStatusPayload builds the public /api/world/status JSON object for ACV
+// (default title), attaching the active non-expired server announcement.
 func (s *Server) worldStatusPayload() any {
+	return s.worldStatusPayloadForTitle(worldcore.TitleACV)
+}
+
+func (s *Server) worldStatusPayloadForTitle(title string) any {
 	ann := s.ActiveAnnouncement()
-	if s.cfg.WorldStatusFn == nil {
+	hooks, ok := s.cfg.Worlds[title]
+	if !ok || hooks.StatusFn == nil {
 		resp := map[string]any{"enabled": false}
+		if title == worldcore.TitleACVD {
+			resp["title"] = worldcore.TitleACVD
+			resp["phase"] = "M4"
+			resp["message"] = "Armored Core: Verdict Day World Mode (Verdict War) is not enabled on this server yet."
+		}
 		if ann != nil {
 			resp["announcement"] = ann
 		}
 		return resp
 	}
-	base := s.cfg.WorldStatusFn()
+	base := hooks.StatusFn()
 	if ann == nil {
 		return base
 	}

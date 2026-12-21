@@ -810,11 +810,14 @@ func TestFSDPDupACKFlushesQueuedAndTickProbesZeroWindow(t *testing.T) {
 	// flush queued outbound packets instead of stalling until the 25s Keepalive.
 	c := NewFSDPConn(10)
 	peer := &fsdpPeer{seq: 20}
-	peer.open(t, c)
-	// Shrink peer capacity so SendRPC queues >1 packet behind the first in-flight packet.
-	c.mu.Lock()
-	c.peerCapacity = 1024
-	c.mu.Unlock()
+	// Handshake with 1024-byte peer capacity so SendRPC queues >1 packet behind the first in-flight packet.
+	syn := FSDPPacket{Seq: peer.seq, Type: SYN, Window: 255, Payload: SYNPayload(1024)}
+	synOut, _ := deliver(t, c, []FSDPPacket{syn})
+	if len(synOut) != 1 || synOut[0].Type != SYNACK {
+		t.Fatalf("SYNACK %+v", synOut)
+	}
+	peer.ack = synOut[0].Seq
+	deliver(t, c, []FSDPPacket{peer.ackPacket()})
 	big := RPC{ID: 0, Correlation: 7, Body: bytes.Repeat([]byte{0x42}, 2500)}
 	first, err := c.SendRPC(big)
 	if err != nil {
@@ -911,10 +914,13 @@ func TestFSDPReorderCapDoesNotDeadlockNextContiguousAndHeartbeatHonorsAck(t *tes
 	// 2. Heartbeat packet carrying cumulative Ack MUST retire in-flight packets and flush queued ones.
 	c2 := NewFSDPConn(300)
 	peer2 := &fsdpPeer{seq: 400}
-	peer2.open(t, c2)
-	c2.mu.Lock()
-	c2.peerCapacity = 1024
-	c2.mu.Unlock()
+	syn2 := FSDPPacket{Seq: peer2.seq, Type: SYN, Window: 255, Payload: SYNPayload(1024)}
+	synOut2, _ := deliver(t, c2, []FSDPPacket{syn2})
+	if len(synOut2) != 1 || synOut2[0].Type != SYNACK {
+		t.Fatalf("SYNACK %+v", synOut2)
+	}
+	peer2.ack = synOut2[0].Seq
+	deliver(t, c2, []FSDPPacket{peer2.ackPacket()})
 	sent, err := c2.SendRPC(RPC{ID: 0, Correlation: 12, Body: bytes.Repeat([]byte{0x55}, 2500)})
 	if err != nil || len(sent) != 1 {
 		t.Fatalf("initial SendRPC: len=%d err=%v", len(sent), err)

@@ -14,7 +14,25 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
 )
+
+// WorldEndpointHooks binds one title's World Mode HTTP endpoints (status,
+// territories, pilot card lookup, upload reset, Gate public key, and optional
+// RPCS3 game patch) into the shared portal without cross-title bleed.
+type WorldEndpointHooks struct {
+	Title         string
+	StatusFn      func() any
+	TerritoriesFn func() any
+	PilotLookupFn func(name string) any
+	ResetPlayerFn func(username string) (any, error)
+	PubKeyPEM     []byte
+	PublicHost    string
+	GatePort      uint16
+	PatchBuilder  func(host string, port uint16) (string, bool)
+	PatchFilename string
+}
 
 type Config struct {
 	Name                            string
@@ -43,6 +61,7 @@ type Config struct {
 	WorldPubKeyPEM                  []byte
 	WorldPublicHost                 string
 	WorldGatePort                   uint16
+	Worlds                          map[string]WorldEndpointHooks
 	TLSConfig                       *tls.Config
 	IdleTimeout                     time.Duration
 	MaxConnections                  int
@@ -164,6 +183,42 @@ func New(cfg Config) (*Server, error) {
 	if cfg.UDPPacketsPerSecond <= 0 {
 		cfg.UDPPacketsPerSecond = 1200
 	}
+	worlds := make(map[string]WorldEndpointHooks, len(cfg.Worlds)+1)
+	for rawTitle, h := range cfg.Worlds {
+		norm, ok := worldcore.NormalizeTitle(rawTitle)
+		if !ok || norm == "" {
+			return nil, errors.New("invalid world title in psnr.Config.Worlds")
+		}
+		h.Title = norm
+		if norm == worldcore.TitleACV {
+			if h.PatchBuilder == nil {
+				h.PatchBuilder = BuildRPCS3WorldPatch
+			}
+			if h.PatchFilename == "" {
+				h.PatchFilename = "overedlink_acv_world_patch.yml"
+			}
+		}
+		worlds[norm] = h
+	}
+	if _, hasACV := worlds[worldcore.TitleACV]; !hasACV {
+		if cfg.WorldStatusFn != nil || cfg.WorldTerritoriesFn != nil || cfg.PilotLookupFn != nil ||
+			cfg.WorldResetPlayerFn != nil || len(cfg.WorldPubKeyPEM) > 0 ||
+			cfg.WorldPublicHost != "" || cfg.WorldGatePort != 0 {
+			worlds[worldcore.TitleACV] = WorldEndpointHooks{
+				Title:         worldcore.TitleACV,
+				StatusFn:      cfg.WorldStatusFn,
+				TerritoriesFn: cfg.WorldTerritoriesFn,
+				PilotLookupFn: cfg.PilotLookupFn,
+				ResetPlayerFn: cfg.WorldResetPlayerFn,
+				PubKeyPEM:     cfg.WorldPubKeyPEM,
+				PublicHost:    cfg.WorldPublicHost,
+				GatePort:      cfg.WorldGatePort,
+				PatchBuilder:  BuildRPCS3WorldPatch,
+				PatchFilename: "overedlink_acv_world_patch.yml",
+			}
+		}
+	}
+	cfg.Worlds = worlds
 	s := &Server{cfg: cfg, users: make(map[uint32]*client), rooms: make(map[uint64]*room), scores: make(map[string]*board), streams: make(map[uint32]*stream), sockets: make(map[net.Conn]bool), limits: make(map[[32]byte]*bucket), httpLimits: make(map[[32]byte]*bucket), bannedNames: make(map[string]int64), rpcnWeb: newRPCNWebStore(), ovrl: newOVRLState(), start: time.Now()}
 	s.trustedProxies = parseTrustedProxies(cfg.TrustedProxyCIDRs)
 	if _, err := rand.Read(s.salt[:]); err != nil {

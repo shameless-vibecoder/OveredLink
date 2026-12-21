@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
 	"github.com/shameless-vibecoder/OveredLink/web"
 )
 
@@ -411,7 +412,31 @@ func (s *Server) allowHTTP(k [32]byte) bool {
 	return true
 }
 
+func (s *Server) resolveRequestWorld(r *http.Request) (title string, hooks WorldEndpointHooks, hasHooks bool, ok bool) {
+	rawTitle := ""
+	if r != nil && r.URL != nil {
+		rawTitle = r.URL.Query().Get("title")
+	}
+	norm, valid := worldcore.NormalizeTitle(rawTitle)
+	if !valid {
+		return "", WorldEndpointHooks{}, false, false
+	}
+	if norm == "" {
+		host := ""
+		if r != nil {
+			host = r.Host
+		}
+		norm = worldcore.TitleFromHost(host)
+	}
+	h, exists := s.cfg.Worlds[norm]
+	return norm, h, exists, true
+}
+
 func (s *Server) snapshotStats() stats {
+	return s.snapshotStatsForTitle(worldcore.TitleACV)
+}
+
+func (s *Server) snapshotStatsForTitle(title string) stats {
 	var st stats
 	func() {
 		s.mu.Lock()
@@ -436,8 +461,8 @@ func (s *Server) snapshotStats() stats {
 		sort.Slice(st.Rooms, func(i, j int) bool { return st.Rooms[i].ID < st.Rooms[j].ID })
 	}()
 	st.RPCN = s.fetchRPCNStats()
-	if s.cfg.WorldStatusFn != nil {
-		st.World = s.cfg.WorldStatusFn()
+	if hooks, ok := s.cfg.Worlds[title]; ok && hooks.StatusFn != nil {
+		st.World = hooks.StatusFn()
 	}
 	return st
 }
@@ -1011,53 +1036,111 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		json.NewEncoder(w).Encode(v)
 	}
-	mux.HandleFunc("/api/stats", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, r, s.snapshotStats()) })
-	mux.HandleFunc("/api/world/status", func(w http.ResponseWriter, r *http.Request) {
-		jsonReply(w, r, s.worldStatusPayload())
-	})
-	mux.HandleFunc("/api/world/territories", func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.WorldTerritoriesFn == nil {
-			jsonReply(w, r, map[string]any{"enabled": false, "areas": []any{}})
+	mux.HandleFunc("/api/stats", func(w http.ResponseWriter, r *http.Request) {
+		title, _, _, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
 			return
 		}
-		jsonReply(w, r, s.cfg.WorldTerritoriesFn())
+		jsonReply(w, r, s.snapshotStatsForTitle(title))
+	})
+	mux.HandleFunc("/api/world/status", func(w http.ResponseWriter, r *http.Request) {
+		title, _, _, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
+			return
+		}
+		jsonReply(w, r, s.worldStatusPayloadForTitle(title))
+	})
+	mux.HandleFunc("/api/world/territories", func(w http.ResponseWriter, r *http.Request) {
+		title, hooks, has, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
+			return
+		}
+		if !has || hooks.TerritoriesFn == nil {
+			resp := map[string]any{"enabled": false, "areas": []any{}}
+			if title == worldcore.TitleACVD {
+				resp["title"] = worldcore.TitleACVD
+			}
+			jsonReply(w, r, resp)
+			return
+		}
+		jsonReply(w, r, hooks.TerritoriesFn())
 	})
 	mux.HandleFunc("/api/world/pubkey", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if len(s.cfg.WorldPubKeyPEM) == 0 {
+		_, hooks, has, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
+			return
+		}
+		if !has || len(hooks.PubKeyPEM) == 0 {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-pem-file")
 		w.Header().Set("Content-Disposition", `inline; filename="publickey.pem"`)
 		w.Header().Set("Cache-Control", "public, max-age=3600")
-		_, _ = w.Write(s.cfg.WorldPubKeyPEM)
+		_, _ = w.Write(hooks.PubKeyPEM)
 	})
 	mux.HandleFunc("/api/world/rpcs3-patch", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if len(s.cfg.WorldPubKeyPEM) == 0 || s.cfg.WorldPublicHost == "" || s.cfg.WorldGatePort == 0 {
+		_, hooks, has, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
+			return
+		}
+		if !has || len(hooks.PubKeyPEM) == 0 || hooks.PublicHost == "" || hooks.GatePort == 0 || hooks.PatchBuilder == nil {
 			http.NotFound(w, r)
 			return
 		}
-		patchYAML, ok := BuildRPCS3WorldPatch(s.cfg.WorldPublicHost, s.cfg.WorldGatePort)
+		patchYAML, ok := hooks.PatchBuilder(hooks.PublicHost, hooks.GatePort)
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
+		fname := hooks.PatchFilename
+		if fname == "" {
+			fname = "overedlink_acv_world_patch.yml"
+		}
 		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="overedlink_acv_world_patch.yml"`)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, fname))
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write([]byte(patchYAML))
 	})
 	mux.HandleFunc("/api/pilot", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		title, hooks, has, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
 			return
 		}
 		name := strings.TrimSpace(r.URL.Query().Get("name"))
@@ -1068,11 +1151,15 @@ func (s *Server) Handler() http.Handler {
 			_, _ = w.Write([]byte(`{"error":"invalid pilot name"}`))
 			return
 		}
-		if s.cfg.PilotLookupFn != nil {
-			jsonReply(w, r, s.cfg.PilotLookupFn(name))
+		if has && hooks.PilotLookupFn != nil {
+			jsonReply(w, r, hooks.PilotLookupFn(name))
 			return
 		}
-		jsonReply(w, r, map[string]any{"found": false, "pilot": name})
+		resp := map[string]any{"found": false, "pilot": name}
+		if title == worldcore.TitleACVD {
+			resp["title"] = worldcore.TitleACVD
+		}
+		jsonReply(w, r, resp)
 	})
 	mux.HandleFunc("/api/leaderboards", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -1080,7 +1167,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		q := r.URL.Query()
-		snap, ok := s.snapshotLeaderboards(q.Get("title"), q.Get("board"))
+		titleParam := q.Get("title")
+		if strings.TrimSpace(titleParam) == "" && worldcore.TitleFromHost(r.Host) == worldcore.TitleACVD {
+			titleParam = worldcore.TitleACVD
+		}
+		snap, ok := s.snapshotLeaderboards(titleParam, q.Get("board"))
 		if !ok {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")

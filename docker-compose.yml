@@ -23,7 +23,13 @@ services:
       - -world-ticket-pubkey=${WORLD_TICKET_PUBKEY:-}
       - -world-ticket-digest=${WORLD_TICKET_DIGEST:-}
       - -world-service-id=${WORLD_SERVICE_IDS:-UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00}
+      - -ovrl-service-ids=${OVRL_SERVICE_IDS:-UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00,UP0700-BLUS31194_00,EP0700-BLES01898_00,JP0506-BLJM61014_00,UP0700-NPUB31245_00,EP0700-NPEB01440_00,JP0506-NPJB00370_00}
       - -world-allow-unverified-tickets=${WORLD_ALLOW_UNVERIFIED_TICKETS:-false}
+      - -acvd-world=${ACVD_WORLD_ENABLE:-false}
+      - -acvd-world-gate=${ACVD_WORLD_LISTEN_GATE:-127.0.0.1:50011}
+      - -acvd-world-game=${ACVD_WORLD_LISTEN_GAME:-127.0.0.1:50012}
+      - -acvd-world-advertise=${ACVD_WORLD_ADVERTISE_IP:-}
+      - -acvd-world-service-id=${ACVD_WORLD_SERVICE_IDS:-UP0700-BLUS31194_00,EP0700-BLES01898_00,JP0506-BLJM61014_00,UP0700-NPUB31245_00,EP0700-NPEB01440_00,JP0506-NPJB00370_00}
       - -ovrl-allow-legacy-cookie=${OVRL_ALLOW_LEGACY_COOKIE:-false}
       - -ovrl-require-room-verify=${OVRL_REQUIRE_ROOM_VERIFY:-false}
       - -trusted-proxy-cidr=${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12}
@@ -42,6 +48,8 @@ services:
       - "127.0.0.1:36101:36101/tcp"
       - "${WORLD_BIND_ADDR:-127.0.0.1}:50017:50017/tcp"
       - "${WORLD_BIND_ADDR:-127.0.0.1}:50018:50018/udp"
+      - "${ACVD_WORLD_BIND_ADDR:-127.0.0.1}:50011:50011/tcp"
+      - "${ACVD_WORLD_BIND_ADDR:-127.0.0.1}:50012:50012/udp"
     volumes:
       - overedlink_data:/data
     read_only: true
