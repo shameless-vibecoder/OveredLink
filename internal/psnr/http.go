@@ -752,24 +752,63 @@ type leaderboardSnapshot struct {
 	Entries []leaderboardEntry `json:"entries"`
 }
 
-func (s *Server) snapshotLeaderboards() leaderboardSnapshot {
+func (s *Server) snapshotLeaderboards(titleFilter, boardFilter string) leaderboardSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cfg.Unranked {
 		return leaderboardSnapshot{Enabled: false, Entries: []leaderboardEntry{}}
 	}
-	// Pick primary ACV board if present, else the largest populated board.
+	wantCom := ""
+	switch strings.ToLower(strings.TrimSpace(titleFilter)) {
+	case "acv", "v", "blus30516", "npwr03050_00":
+		wantCom = "NPWR03050_00"
+	case "acvd", "vd", "blus31194", "npwr04749_00":
+		wantCom = "NPWR04749_00"
+	}
+	wantBoard := strings.TrimSpace(boardFilter)
 	var bestKey string
 	var bestBoard *board
-	for k, b := range s.scores {
-		if k == "NPWR03050_00:1" {
+	if wantCom != "" && wantBoard != "" {
+		k := wantCom + ":" + wantBoard
+		if b, ok := s.scores[k]; ok {
 			bestKey = k
 			bestBoard = b
-			break
 		}
-		if bestBoard == nil || len(b.Entries) > len(bestBoard.Entries) {
-			bestKey = k
-			bestBoard = b
+	} else if wantCom != "" {
+		// Default primary board for ACVD: Hardcore (2) if populated, else AC5 Total (1);
+		// for ACV: board 1.
+		preferred := []string{wantCom + ":1"}
+		if wantCom == "NPWR04749_00" {
+			preferred = []string{"NPWR04749_00:2", "NPWR04749_00:1"}
+		}
+		for _, pk := range preferred {
+			if b, ok := s.scores[pk]; ok && len(b.Entries) > 0 {
+				bestKey = pk
+				bestBoard = b
+				break
+			}
+		}
+		if bestBoard == nil {
+			prefix := wantCom + ":"
+			for k, b := range s.scores {
+				if strings.HasPrefix(k, prefix) && (bestBoard == nil || len(b.Entries) > len(bestBoard.Entries)) {
+					bestKey = k
+					bestBoard = b
+				}
+			}
+		}
+	} else {
+		// Pick primary ACV board if present, else the largest populated board.
+		for k, b := range s.scores {
+			if k == "NPWR03050_00:1" {
+				bestKey = k
+				bestBoard = b
+				break
+			}
+			if bestBoard == nil || len(b.Entries) > len(bestBoard.Entries) {
+				bestKey = k
+				bestBoard = b
+			}
 		}
 	}
 	all := ordered(bestBoard)
@@ -862,7 +901,8 @@ func (s *Server) Handler() http.Handler {
 		jsonReply(w, r, map[string]any{"found": false, "pilot": name})
 	})
 	mux.HandleFunc("/api/leaderboards", func(w http.ResponseWriter, r *http.Request) {
-		jsonReply(w, r, s.snapshotLeaderboards())
+		q := r.URL.Query()
+		jsonReply(w, r, s.snapshotLeaderboards(q.Get("title"), q.Get("board")))
 	})
 	mux.HandleFunc("/api/client-release", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

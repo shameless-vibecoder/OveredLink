@@ -8,6 +8,8 @@
     }
 }
 
+# Multi-title deployments can list comma-separated hostnames in OVEREDLINK_DOMAIN
+# (e.g. "overed.link, v.overed.link, vd.overed.link") sharing one unified backend.
 {$OVEREDLINK_DOMAIN:play.overedlink.example} {
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"

@@ -17,37 +17,39 @@ import (
 )
 
 type Config struct {
-	Name                   string
-	RelayOnly              bool
-	Unranked               bool
-	DataDir                string
-	GeoIPCSV               string
-	WebDir                 string
-	ClientReleaseAPI       string
-	RPCNStatsURL           string
-	RPCNPeersURL           string
-	RPCNPortalURL          string
-	RPCNAddr               string
-	RPCNTLSName            string
-	RPCNInsecureTLS        bool
-	RPCNRelayVerifier      func(ticket, nonce []byte) (onlineID string, ok bool)
-	RPCNRoomMemberVerifier func(ctx context.Context, roomID uint64, npid string) bool
-	OVRLRequireRoomVerify  bool
-	TrustedProxyCIDRs      string
-	WorldStatusFn          func() any
-	WorldTerritoriesFn     func() any
-	PilotLookupFn          func(name string) any
-	WorldResetPlayerFn     func(username string) (any, error)
-	WorldPubKeyPEM         []byte
-	WorldPublicHost        string
-	WorldGatePort          uint16
-	TLSConfig              *tls.Config
-	IdleTimeout            time.Duration
-	MaxConnections         int
-	ConnectionsPerIP       int
-	RequestsPerSecond      int
-	UDPPacketsPerSecond    int
-	MatchFlag              uint32
+	Name                            string
+	RelayOnly                       bool
+	Unranked                        bool
+	DataDir                         string
+	GeoIPCSV                        string
+	WebDir                          string
+	ClientReleaseAPI                string
+	RPCNStatsURL                    string
+	RPCNPeersURL                    string
+	RPCNPortalURL                   string
+	RPCNAddr                        string
+	RPCNTLSName                     string
+	RPCNInsecureTLS                 bool
+	RPCNRelayVerifier               func(ticket, nonce []byte) (onlineID string, ok bool)
+	RPCNRelayVerifierWithTitle      func(ticket, nonce []byte) (onlineID, comID string, ok bool)
+	RPCNRoomMemberVerifier          func(ctx context.Context, roomID uint64, npid string) bool
+	RPCNRoomMemberVerifierWithTitle func(ctx context.Context, comID string, roomID uint64, npid string) bool
+	OVRLRequireRoomVerify           bool
+	TrustedProxyCIDRs               string
+	WorldStatusFn                   func() any
+	WorldTerritoriesFn              func() any
+	PilotLookupFn                   func(name string) any
+	WorldResetPlayerFn              func(username string) (any, error)
+	WorldPubKeyPEM                  []byte
+	WorldPublicHost                 string
+	WorldGatePort                   uint16
+	TLSConfig                       *tls.Config
+	IdleTimeout                     time.Duration
+	MaxConnections                  int
+	ConnectionsPerIP                int
+	RequestsPerSecond               int
+	UDPPacketsPerSecond             int
+	MatchFlag                       uint32
 }
 
 func DefaultConfig() Config {

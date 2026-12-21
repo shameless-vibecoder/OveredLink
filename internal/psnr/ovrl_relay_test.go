@@ -3,9 +3,14 @@ package psnr
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -229,5 +234,158 @@ func TestOVRLRelayDisabledWithoutVerifier(t *testing.T) {
 	_, _ = c.Write(buildOVRLReg(100, nonce, []byte("TKT:Gilgamesh:1234567890123456")))
 	if got, ok := readUDP(t, c, 120*time.Millisecond); ok {
 		t.Fatalf("expected silent drop when RPCNRelayVerifier is nil, got %d bytes", len(got))
+	}
+}
+
+func TestOVRLRelayMultiTitleRoomIsolation(t *testing.T) {
+	// Ticket format: "TKT:" + comID(12) + ":" + npid + ":" + nonce(16)
+	verifier := func(ticket, nonce []byte) (string, string, bool) {
+		if len(ticket) < 4+12+1+1+1+16 || !bytes.Equal(ticket[:4], []byte("TKT:")) {
+			return "", "", false
+		}
+		if !bytes.Equal(ticket[len(ticket)-16:], nonce) {
+			return "", "", false
+		}
+		body := string(ticket[4 : len(ticket)-17])
+		parts := strings.Split(body, ":")
+		if len(parts) != 2 || len(parts[0]) != 12 || parts[1] == "" {
+			return "", "", false
+		}
+		return parts[1], parts[0], true
+	}
+	makeTicket := func(comID, npid string, nonce [16]byte) []byte {
+		var b []byte
+		b = append(b, []byte("TKT:"+comID+":"+npid+":")...)
+		b = append(b, nonce[:]...)
+		return b
+	}
+
+	var mu sync.Mutex
+	var seenQueries []string
+	cfg := DefaultConfig()
+	cfg.RPCNRelayVerifierWithTitle = verifier
+	cfg.RPCNRoomMemberVerifierWithTitle = func(_ context.Context, comID string, roomID uint64, npid string) bool {
+		mu.Lock()
+		seenQueries = append(seenQueries, comID+":"+npid)
+		mu.Unlock()
+		return roomID == 777
+	}
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatalf("psnr.New: %v", err)
+	}
+	if err := srv.Start("127.0.0.1:0"); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	ta := srv.Addr().(*net.TCPAddr)
+	srvAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: ta.Port}
+
+	reg := func(c *net.UDPConn, comID, npid string, seed byte) uint64 {
+		t.Helper()
+		var n [16]byte
+		copy(n[:5], "OVRL1")
+		n[5] = seed
+		_, _ = c.Write(buildOVRLReg(777, n, makeTicket(comID, npid, n)))
+		ack, ok := readUDP(t, c, time.Second)
+		if !ok || len(ack) != ovrlRegAckLen || ack[5] != ovrlTypeRegAck {
+			t.Fatalf("REG failed for %s/%s", comID, npid)
+		}
+		return binary.BigEndian.Uint64(ack[6:14])
+	}
+
+	acvAlice := dialOVRLUDP(t, srvAddr)
+	acvBob := dialOVRLUDP(t, srvAddr)
+	vdAlice := dialOVRLUDP(t, srvAddr)
+	vdCharlie := dialOVRLUDP(t, srvAddr)
+
+	tokAcvA := reg(acvAlice, "NPWR03050_00", "Raven", 1)
+	tokAcvB := reg(acvBob, "NPWR03050_00", "Enkidu", 2)
+	tokVdA := reg(vdAlice, "NPWR04749_00", "Raven", 3)
+	tokVdC := reg(vdCharlie, "NPWR04749_00", "Reaper", 4)
+
+	// Same numeric room 777: ACV Alice <-> ACV Bob works (and reaches acvAlice, never vdAlice).
+	_, _ = acvAlice.Write(buildOVRLData(tokAcvA, 777, "Enkidu", []byte("acv-msg")))
+	if got, ok := readUDP(t, acvBob, time.Second); !ok || !bytes.Equal(got[30:], []byte("acv-msg")) {
+		t.Fatalf("ACV relay failed")
+	}
+	_, _ = acvBob.Write(buildOVRLData(tokAcvB, 777, "Raven", []byte("acv-reply")))
+	if got, ok := readUDP(t, acvAlice, time.Second); !ok || !bytes.Equal(got[30:], []byte("acv-reply")) {
+		t.Fatalf("ACV reply did not reach acvAlice")
+	}
+	if stray, ok := readUDP(t, vdAlice, 120*time.Millisecond); ok {
+		t.Fatalf("ACV reply leaked into ACVD Raven socket! %d bytes", len(stray))
+	}
+	// Same numeric room 777: ACVD Alice <-> ACVD Charlie works (independent of ACV Alice!).
+	_, _ = vdAlice.Write(buildOVRLData(tokVdA, 777, "Reaper", []byte("acvd-msg")))
+	if got, ok := readUDP(t, vdCharlie, time.Second); !ok || !bytes.Equal(got[30:], []byte("acvd-msg")) {
+		t.Fatalf("ACVD relay failed")
+	}
+	// Cross-title leak check: ACV Alice -> ACVD Charlie MUST drop, and ACVD Charlie -> ACV Bob MUST drop.
+	_, _ = acvAlice.Write(buildOVRLData(tokAcvA, 777, "Reaper", []byte("cross-leak-1")))
+	_, _ = vdCharlie.Write(buildOVRLData(tokVdC, 777, "Enkidu", []byte("cross-leak-2")))
+	if stray, ok := readUDP(t, vdCharlie, 120*time.Millisecond); ok {
+		t.Fatalf("cross-title ACV->ACVD relay leak! %d bytes", len(stray))
+	}
+	if stray, ok := readUDP(t, acvBob, 120*time.Millisecond); ok {
+		t.Fatalf("cross-title ACVD->ACV relay leak! %d bytes", len(stray))
+	}
+	// ACVD Charlie sending to "Raven" MUST reach vdAlice, NEVER acvAlice!
+	_, _ = vdCharlie.Write(buildOVRLData(tokVdC, 777, "Raven", []byte("to-vd-raven")))
+	if got, ok := readUDP(t, vdAlice, time.Second); !ok || !bytes.Equal(got[30:], []byte("to-vd-raven")) {
+		t.Fatalf("ACVD reply did not reach vdAlice")
+	}
+	if stray, ok := readUDP(t, acvAlice, 120*time.Millisecond); ok {
+		t.Fatalf("ACVD packet leaked into ACV Raven socket! %d bytes", len(stray))
+	}
+
+	mu.Lock()
+	joined := strings.Join(seenQueries, ",")
+	mu.Unlock()
+	if !strings.Contains(joined, "NPWR03050_00:Raven") || !strings.Contains(joined, "NPWR04749_00:Reaper") {
+		t.Fatalf("room verifier did not receive per-title comIDs: %s", joined)
+	}
+}
+
+func TestMultiTitleLeaderboardsEndpoint(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Unranked = false
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.scores["NPWR03050_00:1"] = &board{Entries: map[string]score{
+		"acv_ace": {Name: "ACVAce", Value: 1500, When: 100},
+	}}
+	srv.scores["NPWR04749_00:1"] = &board{Entries: map[string]score{
+		"vd_total": {Name: "VDTotal", Value: 4200, When: 200},
+	}}
+	srv.scores["NPWR04749_00:2"] = &board{Entries: map[string]score{
+		"vd_hc": {Name: "VDHardcore", Value: 9900, When: 300},
+	}}
+
+	h := srv.Handler()
+	fetch := func(path string) leaderboardSnapshot {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d", path, rec.Code)
+		}
+		var snap leaderboardSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return snap
+	}
+
+	if s := fetch("/api/leaderboards"); s.Board != "NPWR03050_00:1" || len(s.Entries) != 1 || s.Entries[0].Pilot != "ACVAce" {
+		t.Fatalf("default board mismatch: %+v", s)
+	}
+	if s := fetch("/api/leaderboards?title=acvd"); s.Board != "NPWR04749_00:2" || len(s.Entries) != 1 || s.Entries[0].Pilot != "VDHardcore" {
+		t.Fatalf("acvd default board mismatch: %+v", s)
+	}
+	if s := fetch("/api/leaderboards?title=acvd&board=1"); s.Board != "NPWR04749_00:1" || len(s.Entries) != 1 || s.Entries[0].Pilot != "VDTotal" {
+		t.Fatalf("acvd board 1 mismatch: %+v", s)
 	}
 }

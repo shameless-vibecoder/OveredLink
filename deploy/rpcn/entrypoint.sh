@@ -35,9 +35,9 @@ StatServerPort=31314
 StatServerPath=rpcn_stats
 StatServerCacheLife=2
 AdminsList=${RPCN_ADMINS:-}
-# Title allowlist (empty = allow every title). Defaults keep the server Armored Core V only.
-AllowedComIds=${RPCN_ALLOWED_COM_IDS-NPWR03050_00}
-AllowedServiceIds=${RPCN_ALLOWED_SERVICE_IDS-UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00}
+# Title allowlist (empty = allow every title). Defaults keep the server Armored Core V + Verdict Day only.
+AllowedComIds=${RPCN_ALLOWED_COM_IDS-NPWR03050_00,NPWR04749_00}
+AllowedServiceIds=${RPCN_ALLOWED_SERVICE_IDS-UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00,UP0700-BLUS31194_00,EP0700-BLES01898_00,JP0506-BLJM61014_00}
 CFG
     )
     echo "rpcn-entrypoint: wrote rpcn.cfg"
@@ -58,15 +58,27 @@ if [ ! -f servers.cfg ]; then
 # Armored Core V (US BLUS30516 / EU BLES01440 / JP BLJS10150)
 NPWR03050_00|1|65537|
 NPWR03050_00|1|65538|
+# Armored Core: Verdict Day (US BLUS31194 / EU BLES01898 / JP BLJM61014)
+NPWR04749_00|1|65537|
+NPWR04749_00|1|65538|
 CFG
     echo "rpcn-entrypoint: wrote servers.cfg"
 fi
 
-for f in scoreboards.cfg server_redirs.cfg; do
-    if [ ! -f "$f" ]; then
-        : > "$f"
-    fi
-done
+if [ ! -f scoreboards.cfg ]; then
+    cat > scoreboards.cfg <<'CFG'
+# Syntax: communication_id|board_ids|rank_limit|update_mode|sort_mode|upload_num_limit|upload_size_limit
+# Armored Core V
+NPWR03050_00|1|1000|NORMAL_UPDATE|DESCENDING_ORDER|10|6000000
+# Armored Core: Verdict Day (Board 1: AC5 Total, Board 2: Hardcore Mode)
+NPWR04749_00|1,2|1000|NORMAL_UPDATE|DESCENDING_ORDER|10|6000000
+CFG
+    echo "rpcn-entrypoint: wrote scoreboards.cfg"
+fi
+
+if [ ! -f server_redirs.cfg ]; then
+    : > server_redirs.cfg
+fi
 
 # Ticket signing key: secp224k1, the curve real PSN tickets (and RPCN) use for SHA-224.
 if [ ! -f ticket_private.pem ]; then

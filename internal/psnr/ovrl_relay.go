@@ -88,12 +88,19 @@ type ovrlRegJob struct {
 	opGen   uint64
 	nonce   [16]byte
 	ticket  []byte
+	comID   string
 	npid    string
 	npidKey string
 	addr    *net.UDPAddr
 }
 
+type ovrlPilotKey struct {
+	comID   string
+	npidKey string
+}
+
 type ovrlMemberKey struct {
+	comID   string
 	roomID  uint64
 	npidKey string
 }
@@ -105,6 +112,7 @@ type ovrlPairBucket struct {
 
 type ovrlSession struct {
 	token        uint64
+	comID        string // verified NP communication ID (e.g. NPWR03050_00 or NPWR04749_00)
 	npid         string // canonical original-case online ID (<=16 ASCII)
 	npidKey      string // strings.ToLower(npid)
 	regNonce     [16]byte
@@ -126,7 +134,7 @@ type ovrlRegBucket struct {
 
 type ovrlState struct {
 	sessions        map[uint64]*ovrlSession
-	byNPID          map[string]*ovrlSession
+	byNPID          map[ovrlPilotKey]*ovrlSession
 	regLimits       map[[32]byte]*ovrlRegBucket
 	usedRegNonces   map[[32]byte]time.Time
 	roomMemberCache map[ovrlMemberKey]time.Time
@@ -139,7 +147,7 @@ type ovrlState struct {
 func newOVRLState() *ovrlState {
 	return &ovrlState{
 		sessions:        make(map[uint64]*ovrlSession),
-		byNPID:          make(map[string]*ovrlSession),
+		byNPID:          make(map[ovrlPilotKey]*ovrlSession),
 		regLimits:       make(map[[32]byte]*ovrlRegBucket),
 		usedRegNonces:   make(map[[32]byte]time.Time),
 		roomMemberCache: make(map[ovrlMemberKey]time.Time),
@@ -147,9 +155,25 @@ func newOVRLState() *ovrlState {
 	}
 }
 
-func ovrlRegNonceDigest(npidKey string, nonce [16]byte) [32]byte {
+func cleanOVRLComID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) != 12 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return ""
+		}
+	}
+	return s
+}
+
+func ovrlRegNonceDigest(comID, npidKey string, nonce [16]byte) [32]byte {
 	h := sha256.New()
 	h.Write([]byte("ovrl-reg-v1:"))
+	h.Write([]byte(comID))
+	h.Write([]byte{0})
 	h.Write([]byte(npidKey))
 	h.Write([]byte{0})
 	h.Write(nonce[:])
@@ -269,8 +293,9 @@ func (st *ovrlState) sweepLocked(now time.Time) {
 	for tok, ses := range st.sessions {
 		if now.Sub(ses.lastSeen) > ovrlSessionTTL {
 			delete(st.sessions, tok)
-			if st.byNPID[ses.npidKey] == ses {
-				delete(st.byNPID, ses.npidKey)
+			pk := ovrlPilotKey{comID: ses.comID, npidKey: ses.npidKey}
+			if st.byNPID[pk] == ses {
+				delete(st.byNPID, pk)
 			}
 		}
 	}
@@ -296,18 +321,18 @@ func (st *ovrlState) sweepLocked(now time.Time) {
 	}
 }
 
-func (st *ovrlState) isCachedRoomMemberLocked(roomID uint64, npidKey string, now time.Time) bool {
-	ts, ok := st.roomMemberCache[ovrlMemberKey{roomID: roomID, npidKey: npidKey}]
+func (st *ovrlState) isCachedRoomMemberLocked(comID string, roomID uint64, npidKey string, now time.Time) bool {
+	ts, ok := st.roomMemberCache[ovrlMemberKey{comID: comID, roomID: roomID, npidKey: npidKey}]
 	return ok && now.Sub(ts) <= ovrlRoomCacheTTL
 }
 
-func (st *ovrlState) isNegCachedRoomMemberLocked(roomID uint64, npidKey string, now time.Time) bool {
-	ts, ok := st.roomNegCache[ovrlMemberKey{roomID: roomID, npidKey: npidKey}]
+func (st *ovrlState) isNegCachedRoomMemberLocked(comID string, roomID uint64, npidKey string, now time.Time) bool {
+	ts, ok := st.roomNegCache[ovrlMemberKey{comID: comID, roomID: roomID, npidKey: npidKey}]
 	return ok && now.Sub(ts) <= ovrlRoomNegCacheTTL
 }
 
-func (st *ovrlState) cacheRoomMemberLocked(roomID uint64, npidKey string, now time.Time) {
-	key := ovrlMemberKey{roomID: roomID, npidKey: npidKey}
+func (st *ovrlState) cacheRoomMemberLocked(comID string, roomID uint64, npidKey string, now time.Time) {
+	key := ovrlMemberKey{comID: comID, roomID: roomID, npidKey: npidKey}
 	delete(st.roomNegCache, key)
 	if len(st.roomMemberCache) >= ovrlRoomCacheMax {
 		var oldestKey ovrlMemberKey
@@ -331,8 +356,8 @@ func (st *ovrlState) cacheRoomMemberLocked(roomID uint64, npidKey string, now ti
 	st.roomMemberCache[key] = now
 }
 
-func (st *ovrlState) cacheRoomMemberNegLocked(roomID uint64, npidKey string, now time.Time) {
-	key := ovrlMemberKey{roomID: roomID, npidKey: npidKey}
+func (st *ovrlState) cacheRoomMemberNegLocked(comID string, roomID uint64, npidKey string, now time.Time) {
+	key := ovrlMemberKey{comID: comID, roomID: roomID, npidKey: npidKey}
 	delete(st.roomMemberCache, key)
 	if len(st.roomNegCache) >= ovrlRoomCacheMax {
 		for k, ts := range st.roomNegCache {
@@ -350,15 +375,53 @@ func (st *ovrlState) cacheRoomMemberNegLocked(roomID uint64, npidKey string, now
 	st.roomNegCache[key] = now
 }
 
+func (s *Server) hasOVRLVerifier() bool {
+	return s.cfg.RPCNRelayVerifierWithTitle != nil || s.cfg.RPCNRelayVerifier != nil
+}
+
+func (s *Server) verifyOVRLTicket(ticket, nonce []byte) (npid, comID string, ok bool) {
+	if s.cfg.RPCNRelayVerifierWithTitle != nil {
+		rawID, rawCom, valid := s.cfg.RPCNRelayVerifierWithTitle(ticket, nonce)
+		if !valid {
+			return "", "", false
+		}
+		id := cleanOVRLNPID([]byte(rawID))
+		cid := cleanOVRLComID(rawCom)
+		if id == "" || cid == "" {
+			return "", "", false
+		}
+		return id, cid, true
+	}
+	if s.cfg.RPCNRelayVerifier != nil {
+		rawID, valid := s.cfg.RPCNRelayVerifier(ticket, nonce)
+		if !valid {
+			return "", "", false
+		}
+		id := cleanOVRLNPID([]byte(rawID))
+		if id == "" {
+			return "", "", false
+		}
+		return id, ovrlDefaultComID, true
+	}
+	return "", "", false
+}
+
 func (s *Server) hasOVRLRoomVerify() bool {
-	return s.cfg.RPCNRoomMemberVerifier != nil || s.cfg.OVRLRequireRoomVerify || s.rpcnPortalBaseURL() != ""
+	return s.cfg.RPCNRoomMemberVerifierWithTitle != nil || s.cfg.RPCNRoomMemberVerifier != nil || s.cfg.OVRLRequireRoomVerify || s.rpcnPortalBaseURL() != ""
 }
 
 // verifyOVRLRoomMember returns (allowed, authoritative). Only authoritative=true
 // decisions should be cached in roomMemberCache/roomNegCache.
-func (s *Server) verifyOVRLRoomMember(ctx context.Context, roomID uint64, npid string) (bool, bool) {
+func (s *Server) verifyOVRLRoomMember(ctx context.Context, comID string, roomID uint64, npid string) (bool, bool) {
+	cid := cleanOVRLComID(comID)
+	if cid == "" {
+		cid = ovrlDefaultComID
+	}
 	if roomID == 0 || npid == "" {
 		return false, true
+	}
+	if s.cfg.RPCNRoomMemberVerifierWithTitle != nil {
+		return s.cfg.RPCNRoomMemberVerifierWithTitle(ctx, cid, roomID, npid), true
 	}
 	if s.cfg.RPCNRoomMemberVerifier != nil {
 		return s.cfg.RPCNRoomMemberVerifier(ctx, roomID, npid), true
@@ -369,7 +432,7 @@ func (s *Server) verifyOVRLRoomMember(ctx context.Context, roomID uint64, npid s
 	}
 	statBase := strings.TrimSuffix(portal, "/web")
 	endpoint := fmt.Sprintf("%s/room_member?room_id=%d&npid=%s&com_id=%s",
-		statBase, roomID, url.QueryEscape(npid), ovrlDefaultComID)
+		statBase, roomID, url.QueryEscape(npid), url.QueryEscape(cid))
 	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
@@ -499,7 +562,7 @@ func (s *Server) ovrlRegWorker(ch <-chan ovrlRegJob, stop <-chan struct{}) {
 }
 
 func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
-	allowed, authoritative := s.verifyOVRLRoomMember(context.Background(), job.roomID, job.npid)
+	allowed, authoritative := s.verifyOVRLRoomMember(context.Background(), job.comID, job.roomID, job.npid)
 	now := time.Now()
 	var udpConn packetConn
 	sendAck := false
@@ -516,12 +579,12 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 	udpConn = s.udp
 	if authoritative {
 		if allowed {
-			s.ovrl.cacheRoomMemberLocked(job.roomID, job.npidKey, now)
+			s.ovrl.cacheRoomMemberLocked(job.comID, job.roomID, job.npidKey, now)
 		} else {
-			s.ovrl.cacheRoomMemberNegLocked(job.roomID, job.npidKey, now)
+			s.ovrl.cacheRoomMemberNegLocked(job.comID, job.roomID, job.npidKey, now)
 		}
 	}
-	if ses == nil || ses.npidKey != job.npidKey {
+	if ses == nil || ses.npidKey != job.npidKey || ses.comID != job.comID {
 		s.mu.Unlock()
 		return
 	}
@@ -559,20 +622,20 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 
 func (s *Server) processOVRLReg(job ovrlRegJob) {
 	// Run cryptographic ECDSA ticket verification outside s.mu and off udpLoop.
-	rawID, ok := s.cfg.RPCNRelayVerifier(job.ticket, job.nonce[:])
-	npid := cleanOVRLNPID([]byte(rawID))
-	if !ok || npid == "" {
+	npid, comID, ok := s.verifyOVRLTicket(job.ticket, job.nonce[:])
+	if !ok || npid == "" || comID == "" {
 		return
 	}
 	npidKey := strings.ToLower(npid)
-	digest := ovrlRegNonceDigest(npidKey, job.nonce)
+	pilotKey := ovrlPilotKey{comID: comID, npidKey: npidKey}
+	digest := ovrlRegNonceDigest(comID, npidKey, job.nonce)
 	roomAllowed := false
 	roomAuth := false
 	if job.roomID != 0 {
 		if !s.hasOVRLRoomVerify() {
 			roomAllowed = true
 		} else {
-			roomAllowed, roomAuth = s.verifyOVRLRoomMember(context.Background(), job.roomID, npid)
+			roomAllowed, roomAuth = s.verifyOVRLRoomMember(context.Background(), comID, job.roomID, npid)
 		}
 	}
 	now := time.Now()
@@ -589,14 +652,14 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 	s.ovrl.sweepLocked(now)
 	if job.roomID != 0 && roomAuth {
 		if roomAllowed {
-			s.ovrl.cacheRoomMemberLocked(job.roomID, npidKey, now)
+			s.ovrl.cacheRoomMemberLocked(comID, job.roomID, npidKey, now)
 		} else {
-			s.ovrl.cacheRoomMemberNegLocked(job.roomID, npidKey, now)
+			s.ovrl.cacheRoomMemberNegLocked(comID, job.roomID, npidKey, now)
 		}
 	}
 
 	// Idempotent retry for same endpoint + same nonce; reject replay from any other address.
-	if prev := s.ovrl.byNPID[npidKey]; prev != nil && prev.regNonce == job.nonce {
+	if prev := s.ovrl.byNPID[pilotKey]; prev != nil && prev.regNonce == job.nonce {
 		if !sameOVRLUDPAddr(prev.udp, job.addr) {
 			s.mu.Unlock()
 			return
@@ -612,7 +675,7 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 			s.mu.Unlock()
 			return
 		}
-		prev := s.ovrl.byNPID[npidKey]
+		prev := s.ovrl.byNPID[pilotKey]
 		// Check session capacity and replay-cache capacity BEFORE deleting prev so a failed
 		// REG at capacity never wipes an existing pilot's active session.
 		if prev == nil && len(s.ovrl.sessions) >= ovrlMaxSessions {
@@ -631,10 +694,11 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 		}
 		if prev != nil {
 			delete(s.ovrl.sessions, prev.token)
-			delete(s.ovrl.byNPID, npidKey)
+			delete(s.ovrl.byNPID, pilotKey)
 		}
 		ses := &ovrlSession{
 			token:    tok,
+			comID:    comID,
 			npid:     npid,
 			npidKey:  npidKey,
 			regNonce: job.nonce,
@@ -646,7 +710,7 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 			ses.joinRoom(job.roomID, now)
 		}
 		s.ovrl.sessions[tok] = ses
-		s.ovrl.byNPID[npidKey] = ses
+		s.ovrl.byNPID[pilotKey] = ses
 		s.mu.Unlock()
 	}
 
@@ -667,7 +731,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 
 	switch p[5] {
 	case ovrlTypeReg:
-		if len(p) < ovrlRegHeaderLen+12 || s.cfg.RPCNRelayVerifier == nil {
+		if len(p) < ovrlRegHeaderLen+12 || !s.hasOVRLVerifier() {
 			return
 		}
 		roomID := binary.BigEndian.Uint64(p[6:14])
@@ -741,12 +805,12 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 		switch op {
 		case ovrlBindJoin:
 			if roomID != 0 {
-				if verifyActive && s.ovrl.isNegCachedRoomMemberLocked(roomID, ses.npidKey, now) {
+				if verifyActive && s.ovrl.isNegCachedRoomMemberLocked(ses.comID, roomID, ses.npidKey, now) {
 					s.mu.Unlock()
 					return
 				}
 				joinedAt, alreadyIn := ses.rooms[roomID]
-				needVerify := verifyActive && ((!alreadyIn || now.Sub(joinedAt) >= ovrlRoomLeaseRenewAfter) && !s.ovrl.isCachedRoomMemberLocked(roomID, ses.npidKey, now))
+				needVerify := verifyActive && ((!alreadyIn || now.Sub(joinedAt) >= ovrlRoomLeaseRenewAfter) && !s.ovrl.isCachedRoomMemberLocked(ses.comID, roomID, ses.npidKey, now))
 				if needVerify {
 					if ses.pendingBinds >= ovrlMaxPendingBindsSes {
 						s.mu.Unlock()
@@ -760,6 +824,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 						token:   tok,
 						roomID:  roomID,
 						opGen:   ses.opGen,
+						comID:   ses.comID,
 						npid:    ses.npid,
 						npidKey: ses.npidKey,
 						addr:    cloneUDPAddr(addr),
@@ -776,7 +841,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 			if verifyActive && ses.pendingBinds < ovrlMaxPendingBindsSes {
 				for rid, joinedAt := range ses.rooms {
 					if now.Sub(joinedAt) >= ovrlRoomLeaseRenewAfter {
-						if s.ovrl.isCachedRoomMemberLocked(rid, ses.npidKey, now) {
+						if s.ovrl.isCachedRoomMemberLocked(ses.comID, rid, ses.npidKey, now) {
 							ses.rooms[rid] = now
 						} else {
 							ses.pendingBinds++
@@ -787,6 +852,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 								token:   tok,
 								roomID:  rid,
 								opGen:   ses.opGen,
+								comID:   ses.comID,
 								npid:    ses.npid,
 								npidKey: ses.npidKey,
 								addr:    cloneUDPAddr(addr),
@@ -872,8 +938,8 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 			s.mu.Unlock()
 			return
 		}
-		dst := s.ovrl.byNPID[dstKey]
-		if dst != nil && dst != sender && dst.udp != nil {
+		dst := s.ovrl.byNPID[ovrlPilotKey{comID: sender.comID, npidKey: dstKey}]
+		if dst != nil && dst != sender && dst.comID == sender.comID && dst.udp != nil {
 			if dstJoinedAt, dstInRoom := dst.rooms[roomID]; dstInRoom {
 				if !verifyActive || now.Sub(dstJoinedAt) <= ovrlRoomLeaseTTL {
 					dstAddr = cloneUDPAddr(dst.udp)

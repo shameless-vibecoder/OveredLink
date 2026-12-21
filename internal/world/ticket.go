@@ -22,13 +22,47 @@ import (
 )
 
 const (
+	DefaultACVComID        = "NPWR03050_00"
+	DefaultACVDComID       = "NPWR04749_00"
 	DefaultACVServiceID    = "UP0700-BLUS30516_00"
+	DefaultACVDServiceID   = "UP0700-BLUS31194_00"
 	OVRLTicketCookiePrefix = "OVRL1"
 	maxTicketPubKeyBytes   = 8192
 	maxTicketLifetime      = 24 * time.Hour
 	ticketIssuedSkewLimit  = 5 * time.Minute
 	ticketExpireSkewLimit  = 30 * time.Second
 )
+
+// DefaultOVRLServiceIDs returns the default Armored Core V + Verdict Day
+// service IDs permitted to authenticate with the shared OVRL v1 UDP relay.
+func DefaultOVRLServiceIDs() []string {
+	return []string{
+		"UP0700-BLUS30516_00",
+		"EP0700-BLES01440_00",
+		"JP0506-BLJS10150_00",
+		"UP0700-BLUS31194_00",
+		"EP0700-BLES01898_00",
+		"JP0506-BLJM61014_00",
+		"UP0700-NPUB31245_00",
+		"EP0700-NPEB01440_00",
+		"JP0506-NPJB00370_00",
+	}
+}
+
+// ComIDForServiceID maps a verified PSN/RPCN service ID to its canonical
+// 12-byte NP communication ID so multi-title OVRL relay rooms stay strictly
+// isolated per game.
+func ComIDForServiceID(serviceID string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(serviceID)) {
+	case "UP0700-BLUS30516_00", "EP0700-BLES01440_00", "JP0506-BLJS10150_00":
+		return DefaultACVComID, true
+	case "UP0700-BLUS31194_00", "EP0700-BLES01898_00", "JP0506-BLJM61014_00",
+		"UP0700-NPUB31245_00", "EP0700-NPEB01440_00", "JP0506-NPJB00370_00":
+		return DefaultACVDComID, true
+	default:
+		return "", false
+	}
+}
 
 // TicketVerifierOptions configures cryptographic verification of RPCN-signed PS3 tickets.
 type TicketVerifierOptions struct {
@@ -37,8 +71,12 @@ type TicketVerifierOptions struct {
 	// 224-bit keys (secp224k1 / P-224) and sha256 for 256-bit+ keys.
 	Digest string
 	// ExpectedServiceID enforces the ticket's service ID field (e.g.
-	// "UP0700-BLUS30516_00"). Empty skips service ID matching.
+	// "UP0700-BLUS30516_00"). Ignored when AllowedServiceIDs is non-empty;
+	// leaving both empty skips service ID matching.
 	ExpectedServiceID string
+	// AllowedServiceIDs allows any of the listed PSN/RPCN service IDs (e.g.
+	// ACV + ACVD US/EU/JP titles sharing the OVRL relay).
+	AllowedServiceIDs []string
 	// DisableSessionCookieCheck skips verifying that ticket cookie[0:16] matches
 	// the Gate cmd 1 AES-128 session key. Leave false in production.
 	DisableSessionCookieCheck bool
@@ -426,6 +464,19 @@ func cleanCStringASCII(b []byte) string {
 // NewRPCNTicketVerifier builds a cryptographically verified Gate cmd 3 ticket
 // verifier compatible with RipleyTom/rpcn's signed PS3 NP ticket blobs.
 func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (func(ticket, sessionKey []byte) (string, bool), error) {
+	fn, err := NewRPCNTicketVerifierWithService(pub, opts)
+	if err != nil {
+		return nil, err
+	}
+	return func(ticket, sessionKey []byte) (string, bool) {
+		onlineID, _, ok := fn(ticket, sessionKey)
+		return onlineID, ok
+	}, nil
+}
+
+// NewRPCNTicketVerifierWithService is like NewRPCNTicketVerifier but also
+// returns the cryptographically signed service ID from the verified ticket.
+func NewRPCNTicketVerifierWithService(pub *TicketPublicKey, opts TicketVerifierOptions) (func(ticket, sessionKey []byte) (onlineID, serviceID string, ok bool), error) {
 	if pub == nil {
 		return nil, errors.New("ticket public key required")
 	}
@@ -437,22 +488,32 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	expectedSvc := strings.TrimSpace(opts.ExpectedServiceID)
+	allowedSvcs := make(map[string]struct{})
+	for _, raw := range opts.AllowedServiceIDs {
+		if s := strings.TrimSpace(raw); s != "" {
+			allowedSvcs[s] = struct{}{}
+		}
+	}
+	if len(allowedSvcs) == 0 {
+		if s := strings.TrimSpace(opts.ExpectedServiceID); s != "" {
+			allowedSvcs[s] = struct{}{}
+		}
+	}
 	requireCookie := !opts.DisableSessionCookieCheck
 	requirePrefix := bytes.Clone(opts.RequireCookiePrefix)
 	rejectPrefix := bytes.Clone(opts.RejectCookiePrefix)
 	maxIssuedAge := opts.MaxIssuedAge
 
-	return func(ticket, sessionKey []byte) (string, bool) {
+	return func(ticket, sessionKey []byte) (string, string, bool) {
 		if len(ticket) < 12 || len(ticket) > maxGateTicketSize {
-			return "", false
+			return "", "", false
 		}
 		verNibble := ticket[0] >> 4
 		if verNibble != 2 && verNibble != 3 {
-			return "", false
+			return "", "", false
 		}
 		if uint64(binary.BigEndian.Uint32(ticket[4:8])) != uint64(len(ticket)-8) {
-			return "", false
+			return "", "", false
 		}
 
 		// Parse top-level TLV sections: must contain exactly one 0x3000 (body)
@@ -463,12 +524,12 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 		pos := 8
 		for pos < len(ticket) {
 			if len(ticket)-pos < 4 {
-				return "", false
+				return "", "", false
 			}
 			typ := binary.BigEndian.Uint16(ticket[pos:])
 			n := int(binary.BigEndian.Uint16(ticket[pos+2:]))
 			if n > len(ticket)-(pos+4) {
-				return "", false
+				return "", "", false
 			}
 			secRaw := ticket[pos : pos+4+n]
 			secVal := ticket[pos+4 : pos+4+n]
@@ -476,21 +537,21 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 			switch typ {
 			case 0x3000:
 				if rawBodySection != nil {
-					return "", false
+					return "", "", false
 				}
 				rawBodySection = secRaw
 				bodyPayload = secVal
 			case 0x3002:
 				if footerPayload != nil {
-					return "", false
+					return "", "", false
 				}
 				footerPayload = secVal
 			default:
-				return "", false
+				return "", "", false
 			}
 		}
 		if rawBodySection == nil || footerPayload == nil {
-			return "", false
+			return "", "", false
 		}
 
 		// Parse 0x3002 signature section: [0] "RPCN" marker, [1] DER ECDSA signature.
@@ -499,18 +560,18 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 		fidx := 0
 		for fpos < len(footerPayload) {
 			if len(footerPayload)-fpos < 4 {
-				return "", false
+				return "", "", false
 			}
 			t := binary.BigEndian.Uint16(footerPayload[fpos:])
 			l := int(binary.BigEndian.Uint16(footerPayload[fpos+2:]))
 			fpos += 4
 			if l > len(footerPayload)-fpos {
-				return "", false
+				return "", "", false
 			}
 			val := footerPayload[fpos : fpos+l]
 			fpos += l
 			if t != 8 {
-				return "", false
+				return "", "", false
 			}
 			switch fidx {
 			case 0:
@@ -518,12 +579,12 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 			case 1:
 				sigDER = val
 			default:
-				return "", false
+				return "", "", false
 			}
 			fidx++
 		}
 		if fidx != 2 || !bytes.Equal(sigMarker, []byte("RPCN")) || len(sigDER) == 0 {
-			return "", false
+			return "", "", false
 		}
 
 		// Parse 0x3000 body TLVs and enforce cheap structural/expiry/service/cookie
@@ -536,37 +597,37 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 		bpos := 0
 		for idx := 0; bpos < len(bodyPayload); idx++ {
 			if len(bodyPayload)-bpos < 4 {
-				return "", false
+				return "", "", false
 			}
 			t := binary.BigEndian.Uint16(bodyPayload[bpos:])
 			l := int(binary.BigEndian.Uint16(bodyPayload[bpos+2:]))
 			bpos += 4
 			if l > len(bodyPayload)-bpos {
-				return "", false
+				return "", "", false
 			}
 			val := bodyPayload[bpos : bpos+l]
 			bpos += l
 			switch idx {
 			case 2:
 				if t != 7 || l != 8 {
-					return "", false
+					return "", "", false
 				}
 				issuedMs = binary.BigEndian.Uint64(val)
 				haveIssued = true
 			case 3:
 				if t != 7 || l != 8 {
-					return "", false
+					return "", "", false
 				}
 				expireMs = binary.BigEndian.Uint64(val)
 				haveExpire = true
 			case 5:
 				if t != 4 {
-					return "", false
+					return "", "", false
 				}
 				onlineID = cleanIdentity(val)
 			case 8:
 				if t != 8 {
-					return "", false
+					return "", "", false
 				}
 				serviceID = cleanCStringASCII(val)
 			case 10:
@@ -577,47 +638,49 @@ func NewRPCNTicketVerifier(pub *TicketPublicKey, opts TicketVerifierOptions) (fu
 		}
 
 		if onlineID == "" || !haveIssued || !haveExpire {
-			return "", false
+			return "", "", false
 		}
 		if issuedMs > math.MaxInt64 || expireMs > math.MaxInt64 || expireMs <= issuedMs {
-			return "", false
+			return "", "", false
 		}
 		if expireMs-issuedMs > uint64(maxTicketLifetime/time.Millisecond) {
-			return "", false
+			return "", "", false
 		}
 		now := nowFn().UTC()
 		issuedAt := time.UnixMilli(int64(issuedMs)).UTC()
 		expireAt := time.UnixMilli(int64(expireMs)).UTC()
 		if issuedAt.After(now.Add(ticketIssuedSkewLimit)) || now.After(expireAt.Add(ticketExpireSkewLimit)) {
-			return "", false
+			return "", "", false
 		}
 		if maxIssuedAge > 0 && now.Sub(issuedAt) > maxIssuedAge {
-			return "", false
+			return "", "", false
 		}
-		if expectedSvc != "" && serviceID != expectedSvc {
-			return "", false
+		if len(allowedSvcs) > 0 {
+			if _, ok := allowedSvcs[serviceID]; !ok {
+				return "", "", false
+			}
 		}
 		if len(requirePrefix) > 0 {
 			if len(cookie) < len(requirePrefix) || subtle.ConstantTimeCompare(cookie[:len(requirePrefix)], requirePrefix) != 1 {
-				return "", false
+				return "", "", false
 			}
 		}
 		if len(rejectPrefix) > 0 {
 			if len(cookie) >= len(rejectPrefix) && subtle.ConstantTimeCompare(cookie[:len(rejectPrefix)], rejectPrefix) == 1 {
-				return "", false
+				return "", "", false
 			}
 		}
 		if requireCookie {
 			if len(sessionKey) != 16 || len(cookie) < 16 || subtle.ConstantTimeCompare(cookie[:16], sessionKey) != 1 {
-				return "", false
+				return "", "", false
 			}
 		}
 
 		// Cryptographically verify ECDSA signature over exact raw 0x3000 section bytes.
 		digest := computeTicketDigest(hashAlg, rawBodySection)
 		if len(digest) == 0 || !pub.VerifyASN1(digest, sigDER) {
-			return "", false
+			return "", "", false
 		}
-		return onlineID, true
+		return onlineID, serviceID, true
 	}, nil
 }

@@ -364,3 +364,84 @@ func TestGateHandshakeCryptographicTicketVerifier(t *testing.T) {
 		t.Fatal("Gate accepted ticket signed by untrusted key")
 	}
 }
+
+func TestRPCNTicketVerifierMultiTitleAndComIDMapping(t *testing.T) {
+	// Verify ComIDForServiceID maps all ACV + ACVD service IDs and rejects unknown titles.
+	for _, tc := range []struct {
+		svc  string
+		want string
+		ok   bool
+	}{
+		{"UP0700-BLUS30516_00", DefaultACVComID, true},
+		{"EP0700-BLES01440_00", DefaultACVComID, true},
+		{"JP0506-BLJS10150_00", DefaultACVComID, true},
+		{"UP0700-BLUS31194_00", DefaultACVDComID, true},
+		{"EP0700-BLES01898_00", DefaultACVDComID, true},
+		{"JP0506-BLJM61014_00", DefaultACVDComID, true},
+		{"UP0700-NPUB31245_00", DefaultACVDComID, true},
+		{"UP0700-BLUS99999_00", "", false},
+		{"", "", false},
+	} {
+		got, ok := ComIDForServiceID(tc.svc)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("ComIDForServiceID(%q) = (%q, %v), want (%q, %v)", tc.svc, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDER, _ := x509.MarshalPKIXPublicKey(&ecPriv.PublicKey)
+	tpub, err := ParseTicketPublicKey(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	nonce := append([]byte(OVRLTicketCookiePrefix), bytes.Repeat([]byte{0x42}, 11)...)
+	signTicket := func(npid, svc string, cookie []byte) []byte {
+		body := buildRPCNTicketBody(1, npid, svc, now.Add(-time.Minute), now.Add(14*time.Minute), cookie)
+		h := sha256.Sum256(body)
+		sig, err := ecdsa.SignASN1(rand.Reader, ecPriv, h[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wrapRPCNTicket(body, []byte("RPCN"), sig)
+	}
+
+	// Shared OVRL verifier accepts both ACV and ACVD service IDs and returns the signed service ID.
+	ovrlVer, err := NewRPCNTicketVerifierWithService(tpub, TicketVerifierOptions{
+		AllowedServiceIDs:   DefaultOVRLServiceIDs(),
+		RequireCookiePrefix: []byte(OVRLTicketCookiePrefix),
+		Now:                 func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, svc, ok := ovrlVer(signTicket("Raven", DefaultACVServiceID, nonce), nonce); !ok || id != "Raven" || svc != DefaultACVServiceID {
+		t.Fatalf("ACV OVRL ticket rejected: id=%q svc=%q ok=%v", id, svc, ok)
+	}
+	if id, svc, ok := ovrlVer(signTicket("Reaper", DefaultACVDServiceID, nonce), nonce); !ok || id != "Reaper" || svc != DefaultACVDServiceID {
+		t.Fatalf("ACVD OVRL ticket rejected: id=%q svc=%q ok=%v", id, svc, ok)
+	}
+	if _, _, ok := ovrlVer(signTicket("Intruder", "UP0001-BLUS00001_00", nonce), nonce); ok {
+		t.Fatal("OVRL verifier accepted unlisted service ID")
+	}
+
+	// ACV World Gate verifier MUST reject validly signed ACVD tickets (no cross-title auth).
+	gateKey := bytes.Repeat([]byte{0x11}, 16)
+	gateVer, err := NewRPCNTicketVerifier(tpub, TicketVerifierOptions{
+		ExpectedServiceID:  DefaultACVServiceID,
+		RejectCookiePrefix: []byte(OVRLTicketCookiePrefix),
+		Now:                func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := gateVer(signTicket("Reaper", DefaultACVDServiceID, gateKey), gateKey); ok {
+		t.Fatal("ACV World Gate verifier accepted an ACVD ticket")
+	}
+	if id, ok := gateVer(signTicket("Raven", DefaultACVServiceID, gateKey), gateKey); !ok || id != "Raven" {
+		t.Fatalf("ACV World Gate verifier rejected valid ACV ticket: id=%q ok=%v", id, ok)
+	}
+}
