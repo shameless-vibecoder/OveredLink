@@ -50,3 +50,5 @@ jobs:
           /tmp/overedlink-linux-amd64 -h 2>&1 | head -n 10 || true
           python3 -m py_compile discord-bot/bot.py scripts/build_geoip_csv.py scripts/extract_acv_shop_catalog.py
           node --check web/app.js
+          sh -n deploy/rpcn/entrypoint.sh
+          bash -n scripts/full-stack.sh

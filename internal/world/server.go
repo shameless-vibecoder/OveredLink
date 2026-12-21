@@ -171,6 +171,8 @@ type Server struct {
 	stateGen                     uint64
 	lastWrittenGen               uint64
 	blobGen                      uint64
+	territoryGen                 uint64
+	quarantinedBlobs             uint64
 	persistDirty                 bool
 	pendingBlobs                 map[blobKey]blobWriteOp
 	inflightBlobs                map[blobKey]blobWriteOp
@@ -471,8 +473,13 @@ func New(cfg Config) (*Server, error) {
 			cp.LockedByArbKey = 0
 			cp.LockExpiresUnix = 0
 			srv.territories[bid] = &cp
-			if blob := st.loadBlob("land", bid, maxLandDataBytes); len(blob) > 0 {
-				srv.landMemBlobs[bid] = blob
+			if cp.HasCustomDefense {
+				if blob := st.loadBlob("land", bid, maxLandDataBytes); len(blob) > 0 {
+					srv.landMemBlobs[bid] = blob
+				}
+			} else {
+				// Clean up any stale orphan defense file left by an interrupted deletion.
+				_ = st.deleteBlob("land", bid)
 			}
 		}
 		if repairedLegacyCats {
@@ -481,7 +488,10 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	nowInit := time.Now().UTC()
-	changed := srv.ensureTerritoriesInitializedLocked(nowInit)
+	changed, migErr := srv.ensureTerritoriesInitializedLocked(nowInit)
+	if migErr != nil {
+		return nil, fmt.Errorf("world territory migration failed: %w", migErr)
+	}
 	if srv.season.Number == 0 || srv.season.EndUnix <= srv.season.StartUnix {
 		srv.season = defaultSeason(nowInit, clampSeasonDays(srv.cfg.SeasonDays))
 		changed = true

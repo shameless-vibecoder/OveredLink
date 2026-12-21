@@ -749,6 +749,7 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 	// quiesced (milliseconds, releasing persistMu immediately), then tar+gzip OUTSIDE
 	// Quiesce so compression never blocks world writes or gameLoop!
 	degradedWorldFlush := false
+	degradedWorldMissing := false
 	if cfg.WorldDir != "" {
 		stageDir, serr := os.MkdirTemp(cfg.Dir, ".tmp-world-stage-")
 		if serr != nil {
@@ -763,8 +764,13 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 				warnings = append(warnings, "flush of pending world writes failed (retention pruning skipped), archived the last state on disk: "+flushErr.Error())
 			}
 			ok, cerr := copyOrHardlinkFile(filepath.Join(cfg.WorldDir, "state.json"), filepath.Join(stageDir, "state.json"))
-			if cerr != nil || !ok {
+			if cerr != nil {
 				return cerr
+			}
+			if !ok {
+				degradedWorldMissing = true
+				warnings = append(warnings, "world state.json missing (retention pruning skipped)")
+				return nil
 			}
 			hasStagedState = true
 			if catOK, cerr2 := copyOrHardlinkFile(filepath.Join(cfg.WorldDir, "shop_catalog.json"), filepath.Join(stageDir, "shop_catalog.json")); cerr2 != nil {
@@ -937,8 +943,8 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 	res.Warnings = warnings
 
 	// Never prune older complete snapshots when this snapshot is degraded
-	// (e.g. pending world flush failed or RPCN DB backup failed).
-	degraded := (cfg.RPCNDBPath != "" && !man.RPCNDB) || degradedWorldFlush
+	// (e.g. pending world flush failed, world state.json missing, or RPCN DB backup failed).
+	degraded := (cfg.RPCNDBPath != "" && !man.RPCNDB) || (cfg.WorldDir != "" && !man.World) || degradedWorldFlush || degradedWorldMissing
 	if !degraded {
 		pruned, perr := m.pruneLocked(res.Name)
 		res.Pruned = pruned

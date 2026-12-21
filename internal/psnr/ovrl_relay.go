@@ -86,6 +86,7 @@ type ovrlRegJob struct {
 	token   uint64
 	roomID  uint64
 	opGen   uint64
+	udpGen  uint64
 	nonce   [16]byte
 	ticket  []byte
 	comID   string
@@ -117,14 +118,44 @@ type ovrlSession struct {
 	npidKey      string // strings.ToLower(npid)
 	regNonce     [16]byte
 	udp          *net.UDPAddr
+	udpGen       uint64
 	rooms        map[uint64]time.Time
-	opGen        uint64
+	roomOpGen    map[uint64]uint64
 	pendingBinds int
 	lastSeen     time.Time
 	rateWindow   time.Time
 	ratePkts     int
 	rateBytes    int
 	pairBuckets  map[string]*ovrlPairBucket
+}
+
+func (ses *ovrlSession) roomGen(roomID uint64) uint64 {
+	if ses.roomOpGen == nil {
+		return 0
+	}
+	return ses.roomOpGen[roomID]
+}
+
+func (ses *ovrlSession) bumpRoomGen(roomID uint64) {
+	if ses.roomOpGen == nil {
+		ses.roomOpGen = make(map[uint64]uint64, 4)
+	}
+	// Bound map size if a peer churns many room IDs; preserve entries for active rooms.
+	if len(ses.roomOpGen) >= ovrlMaxRoomsPerSes*4 && ses.pendingBinds == 0 {
+		for rid := range ses.roomOpGen {
+			if _, active := ses.rooms[rid]; !active {
+				delete(ses.roomOpGen, rid)
+			}
+		}
+	}
+	ses.roomOpGen[roomID]++
+}
+
+func (ses *ovrlSession) updateUDP(addr *net.UDPAddr) {
+	if ses.udp == nil || !ses.udp.IP.Equal(addr.IP) || ses.udp.Port != addr.Port {
+		ses.udp = cloneUDPAddr(addr)
+		ses.udpGen++
+	}
 }
 
 type ovrlRegBucket struct {
@@ -588,8 +619,8 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 		s.mu.Unlock()
 		return
 	}
-	// If a LEAVE arrived while verification was in flight, never resurrect the room.
-	if ses.opGen != job.opGen {
+	// If a LEAVE arrived for THIS room while verification was in flight, never resurrect it.
+	if ses.roomGen(job.roomID) != job.opGen {
 		s.mu.Unlock()
 		return
 	}
@@ -598,11 +629,16 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 		s.mu.Unlock()
 		return
 	}
-	if ses.allowRoam(job.addr, now) {
-		if ses.udp == nil || !ses.udp.IP.Equal(job.addr.IP) || ses.udp.Port != job.addr.Port {
-			ses.udp = cloneUDPAddr(job.addr)
+	ackAddr := job.addr
+	if ses.udpGen == job.udpGen {
+		if ses.allowRoam(job.addr, now) {
+			ses.updateUDP(job.addr)
+			ses.lastSeen = now
 		}
-		ses.lastSeen = now
+	} else if ses.udp != nil {
+		// A newer packet already updated ses.udp while RPCN verification was in flight;
+		// preserve the fresher NAT-rebound endpoint instead of reverting to job.addr.
+		ackAddr = cloneUDPAddr(ses.udp)
 	}
 	ses.joinRoom(job.roomID, now)
 	sendAck = (job.kind == ovrlJobBindJoin)
@@ -616,7 +652,7 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 		binary.BigEndian.PutUint64(ack[6:14], job.token)
 		ack[14] = ovrlBindJoin
 		binary.BigEndian.PutUint64(ack[15:23], job.roomID)
-		_, _ = udpConn.WriteToUDP(ack[:], job.addr)
+		_, _ = udpConn.WriteToUDP(ack[:], ackAddr)
 	}
 }
 
@@ -798,9 +834,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 			s.mu.Unlock()
 			return
 		}
-		if ses.udp == nil || !ses.udp.IP.Equal(addr.IP) || ses.udp.Port != addr.Port {
-			ses.udp = cloneUDPAddr(addr)
-		}
+		ses.updateUDP(addr)
 		ses.lastSeen = now
 		switch op {
 		case ovrlBindJoin:
@@ -823,7 +857,8 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 						kind:    ovrlJobBindJoin,
 						token:   tok,
 						roomID:  roomID,
-						opGen:   ses.opGen,
+						opGen:   ses.roomGen(roomID),
+						udpGen:  ses.udpGen,
 						comID:   ses.comID,
 						npid:    ses.npid,
 						npidKey: ses.npidKey,
@@ -834,7 +869,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 				}
 			}
 		case ovrlBindLeave:
-			ses.opGen++
+			ses.bumpRoomGen(roomID)
 			delete(ses.rooms, roomID)
 		case ovrlBindKeepalive:
 			// Proactively renew room membership leases before expiry when verification is active.
@@ -851,7 +886,8 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 								kind:    ovrlJobBindRenew,
 								token:   tok,
 								roomID:  rid,
-								opGen:   ses.opGen,
+								opGen:   ses.roomGen(rid),
+								udpGen:  ses.udpGen,
 								comID:   ses.comID,
 								npid:    ses.npid,
 								npidKey: ses.npidKey,
@@ -924,9 +960,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 			s.mu.Unlock()
 			return
 		}
-		if sender.udp == nil || !sender.udp.IP.Equal(addr.IP) || sender.udp.Port != addr.Port {
-			sender.udp = cloneUDPAddr(addr)
-		}
+		sender.updateUDP(addr)
 		sender.lastSeen = now
 		joinedAt, inRoom := sender.rooms[roomID]
 		if !inRoom {

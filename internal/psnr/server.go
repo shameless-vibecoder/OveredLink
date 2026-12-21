@@ -102,49 +102,50 @@ type stream struct {
 	cancelOnce   sync.Once
 }
 type Server struct {
-	cfg             Config
-	mu              sync.Mutex
-	users           map[uint32]*client
-	rooms           map[uint64]*room
-	scores          map[string]*board
-	streams         map[uint32]*stream
-	sockets         map[net.Conn]bool
-	limits          map[[32]byte]*bucket
-	lastLimitSweep  time.Time
-	bannedNames     map[string]int64
-	eventLog        []AdminLogEntry
-	salt            [32]byte
-	geo             []geoBlock
-	geoLocs         []location
-	geoDisjoint     bool
-	rpcnMu          sync.Mutex
-	rpcnCached      *rpcnStats
-	rpcnCachedAt    time.Time
-	rpcnPeersCached []net.IP
-	rpcnPeersAt     time.Time
-	releaseMu       sync.Mutex
-	releaseCached   clientReleaseInfo
-	releaseCachedAt time.Time
-	releaseFailedAt time.Time
-	releaseWait     chan struct{}
-	rpcnWeb         *rpcnWebStore
-	ovrl            *ovrlState
-	trustedProxies  []*net.IPNet
-	httpMu          sync.Mutex
-	httpLimits      map[[32]byte]*bucket
-	lastHTTPSweep   time.Time
-	announcement    *Announcement
-	nextUser        uint32
-	nextRoom        uint64
-	nextStream      uint32
-	start           time.Time
-	listener        net.Listener
-	udp             packetConn
-	ovrlRegCh       chan ovrlRegJob
-	ovrlBindCh      chan ovrlRegJob
-	ovrlRegStop     chan struct{}
-	closing         bool
-	wg              sync.WaitGroup
+	cfg              Config
+	mu               sync.Mutex
+	users            map[uint32]*client
+	rooms            map[uint64]*room
+	scores           map[string]*board
+	streams          map[uint32]*stream
+	sockets          map[net.Conn]bool
+	limits           map[[32]byte]*bucket
+	lastLimitSweep   time.Time
+	bannedNames      map[string]int64
+	eventLog         []AdminLogEntry
+	salt             [32]byte
+	geo              []geoBlock
+	geoLocs          []location
+	geoDisjoint      bool
+	rpcnMu           sync.Mutex
+	rpcnCached       *rpcnStats
+	rpcnCachedAt     time.Time
+	rpcnPeersCached  []net.IP
+	rpcnPeersAt      time.Time
+	rpcnScoresCached map[string]rpcnScoreCacheEntry
+	releaseMu        sync.Mutex
+	releaseCached    clientReleaseInfo
+	releaseCachedAt  time.Time
+	releaseFailedAt  time.Time
+	releaseWait      chan struct{}
+	rpcnWeb          *rpcnWebStore
+	ovrl             *ovrlState
+	trustedProxies   []*net.IPNet
+	httpMu           sync.Mutex
+	httpLimits       map[[32]byte]*bucket
+	lastHTTPSweep    time.Time
+	announcement     *Announcement
+	nextUser         uint32
+	nextRoom         uint64
+	nextStream       uint32
+	start            time.Time
+	listener         net.Listener
+	udp              packetConn
+	ovrlRegCh        chan ovrlRegJob
+	ovrlBindCh       chan ovrlRegJob
+	ovrlRegStop      chan struct{}
+	closing          bool
+	wg               sync.WaitGroup
 }
 
 func New(cfg Config) (*Server, error) {

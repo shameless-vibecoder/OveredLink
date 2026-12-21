@@ -27,7 +27,7 @@ operated at `v.overed.link:31313` in compliance with AGPLv3 Section 13.
 - `0003-overedv-title-allowlist.patch`:
   - Adds optional `AllowedComIds` and `AllowedServiceIds` comma-separated allowlists to `rpcn.cfg` (default empty = allow all for upstream/self-host compatibility).
   - Enforces the allowlist across matchmaking (`GetServerList`, `GetWorldList`, `Matching2` rooms, legacy GUI rooms), leaderboards (`Score*`), Title User Storage (`Tus*`), Title Small Storage (`GetTss`), Trophy sync (`SyncTrophies`, `UnlockTrophy`, `DeleteTrophies`), presence (`SetPresence`), and PSN tickets (`RequestTicket`), returning `ErrorType::Unsupported` cleanly without disconnecting or polluting server stats/DB.
-  - Keeps `v.overed.link:31313` dedicated to Armored Core titles (currently ACV `NPWR03050_00`, easily expandable to ACVD/AC4/ACFA via `rpcn.cfg` + `servers.cfg` without recompiling).
+  - Keeps `v.overed.link:31313` / `vd.overed.link:31313` dedicated to Armored Core titles (ACV `NPWR03050_00` + ACVD `NPWR04749_00`, easily expandable to AC4/ACFA via `rpcn.cfg` + `servers.cfg` without recompiling).
 
 - `0004-overedv-live-signaling.patch`:
   - Refreshes existing `RoomUser.signaling_info` from live `client_infos` during `req_join_room` (preserving existing lock ordering), fixing stale NAT/UDP endpoints captured when a long-lived room (such as an ACV Team Room) was first created before the host's UDP `3657` probe landed or before a NAT rebind.

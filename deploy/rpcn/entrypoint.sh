@@ -37,7 +37,7 @@ StatServerCacheLife=2
 AdminsList=${RPCN_ADMINS:-}
 # Title allowlist (empty = allow every title). Defaults keep the server Armored Core V + Verdict Day only.
 AllowedComIds=${RPCN_ALLOWED_COM_IDS-NPWR03050_00,NPWR04749_00}
-AllowedServiceIds=${RPCN_ALLOWED_SERVICE_IDS-UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00,UP0700-BLUS31194_00,EP0700-BLES01898_00,JP0506-BLJM61014_00}
+AllowedServiceIds=${RPCN_ALLOWED_SERVICE_IDS-UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00,UP0700-BLUS31194_00,EP0700-BLES01898_00,JP0506-BLJM61014_00,UP0700-NPUB31245_00,EP0700-NPEB01440_00,JP0506-NPJB00370_00}
 CFG
     )
     echo "rpcn-entrypoint: wrote rpcn.cfg"
@@ -79,6 +79,13 @@ fi
 if [ ! -f server_redirs.cfg ]; then
     : > server_redirs.cfg
 fi
+
+# Warn upgrading pre-M3 operators if existing volume configs still omit Armored Core: Verdict Day.
+for cfg_file in rpcn.cfg servers.cfg scoreboards.cfg; do
+    if [ -f "$cfg_file" ] && ! grep -q "NPWR04749_00" "$cfg_file"; then
+        echo "rpcn-entrypoint: WARNING: existing $cfg_file does not include NPWR04749_00 (Armored Core: Verdict Day); add ACVD entries or reset defaults to enable Verdict Day matchmaking/tickets/scoreboards" >&2
+    fi
+done
 
 # Ticket signing key: secp224k1, the curve real PSN tickets (and RPCN) use for SHA-224.
 if [ ! -f ticket_private.pem ]; then

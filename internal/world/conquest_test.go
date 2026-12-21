@@ -402,8 +402,8 @@ func TestLegacyConquestTerritoryMigration(t *testing.T) {
 	if srv.territories[21] == nil || srv.territories[21].OwnerTeamID != 1 || srv.territories[21].BattlesWon != 3 || srv.territories[21].Name != "Huge Canyon Alpha" {
 		t.Fatalf("claimed block 21 did not preserve ownership or rename: %+v", srv.territories[21])
 	}
-	if srv.ensureTerritoriesInitializedLocked(time.Now().UTC()) {
-		t.Fatal("second migration pass should be a no-op")
+	if chg, err := srv.ensureTerritoriesInitializedLocked(time.Now().UTC()); err != nil || chg {
+		t.Fatalf("second migration pass should be a no-op, got changed=%v err=%v", chg, err)
 	}
 }
 

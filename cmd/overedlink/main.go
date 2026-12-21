@@ -219,7 +219,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldShopCatalog := fs.String("world-shop-catalog", "", "optional path to World Mode shop_catalog.json (defaults to <data-dir>/world/shop_catalog.json if present)")
 	worldTicketPubKey := fs.String("world-ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify World Mode tickets")
 	worldTicketDigest := fs.String("world-ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto from key size)")
-	worldServiceID := fs.String("world-service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified ACV World Mode tickets")
+	worldServiceID := fs.String("world-service-id", strings.Join(world.DefaultACVServiceIDs(), ","), "comma-separated PSN/RPCN service IDs allowed inside verified ACV World Mode tickets")
 	ovrlServiceIDs := fs.String("ovrl-service-ids", strings.Join(world.DefaultOVRLServiceIDs(), ","), "comma-separated PSN/RPCN service IDs allowed on the shared OVRL v1 UDP relay (ACV + ACVD)")
 	worldAllowUnverified := fs.Bool("world-allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	worldVerbose := fs.Bool("world-verbose", false, "log World Mode RPC dumps (dev only; may include pilot IDs)")
@@ -259,6 +259,48 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	if keyDir == "" {
 		keyDir = filepath.Join(cfg.DataDir, "world-keys")
 	}
+
+	// Initialize shared ticket public key and OVRL v1 relay verifier independently of
+	// embedded ACV World Mode so standalone relay or ACVD-only nodes still authenticate OVRL.
+	var ticketPub *world.TicketPublicKey
+	if *worldTicketPubKey != "" {
+		var err error
+		ticketPub, err = world.LoadTicketPublicKeyFile(*worldTicketPubKey)
+		if err != nil {
+			return fmt.Errorf("world ticket pubkey: %w", err)
+		}
+		allowedOVRL := parseCSVList(*ovrlServiceIDs)
+		if len(allowedOVRL) == 0 {
+			allowedOVRL = parseCSVList(*worldServiceID)
+		}
+		if len(allowedOVRL) == 0 {
+			allowedOVRL = world.DefaultOVRLServiceIDs()
+		}
+		ovrlOpts := world.TicketVerifierOptions{
+			Digest:            *worldTicketDigest,
+			AllowedServiceIDs: allowedOVRL,
+			MaxIssuedAge:      5 * time.Minute,
+		}
+		if !*ovrlAllowLegacyCookie {
+			ovrlOpts.RequireCookiePrefix = []byte(world.OVRLTicketCookiePrefix)
+		}
+		ovrlVerifierSvc, err := world.NewRPCNTicketVerifierWithService(ticketPub, ovrlOpts)
+		if err != nil {
+			return fmt.Errorf("ovrl ticket verifier: %w", err)
+		}
+		cfg.RPCNRelayVerifierWithTitle = func(ticket, nonce []byte) (string, string, bool) {
+			onlineID, svcID, ok := ovrlVerifierSvc(ticket, nonce)
+			if !ok {
+				return "", "", false
+			}
+			comID, mapped := world.ComIDForServiceID(svcID)
+			if !mapped {
+				return "", "", false
+			}
+			return onlineID, comID, true
+		}
+	}
+
 	var ws *world.Server
 	var worldLog *worldLogBridge
 	if *worldEnable && !relayOnlySubcmd {
@@ -285,55 +327,20 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			Verbose:                 *worldVerbose,
 			Logger:                  log.New(worldLog, "world: ", log.LstdFlags),
 		}
-		if *worldTicketPubKey != "" {
-			if *worldServiceID == "" {
+		if ticketPub != nil {
+			allowedWorld := parseCSVList(*worldServiceID)
+			if len(allowedWorld) == 0 {
 				return fmt.Errorf("world ticket verifier requires non-empty -world-service-id")
 			}
-			tpub, err := world.LoadTicketPublicKeyFile(*worldTicketPubKey)
-			if err != nil {
-				return fmt.Errorf("world ticket pubkey: %w", err)
-			}
-			gateVerifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
+			gateVerifier, err := world.NewRPCNTicketVerifier(ticketPub, world.TicketVerifierOptions{
 				Digest:             *worldTicketDigest,
-				ExpectedServiceID:  *worldServiceID,
+				AllowedServiceIDs:  allowedWorld,
 				RejectCookiePrefix: []byte(world.OVRLTicketCookiePrefix),
 			})
 			if err != nil {
 				return fmt.Errorf("world gate ticket verifier: %w", err)
 			}
-			var allowedOVRL []string
-			for _, raw := range strings.Split(*ovrlServiceIDs, ",") {
-				if svc := strings.TrimSpace(raw); svc != "" {
-					allowedOVRL = append(allowedOVRL, svc)
-				}
-			}
-			if len(allowedOVRL) == 0 {
-				allowedOVRL = []string{*worldServiceID}
-			}
-			ovrlOpts := world.TicketVerifierOptions{
-				Digest:            *worldTicketDigest,
-				AllowedServiceIDs: allowedOVRL,
-				MaxIssuedAge:      5 * time.Minute,
-			}
-			if !*ovrlAllowLegacyCookie {
-				ovrlOpts.RequireCookiePrefix = []byte(world.OVRLTicketCookiePrefix)
-			}
-			ovrlVerifierSvc, err := world.NewRPCNTicketVerifierWithService(tpub, ovrlOpts)
-			if err != nil {
-				return fmt.Errorf("ovrl ticket verifier: %w", err)
-			}
 			wcfg.TicketVerifierWithSession = gateVerifier
-			cfg.RPCNRelayVerifierWithTitle = func(ticket, nonce []byte) (string, string, bool) {
-				onlineID, svcID, ok := ovrlVerifierSvc(ticket, nonce)
-				if !ok {
-					return "", "", false
-				}
-				comID, mapped := world.ComIDForServiceID(svcID)
-				if !mapped {
-					return "", "", false
-				}
-				return onlineID, comID, true
-			}
 		} else {
 			fmt.Fprintln(os.Stderr, "WARNING: World Mode running WITHOUT cryptographic RPCN ticket verification (dev/LAN only)")
 		}
@@ -544,7 +551,7 @@ func runWorldOnly(args []string) error {
 	fs.StringVar(&cfg.ShopCatalogPath, "shop-catalog", "", "optional path to shop_catalog.json (defaults to <data-dir>/shop_catalog.json if present)")
 	ticketPubKey := fs.String("ticket-pubkey", "", "PEM ECDSA public key from RPCN (ticket_public.pem) to cryptographically verify tickets")
 	ticketDigest := fs.String("ticket-digest", "", "RPCN ticket digest override (sha224, sha256, sha384, sha512; empty = auto)")
-	serviceID := fs.String("service-id", world.DefaultACVServiceID, "expected PSN/RPCN service ID inside verified tickets")
+	serviceID := fs.String("service-id", strings.Join(world.DefaultACVServiceIDs(), ","), "comma-separated PSN/RPCN service IDs allowed inside verified tickets")
 	fs.BoolVar(&cfg.AllowUnverifiedTickets, "allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	fs.BoolVar(&cfg.Verbose, "verbose", false, "log RPC IDs and raw protobuf dumps (dev only)")
 	adminDisable := fs.Bool("no-admin", false, "disable local Admin API")
@@ -564,7 +571,8 @@ func runWorldOnly(args []string) error {
 	cfg.MinNormalBattleInterval = 15 * time.Second
 	cfg.Logger = log.New(worldLog, "world: ", log.LstdFlags)
 	if *ticketPubKey != "" {
-		if strings.TrimSpace(*serviceID) == "" {
+		allowedWorld := parseCSVList(*serviceID)
+		if len(allowedWorld) == 0 {
 			return fmt.Errorf("-service-id must be non-empty when -ticket-pubkey is set")
 		}
 		tpub, err := world.LoadTicketPublicKeyFile(*ticketPubKey)
@@ -573,7 +581,7 @@ func runWorldOnly(args []string) error {
 		}
 		verifier, err := world.NewRPCNTicketVerifier(tpub, world.TicketVerifierOptions{
 			Digest:             *ticketDigest,
-			ExpectedServiceID:  *serviceID,
+			AllowedServiceIDs:  allowedWorld,
 			RejectCookiePrefix: []byte(world.OVRLTicketCookiePrefix),
 		})
 		if err != nil {
@@ -639,4 +647,14 @@ func runWorldOnly(args []string) error {
 	defer stop()
 	<-ctx.Done()
 	return nil
+}
+
+func parseCSVList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }

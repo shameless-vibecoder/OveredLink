@@ -33,6 +33,16 @@ const (
 	ticketExpireSkewLimit  = 30 * time.Second
 )
 
+// DefaultACVServiceIDs returns the default Armored Core V regional disc
+// service IDs (US BLUS30516, EU BLES01440, JP BLJS10150) allowed on ACV World Mode.
+func DefaultACVServiceIDs() []string {
+	return []string{
+		"UP0700-BLUS30516_00",
+		"EP0700-BLES01440_00",
+		"JP0506-BLJS10150_00",
+	}
+}
+
 // DefaultOVRLServiceIDs returns the default Armored Core V + Verdict Day
 // service IDs permitted to authenticate with the shared OVRL v1 UDP relay.
 func DefaultOVRLServiceIDs() []string {

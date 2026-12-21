@@ -178,8 +178,8 @@ function safeDiagnosticSnapshot() {
     /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Other';
   const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS' :
     /Win/.test(platform) ? 'Windows' : /Mac/.test(platform) ? 'macOS' : /Linux/.test(platform) ? 'Linux' : 'Other';
-  const host = (location.hostname || '').toLowerCase();
-  const deployment = (host === 'overed.link' || host === 'v.overed.link' || host === 'www.overed.link') ? 'official' : 'self-hosted';
+  const host = (location.hostname || '').toLowerCase().replace(/\.+$/, '');
+  const deployment = (host === 'overed.link' || host === 'v.overed.link' || host === 'vd.overed.link' || host === 'www.overed.link') ? 'official' : 'self-hosted';
   return ['OveredLink safe diagnostic snapshot', `Deployment: ${deployment}`,
     `UTC: ${new Date().toISOString()}`, `Viewport: ${window.innerWidth} x ${window.innerHeight}`,
     `Browser: ${browser}`, `Platform: ${os}`,
@@ -1366,16 +1366,42 @@ function renderWorldOps(w, terr) {
   }
 }
 
+let activeLbTitle = (location.hostname || '').toLowerCase().startsWith('vd.') ? 'acvd' : 'acv';
+function activeLbURL() {
+  return activeLbTitle === 'acvd' ? '/api/leaderboards?title=acvd&board=2' : '/api/leaderboards?title=acv&board=1';
+}
+function syncLbTabs() {
+  document.querySelectorAll('[data-lb-title]').forEach(btn => {
+    const on = btn.dataset.lbTitle === activeLbTitle;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+document.querySelectorAll('[data-lb-title]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const next = btn.dataset.lbTitle === 'acvd' ? 'acvd' : 'acv';
+    if (next === activeLbTitle) return;
+    activeLbTitle = next;
+    syncLbTabs();
+    fetchJSON(activeLbURL()).then(renderLeaderboards).catch(() => {});
+  });
+});
+syncLbTabs();
+
 function renderLeaderboards(lb) {
   const el = $('lb-list');
   const split = $('lobbies-split');
   const lbCol = $('lb-col');
+  const boardLbl = $('lb-board-label');
+  if (boardLbl) {
+    boardLbl.textContent = activeLbTitle === 'acvd' ? 'ACVD HARDCORE (B2)' : 'ACV BOARD 1';
+  }
   el.replaceChildren();
   if (!lb || !lb.enabled) {
     if (split) split.classList.add('single');
     if (lbCol) lbCol.classList.add('compact');
     const d = document.createElement('div'); d.className = 'quiet';
-    d.textContent = 'Independent relay does not track rankings. Ranked Free Battle scores are hosted live on OveredLink (dedicated RPCN server) Board 1 in-game.';
+    d.textContent = 'Independent relay does not track rankings. Ranked ACV & ACVD Hardcore scores are hosted live on OveredLink (dedicated RPCN server).';
     el.append(d);
     return;
   }
@@ -1384,7 +1410,9 @@ function renderLeaderboards(lb) {
   const entries = Array.isArray(lb.entries) ? lb.entries : [];
   if (!entries.length) {
     const d = document.createElement('div'); d.className = 'quiet';
-    d.textContent = 'No leaderboard scores recorded yet.';
+    d.textContent = activeLbTitle === 'acvd'
+      ? 'No ACVD Hardcore leaderboard scores recorded yet.'
+      : 'No ACV leaderboard scores recorded yet.';
     el.append(d);
     return;
   }
@@ -1415,7 +1443,7 @@ async function refresh() {
       fetchJSON('/api/map?v=3'),
       fetchJSON('/api/stats'),
       fetchJSON('/api/world/status'),
-      fetchJSON('/api/leaderboards'),
+      fetchJSON(activeLbURL()),
       fetchJSON('/api/world/territories')
     ]);
 
@@ -1530,7 +1558,9 @@ async function refresh() {
     for (const r of (s.rooms || [])) {
       const row = document.createElement('div'); row.className = 'room';
       const left = document.createElement('div');
-      const b = document.createElement('b'); b.textContent = `#${r.id} [${r.players}/${r.max_players}]`;
+      const titleCode = r.title === 'NPWR04749_00' ? 'ACVD' : (r.title === 'NPWR03050_00' ? 'ACV' : '');
+      const b = document.createElement('b');
+      b.textContent = `${titleCode ? `[${titleCode}] ` : ''}#${r.id} [${r.players}/${r.max_players}]`;
       const sm = document.createElement('small'); sm.textContent = r.owner;
       left.append(b, sm);
       const tag = document.createElement('span');

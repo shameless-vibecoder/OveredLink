@@ -382,9 +382,10 @@ func (s *Server) ResetPlayerForUpload(target string) (ResetPlayerResult, error) 
 	}
 
 	// 2. Remove from team (promoting a new leader or dissolving if last member).
-	tid, rollbackTeam := s.removePlayerFromTeamLocked(p)
+	tid, commitTeamDeletes, rollbackTeam := s.removePlayerFromTeamLocked(p)
 	teamDissolved := tid != 0 && s.teams[tid].F1 == 0
 	var clearedTerritories []TerritoryBlock
+	var clearedLandIDs []uint32
 	if teamDissolved {
 		for _, b := range s.territories {
 			if b != nil && (b.OwnerTeamID == tid || b.LockedByTeamID == tid) {
@@ -393,7 +394,9 @@ func (s *Server) ResetPlayerForUpload(target string) (ResetPlayerResult, error) 
 					b.OwnerTeamID = 0
 					b.Durability = defaultBlockDurability
 					b.HasCustomDefense = false
-					s.clearLandBlobLocked(b.ID)
+					delete(s.landMemBlobs, b.ID)
+					clearedLandIDs = append(clearedLandIDs, b.ID)
+					s.territoryGen++
 				}
 				if b.LockedByTeamID == tid {
 					b.LockedByTeamID = 0
@@ -443,13 +446,14 @@ func (s *Server) ResetPlayerForUpload(target string) (ResetPlayerResult, error) 
 			ex.KickVoteTarget = 0
 		}
 	}
+	prevUGCBlobs := make(map[uint64][]byte, len(ownedUGCs))
 	for _, ugcID := range ownedUGCs {
+		if raw, ok := s.ugcMemBlobs[ugcID]; ok {
+			prevUGCBlobs[ugcID] = raw
+		}
 		delete(s.ugcOwners, ugcID)
 		delete(s.ugcMemBlobs, ugcID)
-		s.queueDeleteBlob64Locked("ugc", ugcID)
 	}
-	s.queueDeleteBlobLocked("emblems", pid)
-	s.queueDeleteBlobLocked("acdata", pid)
 
 	if err := s.persistStateWhileUnlocking(); err != nil {
 		s.players[key] = p
@@ -463,6 +467,9 @@ func (s *Server) ResetPlayerForUpload(target string) (ResetPlayerResult, error) 
 		s.junkPool = prevJunk
 		for _, ugcID := range ownedUGCs {
 			s.ugcOwners[ugcID] = pid
+			if raw, ok := prevUGCBlobs[ugcID]; ok {
+				s.ugcMemBlobs[ugcID] = raw
+			}
 		}
 		for _, tb := range clearedTerritories {
 			cp := tb
@@ -473,6 +480,18 @@ func (s *Server) ResetPlayerForUpload(target string) (ResetPlayerResult, error) 
 		}
 		return ResetPlayerResult{}, err
 	}
+
+	if commitTeamDeletes != nil {
+		commitTeamDeletes()
+	}
+	for _, bid := range clearedLandIDs {
+		s.queueDeleteBlobLocked("land", bid)
+	}
+	for _, ugcID := range ownedUGCs {
+		s.queueDeleteBlob64Locked("ugc", ugcID)
+	}
+	s.queueDeleteBlobLocked("emblems", pid)
+	s.queueDeleteBlobLocked("acdata", pid)
 
 	s.cfg.Logger.Printf("world: reset player %q (pid=%d money=%d parts=%d grown=%d team=%q dissolved=%v backup=%v)",
 		prevName, pid, p.money, len(p.items), grown, prevTeamName, teamDissolved, backupTaken)

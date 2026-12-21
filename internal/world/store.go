@@ -709,9 +709,11 @@ func (s *Server) flushAllPendingLocked() error {
 			const maxBlobPersistRetries = 5
 			if s.blobRetryCount[k] >= maxBlobPersistRetries {
 				// Quarantine permanently failing blob after N retries so one corrupted/symlinked
-				// file never permanently blocks state.json commits for all other players.
-				s.cfg.Logger.Printf("world persist %s id=%d quarantined after %d failures: %v",
-					k.subdir, k.id, s.blobRetryCount[k], err)
+				// file never permanently blocks state.json commits for all other players, while
+				// surfacing the quarantine counter in WorldStatus for operator visibility.
+				s.quarantinedBlobs++
+				s.cfg.Logger.Printf("world persist %s id=%d quarantined after %d failures (total quarantined=%d): %v",
+					k.subdir, k.id, s.blobRetryCount[k], s.quarantinedBlobs, err)
 				delete(s.blobRetryCount, k)
 			} else {
 				if blobErr == nil {

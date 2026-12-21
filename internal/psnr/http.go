@@ -176,6 +176,7 @@ func (s *Server) locate(ip net.IP) location {
 
 type roomStatus struct {
 	ID         uint64 `json:"id"`
+	Title      string `json:"title,omitempty"`
 	Owner      string `json:"owner"`
 	Players    int    `json:"players"`
 	MaxPlayers byte   `json:"max_players"`
@@ -425,7 +426,7 @@ func (s *Server) snapshotStats() stats {
 			if owner := r.members[r.owner]; owner != nil {
 				ownerName = owner.name
 			}
-			st.Rooms = append(st.Rooms, roomStatus{r.id, ownerName, len(r.members), r.max, r.flags})
+			st.Rooms = append(st.Rooms, roomStatus{ID: r.id, Title: r.title, Owner: ownerName, Players: len(r.members), MaxPlayers: r.max, Flags: r.flags})
 			if s.cfg.MatchFlag != 0 && r.flags&s.cfg.MatchFlag != 0 {
 				st.ActiveMatches++
 			} else if len(r.members) < int(r.max) {
@@ -600,7 +601,7 @@ func validPilotName(s string) bool {
 
 const (
 	DefaultClientReleaseAPI  = "https://api.github.com/repos/shameless-vibecoder/OveredV/releases/latest"
-	defaultClientReleaseTag  = "v0.8.0-beta"
+	defaultClientReleaseTag  = "v0.8.1-beta"
 	defaultClientReleaseURL  = "https://github.com/shameless-vibecoder/OveredV/releases/latest"
 	clientReleaseURLPrefix   = "https://github.com/shameless-vibecoder/OveredV/releases/tag/"
 	clientReleaseCacheTTL    = 15 * time.Minute
@@ -746,26 +747,193 @@ type leaderboardEntry struct {
 	When  uint64 `json:"when"`
 }
 
+type rpcnScoreCacheEntry struct {
+	fetchedAt time.Time
+	snap      leaderboardSnapshot
+}
+
 type leaderboardSnapshot struct {
 	Enabled bool               `json:"enabled"`
+	Source  string             `json:"source,omitempty"`
 	Board   string             `json:"board,omitempty"`
 	Entries []leaderboardEntry `json:"entries"`
 }
 
-func (s *Server) snapshotLeaderboards(titleFilter, boardFilter string) leaderboardSnapshot {
+func (s *Server) rpcnScoreBaseURL() string {
+	base := strings.TrimSpace(s.cfg.RPCNStatsURL)
+	if base == "" {
+		return ""
+	}
+	base = strings.TrimRight(base, "/")
+	if strings.HasSuffix(base, "/usage") {
+		base = strings.TrimSuffix(base, "/usage")
+	}
+	return base + "/score"
+}
+
+func (s *Server) fetchRPCNLeaderboard(comID, boardID string) (leaderboardSnapshot, bool) {
+	base := s.rpcnScoreBaseURL()
+	if base == "" || comID == "" || boardID == "" {
+		return leaderboardSnapshot{}, false
+	}
+	// Restrict boardID to ASCII digits to prevent path injection against loopback StatServer.
+	for i := 0; i < len(boardID); i++ {
+		if boardID[i] < '0' || boardID[i] > '9' {
+			return leaderboardSnapshot{}, false
+		}
+	}
+	key := comID + ":" + boardID
+	s.rpcnMu.Lock()
+	if s.rpcnScoresCached != nil {
+		if cached, ok := s.rpcnScoresCached[key]; ok && time.Since(cached.fetchedAt) < 10*time.Second {
+			s.rpcnMu.Unlock()
+			return cached.snap, true
+		}
+	}
+	s.rpcnMu.Unlock()
+
+	resp, err := rpcnHTTPClient.Get(base + "/" + comID + "/" + boardID)
+	if err != nil {
+		return leaderboardSnapshot{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return leaderboardSnapshot{}, false
+	}
+	var payload struct {
+		BoardID uint32 `json:"board_id"`
+		Scores  []struct {
+			Rank       int    `json:"rank"`
+			NPID       string `json:"npid"`
+			OnlineName string `json:"online_name"`
+			Score      int64  `json:"score"`
+			Timestamp  int64  `json:"timestamp"`
+		} `json:"scores"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&payload); err != nil {
+		return leaderboardSnapshot{}, false
+	}
+	limit := len(payload.Scores)
+	if limit > 20 {
+		limit = 20
+	}
+	entries := make([]leaderboardEntry, 0, limit)
+	for i := 0; i < limit; i++ {
+		sc := payload.Scores[i]
+		pilot := strings.TrimSpace(sc.OnlineName)
+		if pilot == "" {
+			pilot = strings.TrimSpace(sc.NPID)
+		}
+		var when uint64
+		if sc.Timestamp > 0 {
+			when = uint64(sc.Timestamp)
+			if when > 1_000_000_000_000 {
+				// RPCN stores PSN timestamps in microseconds since epoch; normalize to Unix seconds.
+				when /= 1_000_000
+			}
+		}
+		rank := sc.Rank
+		if rank <= 0 {
+			rank = i + 1
+		}
+		entries = append(entries, leaderboardEntry{
+			Rank:  rank,
+			Pilot: pilot,
+			Score: sc.Score,
+			When:  when,
+		})
+	}
+	snap := leaderboardSnapshot{
+		Enabled: true,
+		Source:  "rpcn",
+		Board:   key,
+		Entries: entries,
+	}
+	s.rpcnMu.Lock()
+	if s.rpcnScoresCached == nil {
+		s.rpcnScoresCached = make(map[string]rpcnScoreCacheEntry, 4)
+	}
+	if len(s.rpcnScoresCached) >= 16 {
+		for k, v := range s.rpcnScoresCached {
+			if time.Since(v.fetchedAt) >= 10*time.Second {
+				delete(s.rpcnScoresCached, k)
+			}
+		}
+	}
+	s.rpcnScoresCached[key] = rpcnScoreCacheEntry{fetchedAt: time.Now(), snap: snap}
+	s.rpcnMu.Unlock()
+	return snap, true
+}
+
+func resolveLeaderboardTitle(titleFilter string) (comID string, ok bool) {
+	tf := strings.ToLower(strings.TrimSpace(titleFilter))
+	switch tf {
+	case "":
+		return "", true
+	case "acv", "v", "blus30516", "npwr03050_00":
+		return "NPWR03050_00", true
+	case "acvd", "vd", "blus31194", "npwr04749_00":
+		return "NPWR04749_00", true
+	default:
+		return "", false
+	}
+}
+
+func (s *Server) snapshotLeaderboards(titleFilter, boardFilter string) (leaderboardSnapshot, bool) {
+	wantCom, okTitle := resolveLeaderboardTitle(titleFilter)
+	if !okTitle {
+		return leaderboardSnapshot{}, false
+	}
+	wantBoard := strings.TrimSpace(boardFilter)
+	if wantBoard != "" {
+		for i := 0; i < len(wantBoard); i++ {
+			if wantBoard[i] < '0' || wantBoard[i] > '9' {
+				return leaderboardSnapshot{}, false
+			}
+		}
+	}
+
+	// Full-stack / OVERED deployments expose live RPCN StatServer scoreboards
+	// (including ACV Board 1 and ACVD Hardcore Mode Board 2) even when PSNR
+	// Independent mode is unranked.
+	if s.rpcnScoreBaseURL() != "" {
+		com := wantCom
+		if com == "" {
+			com = "NPWR03050_00"
+		}
+		if wantBoard != "" {
+			if snap, ok := s.fetchRPCNLeaderboard(com, wantBoard); ok {
+				return snap, true
+			}
+			return leaderboardSnapshot{Enabled: true, Source: "rpcn", Board: com + ":" + wantBoard, Entries: []leaderboardEntry{}}, true
+		}
+		candidates := []string{"1"}
+		if com == "NPWR04749_00" {
+			candidates = []string{"2", "1"}
+		}
+		var firstOK *leaderboardSnapshot
+		for _, bid := range candidates {
+			if snap, ok := s.fetchRPCNLeaderboard(com, bid); ok {
+				if len(snap.Entries) > 0 {
+					return snap, true
+				}
+				if firstOK == nil {
+					cp := snap
+					firstOK = &cp
+				}
+			}
+		}
+		if firstOK != nil {
+			return *firstOK, true
+		}
+		return leaderboardSnapshot{Enabled: true, Source: "rpcn", Board: com + ":" + candidates[0], Entries: []leaderboardEntry{}}, true
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cfg.Unranked {
-		return leaderboardSnapshot{Enabled: false, Entries: []leaderboardEntry{}}
+		return leaderboardSnapshot{Enabled: false, Entries: []leaderboardEntry{}}, true
 	}
-	wantCom := ""
-	switch strings.ToLower(strings.TrimSpace(titleFilter)) {
-	case "acv", "v", "blus30516", "npwr03050_00":
-		wantCom = "NPWR03050_00"
-	case "acvd", "vd", "blus31194", "npwr04749_00":
-		wantCom = "NPWR04749_00"
-	}
-	wantBoard := strings.TrimSpace(boardFilter)
 	var bestKey string
 	var bestBoard *board
 	if wantCom != "" && wantBoard != "" {
@@ -797,6 +965,12 @@ func (s *Server) snapshotLeaderboards(titleFilter, boardFilter string) leaderboa
 				}
 			}
 		}
+	} else if wantBoard != "" {
+		k := "NPWR03050_00:" + wantBoard
+		if b, ok := s.scores[k]; ok {
+			bestKey = k
+			bestBoard = b
+		}
 	} else {
 		// Pick primary ACV board if present, else the largest populated board.
 		for k, b := range s.scores {
@@ -824,7 +998,7 @@ func (s *Server) snapshotLeaderboards(titleFilter, boardFilter string) leaderboa
 			When:  e.When,
 		})
 	}
-	return leaderboardSnapshot{Enabled: true, Board: bestKey, Entries: entries}
+	return leaderboardSnapshot{Enabled: true, Source: "psnr", Board: bestKey, Entries: entries}, true
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -901,8 +1075,20 @@ func (s *Server) Handler() http.Handler {
 		jsonReply(w, r, map[string]any{"found": false, "pilot": name})
 	})
 	mux.HandleFunc("/api/leaderboards", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		q := r.URL.Query()
-		jsonReply(w, r, s.snapshotLeaderboards(q.Get("title"), q.Get("board")))
+		snap, ok := s.snapshotLeaderboards(q.Get("title"), q.Get("board"))
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported leaderboard title or board"}`))
+			return
+		}
+		jsonReply(w, r, snap)
 	})
 	mux.HandleFunc("/api/client-release", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

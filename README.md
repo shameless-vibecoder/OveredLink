@@ -1,6 +1,6 @@
 # OveredLink
 
-Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](https://github.com/shameless-vibecoder/OveredV)** (*Armored Core V* native PC port) and **RPCS3** crossplay — designed cleanly to expand long-term to *Armored Core: Verdict Day*, *Armored Core 4*, and *Armored Core: For Answer*.
+Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](https://github.com/shameless-vibecoder/OveredV)** (*Armored Core V* `BETA` & *Armored Core: Verdict Day* `ALPHA` native PC port) and **RPCS3** crossplay (`overed.link` / `v.overed.link` / `vd.overed.link`) — with Verdict War World Mode planned for Phase M4 and long-term room for *Armored Core 4* / *For Answer*.
 
 **Zero external Go dependencies.** Single static binary (`overedlink`) using only the Go standard library, with an embedded web portal (`overed.link` UI), IP-private **Independent** relay, clean-room **ACVSV World Mode** server, optional localhost **SMTP-to-Resend** mail bridge, and AGPLv3 **RPCN** patch series.
 
@@ -10,10 +10,10 @@ Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](htt
 
 | Component | Default Ports | Purpose |
 |---|---|---|
-| **Independent Relay (`psnr`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay. |
+| **Independent Relay (`psnr` + `OVRL`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay (`psnr`) for ACV & ACVD, plus ticket-authenticated `OVRL` UDP P2P relay fallback for NAT-restricted OVERED peers. |
 | **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, **Phase 3 Conquest / Territory War** (8 Areas / 24 persistent territory blocks, defense layouts, battle arbitration, headlines), coalesced atomic persistence, automated Seasons & World Boss rotation. |
-| **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | 2-panel folder-tabbed `overed.link` console: Live Tactical Pilot Map (`PILOTS`), 8-sector Conquest Territory grid + Season/Bosses/Top Teams (`WORLD WAR`), Independent Lobbies & Leaderboards (`LOBBIES`), unified Pilot Card / Login / Friends & Shareable Friend Links (`PILOT`), Connect Guide (`HOW TO CONNECT`), and Download (`DOWNLOAD`). |
-| **Dedicated RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Runs the open-source RPCN server software on your own independent network (separate from the main public RPCS3 RPCN server) for persistent accounts, friends, Ranked Free Battle, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
+| **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | 2-panel folder-tabbed `overed.link` console: Live Tactical Pilot Map (`PILOTS`), 8-sector ACV Conquest Territory grid + Season/Bosses/Top Teams (`WORLD WAR`), multi-title `[ACV]`/`[ACVD]` Independent Lobbies & live RPCN ACV/ACVD Leaderboards (`LOBBIES`), unified Pilot Card / Login / Friends & Shareable Friend Links (`PILOT`), ACV & ACVD Connect Guide (`HOW TO CONNECT`), and Download (`DOWNLOAD`). |
+| **Dedicated RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Runs the open-source RPCN server software on your own independent network (separate from the main public RPCS3 RPCN server) for persistent accounts, friends, Ranked Free Battle, ACVD Co-op & Hardcore Leaderboards, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
 | **Admin TUI & CLI (`overedlink admin`)** | Local Unix socket (`0600`) or `127.0.0.1:36102` (Bearer) | Zero-dependency SSH-safe interactive terminal dashboard + scriptable CLI fallback (`--json`, `--dry-run`, `--yes`) for managing Independent rooms/pilots/bans, World seasons/bosses/teams/Conquest territories, backups, logs, and optional RPCN accounts. |
 
 ---
@@ -37,7 +37,7 @@ CGO_ENABLED=0 go build -trimpath -o overedlink ./cmd/overedlink
 ```
 
 Startup prints the path to `data/world-keys/PublicKey.pem` (also served read-only at `GET /api/world/pubkey`; never commit `PrivateKey.pem`).
-When `-world-ticket-pubkey` is configured, Gate `cmd 3` cryptographically verifies RPCN-signed ECDSA tickets (`secp224k1` or NIST `P-224`/`P-256`/`P-384`/`P-521`), service ID (`UP0700-BLUS30516_00`), expiration/skew windows, and constant-time binding to the 16-byte Gate `cmd 1` session key cookie.
+When `-world-ticket-pubkey` is configured, Gate `cmd 3` cryptographically verifies RPCN-signed ECDSA tickets (`secp224k1` or NIST `P-224`/`P-256`/`P-384`/`P-521`), service IDs (comma-separated `-world-service-id`, defaulting to ACV US/EU/JP `UP0700-BLUS30516_00,EP0700-BLES01440_00,JP0506-BLJS10150_00`, while OVRL relay accepts all 9 ACV + ACVD disc/digital service IDs), expiration/skew windows, and constant-time binding to the 16-byte Gate `cmd 1` session key cookie.
 
 ### Subcommands
 - `overedlink serve [flags]` — All-in-one Relay + Web Portal + optional embedded World Server (default).
@@ -140,23 +140,23 @@ Exit codes: `0` OK, `1` error, `2` usage, `3` not found, `4` confirmation requir
 
 ---
 
-## 4. RPCS3 Crossplay (OVERED Free Battle, World Mode & Independent Note)
+## 4. RPCS3 Crossplay (ACV & ACVD OVERED Free Battle / Co-op, ACV World Mode & Independent Note)
 
-RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on **OVERED** (`BLUS30516` v01.03):
+RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on **OVERED** for both **Armored Core V** (`BLUS30516 01.03` / `BLES01440` / `BLJS10150`) and **Armored Core: Verdict Day** (`BLUS31194 01.02` / `BLES01898` / `BLJM61014` / PSN digital `NPUB31245` / `NPEB01440` / `NPJB00370`):
 
-1. **OVERED — Dedicated RPCN (Free Battle, Friends, Invites, OveredV ↔ RPCS3 Crossplay):**
-   - In RPCS3 → **Configuration → RPCN** (or **Manage → Network Services → RPCN**) → **Account** → **Hosts → Add**, add `v.overed.link:31313` (RPCS3 takes host and port in the single **Host** field), and sign in with your **overed.link** callsign (separate from main public `np.rpcs3.net`). Note: `v.overed.link:31313` is restricted to Armored Core titles (other PS3 titles' matchmaking/trophies are rejected — switch back to `np.rpcs3.net` for other games).
-   - Right-click **Armored Core V [BLUS30516]** → **Create Custom Configuration From Global Settings** (or **Change Custom Configuration** if one already exists) → **Network**:
+1. **OVERED — Dedicated RPCN (ACV & ACVD Free Battle, Co-op, Hardcore Leaderboards, Friends, Invites, OveredV ↔ RPCS3 Crossplay):**
+   - In RPCS3 → **Configuration → RPCN** (or **Manage → Network Services → RPCN**) → **Account** → **Hosts → Add**, add `v.overed.link:31313` (or `vd.overed.link:31313` — same dedicated RPCN cluster; RPCS3 takes host and port in the single **Host** field), and sign in with your **overed.link** callsign (separate from main public `np.rpcs3.net`). Note: OveredLink RPCN is restricted to Armored Core V + Verdict Day titles (other PS3 titles' matchmaking/trophies are rejected — switch back to `np.rpcs3.net` for other games).
+   - Right-click **Armored Core V [BLUS30516]** or **Armored Core: Verdict Day [BLUS31194]** → **Create Custom Configuration From Global Settings** (or **Change Custom Configuration** if one already exists) → **Network**:
      - **Network Status:** `Connected`
      - **PSN Status:** `RPCN`
      - **Enable UPNP:** checked (required in per-game custom config for P2P NAT traversal)
      - **DNS:** `8.8.8.8` (default)
-     - **IP/Hosts switches:** leave **empty** (not needed — DNS resolves `v.overed.link` cleanly, and RPCS3 only accepts raw IPv4 addresses on the right-hand side of `IP/Hosts switches`)
+     - **IP/Hosts switches:** leave **empty** (not needed — DNS resolves `v.overed.link` / `vd.overed.link` cleanly, and RPCS3 only accepts raw IPv4 addresses on the right-hand side of `IP/Hosts switches`)
      - **Bind address:** `0.0.0.0` (default)
      - Click **Save custom configuration**.
    - **RPCS3 NAT / UPnP reality:** Unlike OveredV (which automatically falls back to OveredLink's `OVRL` UDP relay when direct hole-punching fails), stock RPCS3 has no built-in relay/TURN protocol and relies solely on direct P2P UDP (`3658/udp`, same as official `np.rpcs3.net`). If your router has UPnP disabled or you are behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers unless at least one side has working UPnP or UDP `3658` port forwarding (or you play via OveredV).
-2. **OVERED — World Mode (Teams, Conquest, Mercenaries, Bosses — Optional):**
-   - Requires `BLUS30516 v01.03` (`PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3`) with unpacked loose files (e.g. **ACV Unbound**).
+2. **OVERED — ACV World Mode Only (Teams, Conquest, Mercenaries, Bosses — Optional; DO NOT Apply to Verdict Day):**
+   - **Important:** `overedlink_acv_world_patch.yml` and `/api/world/pubkey` (`publickey.pem`) are strictly for **Armored Core V (`BLUS30516 v01.03`)** (`PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3`) with unpacked loose files (e.g. **ACV Unbound**). Do **not** import this patch or overwrite Verdict Day's `publickey.pem` — ACVD World Mode arrives in Phase M4.
    - Download [`overedlink_acv_world_patch.yml`](rpcs3/overedlink_acv_world_patch.yml) (Patch v1.3, or `https://<host>/api/world/rpcs3-patch` for self-hosted servers; configure `-world-public-host` / `-world-public-port` when behind a proxy or NAT).
    - Open RPCS3 → **Manage → Game Patches**, **drag and drop** `overedlink_acv_world_patch.yml` onto the Patch Manager window and click **Import** (do not overwrite `patches/imported_patch.yml` manually), expand **Armored Core V [BLUS30516]**, check **OveredLink World Mode**, and click **Save**.
    - Download `publickey.pem` from `https://<host>/api/world/pubkey`, back up your original `PS3_GAME/USRDIR/system/publickey.pem` in your ACV game folder, and replace it with the downloaded `publickey.pem`. (No `sys_ps3_network.properties` edit is needed — the patch bypasses the retail disc `.properties` overlay cleanly.)

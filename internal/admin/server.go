@@ -664,19 +664,20 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 			return
 		}
 		bak, bakErr := s.cfg.World.AdminBackupVerified("")
+		if bakErr != nil && !strings.Contains(bakErr.Error(), "memory-only") {
+			writeAdminJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":    false,
+				"error": "pre-delete backup failed (team NOT deleted): " + bakErr.Error(),
+			})
+			return
+		}
 		if err := s.cfg.World.AdminDeleteTeam(req.ID); err != nil {
 			resp := map[string]any{"ok": false, "error": err.Error(), "backup": bak}
-			if bakErr != nil && !strings.Contains(bakErr.Error(), "memory-only") {
-				resp["backup_error"] = bakErr.Error()
-			}
 			writeAdminJSON(w, http.StatusNotFound, resp)
 			return
 		}
 		s.logEvent("world", "warn", fmt.Sprintf("Deleted World team #%d", req.ID))
 		resp := map[string]any{"ok": true, "deleted_team": req.ID, "backup": bak}
-		if bakErr != nil && !strings.Contains(bakErr.Error(), "memory-only") {
-			resp["backup_error"] = bakErr.Error()
-		}
 		writeAdminJSON(w, http.StatusOK, resp)
 	})
 	mux.HandleFunc("/admin/v1/world/territories/set", func(w http.ResponseWriter, r *http.Request) {

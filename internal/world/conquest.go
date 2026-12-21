@@ -230,15 +230,18 @@ func cloneTerritoryBlock(b *TerritoryBlock) *TerritoryBlock {
 // ensureTerritoriesInitializedLocked seeds the 8 areas x 3 districts (24 blocks)
 // on first start and seamlessly migrates legacy 7-area / 4-district state.json
 // maps without dropping player/team ownership or custom defense blobs.
-func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) bool {
+// Returns a recoverable error without mutating or deleting legacy state if more
+// legacy blocks are claimed than unclaimed canonical slots exist.
+func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) (bool, error) {
 	nowUnix := now.UTC().Unix()
 	if len(s.territories) == 0 {
 		s.territories = defaultTerritories(nowUnix)
-		return true
+		return true, nil
 	}
 
 	changed := false
 	canonical := make(map[uint32]struct{}, len(DefaultConquestAreas)*conquestDistrictsCount)
+	var missingCanonical []TerritoryBlock
 	for _, a := range DefaultConquestAreas {
 		for d := uint32(1); d <= conquestDistrictsCount; d++ {
 			bid := a.ID*10 + d
@@ -246,7 +249,7 @@ func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) bool {
 			wantName := fmt.Sprintf("%s %s", a.Name, districtSuffixes[d-1])
 			b := s.territories[bid]
 			if b == nil {
-				s.territories[bid] = &TerritoryBlock{
+				missingCanonical = append(missingCanonical, TerritoryBlock{
 					ID:            bid,
 					AreaID:        a.ID,
 					DistrictID:    d,
@@ -256,30 +259,61 @@ func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) bool {
 					Durability:    defaultBlockDurability,
 					DefensePoints: 200,
 					UpdatedUnix:   nowUnix,
-				}
-				changed = true
-			} else {
-				if b.ID != bid || b.AreaID != a.ID || b.DistrictID != d || b.Name != wantName {
-					b.ID = bid
-					b.AreaID = a.ID
-					b.DistrictID = d
-					if b.SectionID == 0 {
-						b.SectionID = 1
-					}
-					b.Name = wantName
-					changed = true
-				}
+				})
 			}
 		}
 	}
 
 	// Collect any legacy blocks outside the canonical 8x3 layout (e.g. legacy DistrictID == 4).
 	var legacyIDs []uint32
-	for bid := range s.territories {
+	claimedLegacy := 0
+	for bid, old := range s.territories {
 		if _, ok := canonical[bid]; !ok {
 			legacyIDs = append(legacyIDs, bid)
+			if old != nil && old.OwnerTeamID != 0 {
+				claimedLegacy++
+			}
 		}
 	}
+	if claimedLegacy > 0 {
+		unclaimedCanonical := len(missingCanonical)
+		for bid := range canonical {
+			if b := s.territories[bid]; b != nil && b.OwnerTeamID == 0 {
+				unclaimedCanonical++
+			}
+		}
+		if claimedLegacy > unclaimedCanonical {
+			return false, fmt.Errorf("legacy territory migration aborted: %d claimed legacy blocks exceed %d available canonical slots",
+				claimedLegacy, unclaimedCanonical)
+		}
+	}
+
+	for i := range missingCanonical {
+		cp := missingCanonical[i]
+		s.territories[cp.ID] = &cp
+		changed = true
+	}
+	for _, a := range DefaultConquestAreas {
+		for d := uint32(1); d <= conquestDistrictsCount; d++ {
+			bid := a.ID*10 + d
+			wantName := fmt.Sprintf("%s %s", a.Name, districtSuffixes[d-1])
+			b := s.territories[bid]
+			if b == nil {
+				continue
+			}
+			if b.ID != bid || b.AreaID != a.ID || b.DistrictID != d || b.Name != wantName {
+				b.ID = bid
+				b.AreaID = a.ID
+				b.DistrictID = d
+				if b.SectionID == 0 {
+					b.SectionID = 1
+				}
+				b.Name = wantName
+				changed = true
+			}
+		}
+	}
+
 	if len(legacyIDs) > 0 {
 		sort.Slice(legacyIDs, func(i, j int) bool { return legacyIDs[i] < legacyIDs[j] })
 		for _, bid := range legacyIDs {
@@ -329,7 +363,7 @@ func (s *Server) ensureTerritoriesInitializedLocked(now time.Time) bool {
 			changed = true
 		}
 	}
-	return changed
+	return changed, nil
 }
 
 func (s *Server) findBlockLocked(areaID, districtID, blockID uint32) *TerritoryBlock {
@@ -472,10 +506,11 @@ func randomArbitrationKey() (uint64, error) {
 
 func (s *Server) clearLandBlobLocked(bid uint32) {
 	delete(s.landMemBlobs, bid)
+	s.territoryGen++
 	s.queueDeleteBlobLocked("land", bid)
 }
 
-func (s *Server) clearAllLandBlobsLocked() {
+func (s *Server) collectAndClearAllLandBlobsLocked() []uint32 {
 	seen := make(map[uint32]struct{}, len(s.landMemBlobs)+len(s.territories))
 	for bid := range s.landMemBlobs {
 		seen[bid] = struct{}{}
@@ -484,7 +519,16 @@ func (s *Server) clearAllLandBlobsLocked() {
 		seen[bid] = struct{}{}
 	}
 	s.landMemBlobs = make(map[uint32][]byte)
+	s.territoryGen++
+	ids := make([]uint32, 0, len(seen))
 	for bid := range seen {
+		ids = append(ids, bid)
+	}
+	return ids
+}
+
+func (s *Server) clearAllLandBlobsLocked() {
+	for _, bid := range s.collectAndClearAllLandBlobsLocked() {
 		s.queueDeleteBlobLocked("land", bid)
 	}
 }
@@ -840,11 +884,14 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 			return rpcError(), false, true
 		}
 		b := s.findBlockLocked(q.F3, q.F4, q.F6)
-		if b == nil {
+		if b == nil || !b.HasCustomDefense {
+			if b != nil {
+				delete(s.landMemBlobs, b.ID)
+			}
 			return marshalOK(BlockLandData{F1: []byte{}}), false, true
 		}
 		blob := s.landMemBlobs[b.ID]
-		if len(blob) == 0 && b.HasCustomDefense {
+		if len(blob) == 0 {
 			bid := b.ID
 			genBefore := s.blobGen
 			blob = s.loadBlobWhileUnlocking("land", bid, maxLandDataBytes)
@@ -877,13 +924,16 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		prevBlob := s.landMemBlobs[b.ID]
 		prevHas := b.HasCustomDefense
 		prevUpd := b.UpdatedUnix
+		prevTerrGen := s.territoryGen
 		blob := bytes.Clone(q.F7)
 		s.landMemBlobs[b.ID] = blob
 		b.HasCustomDefense = len(blob) > 0
 		b.UpdatedUnix = now.Unix()
+		s.territoryGen++
 		if err := s.persistBlobWhileUnlocking("land", b.ID, blob); err != nil {
 			s.landMemBlobs[b.ID] = prevBlob
 			b.HasCustomDefense, b.UpdatedUnix = prevHas, prevUpd
+			s.territoryGen = prevTerrGen
 			return rpcError(), false, true
 		}
 		if err := s.persistStateWhileUnlocking(); err != nil {
@@ -1483,12 +1533,22 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
+		if s.persistDegradedLocked() {
+			return rpcError(), false, true
+		}
 		_, applied, ok := s.applyArbitrationResultLocked(p, &q, now)
 		if !ok {
 			return rpcError(), false, true
 		}
 		if applied {
-			_ = s.persistStateWhileUnlocking()
+			if err := s.persistStateWhileUnlocking(); err != nil {
+				s.persistDirty = true
+				s.lastPersistErr = err.Error()
+				s.wakePersistLocked()
+				if s.cfg.Logger != nil {
+					s.cfg.Logger.Printf("world arbitration 1086 persist deferred: %v", err)
+				}
+			}
 		}
 		return OKResponse(nil), false, true
 
@@ -1501,12 +1561,22 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		if p == nil {
 			return rpcError(), false, true
 		}
+		if s.persistDegradedLocked() {
+			return rpcError(), false, true
+		}
 		reward, applied, ok := s.applyArbitrationResultLocked(p, &q.F1, now)
 		if !ok {
 			return rpcError(), false, true
 		}
 		if applied {
-			_ = s.persistStateWhileUnlocking()
+			if err := s.persistStateWhileUnlocking(); err != nil {
+				s.persistDirty = true
+				s.lastPersistErr = err.Error()
+				s.wakePersistLocked()
+				if s.cfg.Logger != nil {
+					s.cfg.Logger.Printf("world arbitration 1090 persist deferred: %v", err)
+				}
+			}
 		}
 		return marshalOK(reward), false, true
 
@@ -2528,21 +2598,34 @@ func (s *Server) AdminAdvanceSeasonWithExpectation(resetTerritories bool, expect
 	s.mu.Unlock()
 
 	var backupPath string
-	if needBackup {
-		path, err := s.AdminBackupVerified("")
-		if err != nil {
-			return SeasonState{}, "", fmt.Errorf("pre-rollover backup failed (season not advanced): %w", err)
+	var backupGen uint64
+	const maxBackupRetries = 3
+	for attempt := 0; attempt < maxBackupRetries; attempt++ {
+		if needBackup {
+			path, gen, err := s.adminBackupVerifiedWithGen("")
+			if err != nil {
+				return SeasonState{}, "", fmt.Errorf("pre-rollover backup failed (season not advanced): %w", err)
+			}
+			backupPath = path
+			backupGen = gen
 		}
-		backupPath = path
+		s.mu.Lock()
+		if expectedSeason != 0 && s.season.Number != expectedSeason {
+			cur := s.season.Number
+			s.mu.Unlock()
+			return SeasonState{}, backupPath, fmt.Errorf("season conflict: current season is %d, expected %d", cur, expectedSeason)
+		}
+		if needBackup && s.territoryGen != backupGen {
+			s.mu.Unlock()
+			if attempt+1 == maxBackupRetries {
+				return SeasonState{}, backupPath, errors.New("pre-rollover backup invalidated by concurrent territory defense update; retry season advance")
+			}
+			continue
+		}
+		break
 	}
 
 	now := time.Now().UTC()
-	s.mu.Lock()
-	if expectedSeason != 0 && s.season.Number != expectedSeason {
-		cur := s.season.Number
-		s.mu.Unlock()
-		return SeasonState{}, backupPath, fmt.Errorf("season conflict: current season is %d, expected %d", cur, expectedSeason)
-	}
 	topName := ""
 	if top := s.topTeamsLocked(1); len(top) > 0 {
 		topName = top[0].Name
@@ -2752,6 +2835,7 @@ func (s *Server) AdminSetTerritoryOwner(blockID, teamID uint32) (TerritoryBlock,
 	b.LockedByArbKey = 0
 	b.LockExpiresUnix = 0
 	b.UpdatedUnix = now.Unix()
+	s.territoryGen++
 	if teamID != 0 {
 		b.CapturedUnix = now.Unix()
 		tname, _ := s.teamNameAndTagLocked(teamID)
@@ -2801,8 +2885,14 @@ type worldBackupSnapshot struct {
 // (including all custom Conquest defense land/*.bin blobs) into <DataDir>/backups/
 // (or destFile if non-empty) and returns the written path.
 func (s *Server) AdminBackup(destFile string) (string, error) {
+	path, _, err := s.adminBackupWithGen(destFile, false)
+	return path, err
+}
+
+func (s *Server) adminBackupWithGen(destFile string, verifyBeforePublish bool) (string, uint64, error) {
 	s.mu.Lock()
 	snap := s.snapshotPersistedStateLocked()
+	terrGen := s.territoryGen
 	dataDir := s.cfg.DataDir
 	landBlobs := make(map[uint32][]byte, len(s.landMemBlobs))
 	var missingOnDisk []uint32
@@ -2837,11 +2927,11 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 	autoDefaultDest := destFile == ""
 	if autoDefaultDest {
 		if dataDir == "" {
-			return "", errors.New("world server is running in memory-only mode; specify a backup file path")
+			return "", 0, errors.New("world server is running in memory-only mode; specify a backup file path")
 		}
 		bdir := filepath.Join(dataDir, "backups")
 		if err := os.MkdirAll(bdir, 0700); err != nil {
-			return "", err
+			return "", 0, err
 		}
 		stamp := time.Now().UTC().Format("20060102_150405")
 		for i := 0; i < 1000; i++ {
@@ -2855,13 +2945,12 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 				break
 			}
 		}
-		autoDefaultDest := destFile == ""
-		if autoDefaultDest {
-			return "", errors.New("could not pick a free world backup filename")
+		if destFile == "" {
+			return "", 0, errors.New("could not pick a free world backup filename")
 		}
 	} else {
 		if err := os.MkdirAll(filepath.Dir(destFile), 0700); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
 	snap.Version = stateFileVersion
@@ -2871,16 +2960,80 @@ func (s *Server) AdminBackup(destFile string) (string, error) {
 	}
 	raw, err := json.MarshalIndent(full, "", "  ")
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	raw = append(raw, '\n')
-	if err := writeFileAtomicSync(filepath.Dir(destFile), filepath.Base(destFile), raw, 0600); err != nil {
-		return "", err
+
+	if verifyBeforePublish {
+		// Stage to a temporary file, read back, and verify complete integrity BEFORE
+		// publishing into destFile or pruning older retained backups.
+		tmpF, err := os.CreateTemp(filepath.Dir(destFile), ".world_state_verify_*.tmp")
+		if err != nil {
+			return "", 0, err
+		}
+		tmpPath := tmpF.Name()
+		cleanupTmp := true
+		defer func() {
+			if cleanupTmp {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+		if err := tmpF.Chmod(0600); err != nil {
+			_ = tmpF.Close()
+			return "", 0, err
+		}
+		if _, err := tmpF.Write(raw); err != nil {
+			_ = tmpF.Close()
+			return "", 0, err
+		}
+		if err := tmpF.Sync(); err != nil {
+			_ = tmpF.Close()
+			return "", 0, err
+		}
+		if err := tmpF.Close(); err != nil {
+			return "", 0, err
+		}
+		if err := verifyWorldBackupFile(tmpPath); err != nil {
+			return "", 0, err
+		}
+		if err := os.Rename(tmpPath, destFile); err != nil {
+			return "", 0, err
+		}
+		cleanupTmp = false
+		if df, derr := os.Open(filepath.Dir(destFile)); derr == nil {
+			_ = df.Sync()
+			_ = df.Close()
+		}
+	} else {
+		if err := writeFileAtomicSync(filepath.Dir(destFile), filepath.Base(destFile), raw, 0600); err != nil {
+			return "", 0, err
+		}
 	}
+
 	if autoDefaultDest {
 		pruneWorldStateBackups(filepath.Dir(destFile), 16)
 	}
-	return destFile, nil
+	return destFile, terrGen, nil
+}
+
+func verifyWorldBackupFile(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("verify readback %s: %w", path, err)
+	}
+	var chk worldBackupSnapshot
+	if err := json.Unmarshal(raw, &chk); err != nil {
+		return fmt.Errorf("verify json %s: %w", path, err)
+	}
+	if chk.Version != stateFileVersion {
+		return fmt.Errorf("verify version %s: got %d want %d", path, chk.Version, stateFileVersion)
+	}
+	for bid, tb := range chk.Territories {
+		if tb.HasCustomDefense && len(chk.LandBlobs[bid]) == 0 {
+			return fmt.Errorf("verify land blob %s: block %d marked custom defense but blob missing", path, bid)
+		}
+	}
+	return nil
 }
 
 func pruneWorldStateBackups(dir string, keep int) {
@@ -2922,28 +3075,13 @@ func pruneWorldStateBackups(dir string, keep int) {
 	}
 }
 
+func (s *Server) adminBackupVerifiedWithGen(destFile string) (string, uint64, error) {
+	return s.adminBackupWithGen(destFile, true)
+}
+
 // AdminBackupVerified writes a complete world backup (state JSON + defense land blobs)
-// and reads it back from disk to verify integrity before destructive rollovers.
+// to a temporary file and verifies its integrity before publishing or pruning retained backups.
 func (s *Server) AdminBackupVerified(destFile string) (string, error) {
-	path, err := s.AdminBackup(destFile)
-	if err != nil {
-		return "", err
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("verify readback %s: %w", path, err)
-	}
-	var chk worldBackupSnapshot
-	if err := json.Unmarshal(raw, &chk); err != nil {
-		return "", fmt.Errorf("verify json %s: %w", path, err)
-	}
-	if chk.Version != stateFileVersion {
-		return "", fmt.Errorf("verify version %s: got %d want %d", path, chk.Version, stateFileVersion)
-	}
-	for bid, tb := range chk.Territories {
-		if tb.HasCustomDefense && len(chk.LandBlobs[bid]) == 0 {
-			return "", fmt.Errorf("verify land blob %s: block %d marked custom defense but blob missing", path, bid)
-		}
-	}
-	return path, nil
+	path, _, err := s.adminBackupVerifiedWithGen(destFile)
+	return path, err
 }

@@ -12,7 +12,7 @@ body:
       label: Component
       options:
         - overed.link Web Portal / Account Management
-        - OVERED RPCN Server (v.overed.link:31313)
+        - OVERED RPCN Server (v.overed.link / vd.overed.link :31313)
         - World Mode Gate / Conquest / Teams (:50017)
         - INDEPENDENT Relay / OVRL Relay (:36100 / :3658)
         - RPCS3 Crossplay Setup / Patches

@@ -1379,10 +1379,10 @@
         <path d="M3 2 L14 22 L25 2" fill="none" stroke="#ff8a2a" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter"/>
       </svg>
       <span class="brand-title">OVERED.LINK</span>
-      <span class="brand-sub"><em>//</em>ARMORED CORE V NETWORK</span>
+      <span class="brand-sub"><em>//</em>ARMORED CORE V &amp; VERDICT DAY NETWORK</span>
     </div>
     <div class="brand-meta">
-      <span class="brand-pill">BLUS30516 v01.03</span>
+      <span class="brand-pill">ACV 01.03 · ACVD 01.02</span>
       <span>OVEREDV &amp; RPCS3 CROSSPLAY</span>
     </div>
   </header>
@@ -1506,8 +1506,11 @@
               </div>
               <div id="lb-col" class="sub-col">
                 <div class="sub-hd">
-                  OVERED Leaderboards
-                  <span>BOARD 1</span>
+                  <span>OVERED Leaderboards · <span id="lb-board-label">ACV BOARD 1</span></span>
+                  <span>
+                    <button class="mini-tab active" type="button" data-lb-title="acv" aria-pressed="true">ACV</button>
+                    <button class="mini-tab" type="button" data-lb-title="acvd" aria-pressed="false">ACVD</button>
+                  </span>
                 </div>
                 <div id="lb-list" class="rooms">
                   <div class="quiet">Loading rankings...</div>
@@ -1723,8 +1726,8 @@
 
             <div id="conn-overedv" class="connect-pane active">
               <ol class="step-list">
-                <li>Download <b>OveredV</b> (Download tab). On first launch, the Setup Wizard validates your <code>BLUS30516</code> dump and auto-downloads the official <code>01.03</code> update.</li>
-                <li>In the OveredV Hub, sign in with your <b>overed.link</b> callsign to launch <b>PLAY WORLD MODE</b> (persistent 1-save progression, Teams, Conquest &amp; RPCS3 crossplay) or <b>FREE BATTLE (OVERED)</b> (custom rooms &amp; Friends), or pick <b>INDEPENDENT</b> (no account needed, IP-masked Free Battle lobbies).</li>
+                <li>Download <b>OveredV</b> (Download tab). On first launch, the Setup Wizard validates your <b>Armored Core V</b> (<code>BLUS30516</code>, auto-updates to <code>01.03</code>) and/or <b>Armored Core: Verdict Day</b> (<code>BLUS31194</code>, auto-updates to <code>01.02</code>) PS3 dump.</li>
+                <li>In the OveredV Hub, sign in with your <b>overed.link</b> callsign to launch <b>PLAY WORLD MODE</b> (Armored Core V persistent 1-save progression, Teams, Conquest &amp; RPCS3 crossplay) or <b>FREE BATTLE / CO-OP (OVERED)</b> (ACV &amp; ACVD custom rooms, Hardcore leaderboards &amp; Friends), or pick <b>INDEPENDENT</b> (no account needed, IP-masked Free Battle lobbies).</li>
                 <li>All server addresses and World keys are pre-configured — no patches or disc edits required.</li>
               </ol>
 
@@ -1734,7 +1737,7 @@
                   <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
                 </div>
                 <div class="addr-row">
-                  <span class="addr-l"><span class="addr-tag">WORLD</span><code>v.overed.link:50017</code></span>
+                  <span class="addr-l"><span class="addr-tag">ACV WORLD</span><code>v.overed.link:50017</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
                 </div>
                 <div class="addr-row">
@@ -1748,12 +1751,15 @@
               <div class="rpcn-warn">
                 <b>Warning — 1 World Mode Save per OveredLink Account:</b> Sharing one account across two saves or two PCs with different <code>GPROG.DAT</code> files causes ACV to display &quot;Found save data on server&quot; and overwrite mismatched local progress. Back up every <code>dev_hdd0/home/00000001/savedata/BLUS30516*</code> folder (whole folder, e.g. <code>BLUS30516GAMEDAT0C8/</code>) before joining World Mode, copy the whole folder when moving machines, or register a separate account for a second pilot.
               </div>
+              <div class="rpcn-note">
+                <b>Verdict Day (ACVD) Note — Do Not Apply ACV World Files to ACVD:</b> <code>PATCH .YML</code> and <code>PUBLICKEY.PEM</code> below are strictly for <b>Armored Core V</b> (<code>BLUS30516 01.03</code>). Do <b>not</b> overwrite Verdict Day's <code>publickey.pem</code> with ACV's key — ACVD Free Battle, Co-op &amp; Hardcore Leaderboards work directly over RPCN without World files (ACVD World Mode arrives in Phase M4).
+              </div>
               <ol class="step-list">
-                <li><b>Create Pilot Account:</b> Register a callsign in the <b>PILOT</b> tab here first (separate from main public <code>np.rpcs3.net</code>).</li>
-                <li><b>Add OveredLink RPCN Host:</b> Open RPCS3 → <b>Configuration → RPCN</b> (or <b>Manage → Network Services → RPCN</b>) → <b>Account</b> → <b>Hosts → Add</b>. Enter <code>v.overed.link:31313</code> in the single <b>Host</b> field (host + port together), select it, and enter your <b>overed.link</b> callsign, password &amp; email token.</li>
-                <li><b>Per-Game Network Config:</b> Right-click <b>Armored Core V</b> (<code>BLUS30516</code> <code>01.03</code>) → <b>Create / Change Custom Configuration → Network</b>: set Network Status <b>Connected</b>, PSN Status <b>RPCN</b>, enable <b>UPnP</b>, DNS <code>8.8.8.8</code>, leave <b>IP/Hosts switches</b> empty, and click <b>Save custom configuration</b>. <i>(Enables Free Battle, Friends &amp; OveredV crossplay.)</i></li>
-                <li><b>World Mode (Optional, requires ACV Unbound / loose files):</b>
-                  Download both files below. Drag &amp; drop <code>PATCH .YML</code> onto <b>Manage → Game Patches</b> → <b>Import</b> → check <b>OveredLink World Mode</b> under <code>BLUS30516 [01.03]</code> → <b>Save</b>. Then back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code> in your ACV game folder and replace it with <code>PUBLICKEY.PEM</code> below. <i>(No <code>sys_ps3_network.properties</code> edit needed.)</i></li>
+                <li><b>Create Pilot Account:</b> Register a callsign in the <b>PILOT</b> tab here first (separate from main public <code>np.rpcs3.net</code>; shared across ACV &amp; ACVD).</li>
+                <li><b>Add OveredLink RPCN Host:</b> Open RPCS3 → <b>Configuration → RPCN</b> (or <b>Manage → Network Services → RPCN</b>) → <b>Account</b> → <b>Hosts → Add</b>. Enter <code>v.overed.link:31313</code> (or <code>vd.overed.link:31313</code>) in the single <b>Host</b> field (host + port together), select it, and enter your <b>overed.link</b> callsign, password &amp; email token.</li>
+                <li><b>Per-Game Network Config (ACV &amp; ACVD):</b> Right-click <b>Armored Core V</b> (<code>BLUS30516 01.03</code> / <code>BLES01440</code> / <code>BLJS10150</code>) or <b>Armored Core: Verdict Day</b> (<code>BLUS31194 01.02</code> / <code>BLES01898</code> / <code>BLJM61014</code> / PSN digital) → <b>Create / Change Custom Configuration → Network</b>: set Network Status <b>Connected</b>, PSN Status <b>RPCN</b>, enable <b>UPnP</b>, DNS <code>8.8.8.8</code>, leave <b>IP/Hosts switches</b> empty, and click <b>Save custom configuration</b>. <i>(Enables Free Battle, Co-op, Friends, Hardcore leaderboards &amp; OveredV crossplay.)</i></li>
+                <li><b>ACV World Mode Only (Optional, requires ACV Unbound / loose files):</b>
+                  Download both files below. Drag &amp; drop <code>PATCH .YML</code> onto <b>Manage → Game Patches</b> → <b>Import</b> → check <b>OveredLink World Mode</b> under <code>BLUS30516 [01.03]</code> → <b>Save</b>. Then back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code> in your <b>ACV</b> game folder and replace it with <code>PUBLICKEY.PEM</code> below. <i>(No <code>sys_ps3_network.properties</code> edit needed; do not apply to ACVD.)</i></li>
               </ol>
 
               <div class="rpcn-note">
@@ -1787,7 +1793,7 @@
         <div id="rpane-download" class="fpanel-pane" role="tabpanel" aria-labelledby="rtab-download">
           <div class="pane-scroll">
             <a id="dl-hero" class="dl-hero" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener">
-              DOWNLOAD OVEREDV (<span id="dl-ver">v0.4.1-BETA</span>)
+              DOWNLOAD OVEREDV (<span id="dl-ver">v0.8.1-beta</span>)
             </a>
 
             <div class="dl-links">
@@ -1808,9 +1814,9 @@
 
             <div class="req-box">
               <b>Requirements</b>
-              <div>• Your own legal PS3 dump of <code>BLUS30516</code> (Armored Core V US)</div>
+              <div>• Your own legal PS3 dump of <code>BLUS30516</code> (Armored Core V US) and/or <code>BLUS31194</code> (Armored Core: Verdict Day US)</div>
               <div>• PS3 firmware <code>dev_flash</code> (<code>libsre.sprx</code>, <code>libspurs_jq.sprx</code> &amp; optional <code>flashMP3.pic</code> via RPCS3)</div>
-              <div>• Official <code>01.03</code> update (auto-downloads in OveredV Setup Wizard)</div>
+              <div>• Official updates (<code>01.03</code> for ACV, <code>01.02</code> for ACVD — auto-downloaded in OveredV Setup Wizard)</div>
             </div>
 
             <details class="faq">

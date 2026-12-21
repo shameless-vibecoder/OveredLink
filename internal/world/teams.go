@@ -368,11 +368,12 @@ func (s *Server) addPlayerToTeamLocked(teamID uint32, p *player) bool {
 }
 
 // removePlayerFromTeamLocked removes p from their current team, promoting a new
-// leader if needed or deleting the team when empty. Returns the affected teamID
+// leader if needed or deleting the team when empty. Returns the affected teamID,
+// a commitDeletes closure to invoke ONLY after persistStateWhileUnlocking succeeds,
 // and a rollback closure if disk persistence fails.
-func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
+func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func(), func()) {
 	if p == nil || p.info.F3 == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	tid := p.info.F3
 	prevTeam, hadTeam := s.teams[tid]
@@ -382,6 +383,9 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 
 	var prevBlocks map[uint32]TerritoryBlock
 	var prevLand map[uint32][]byte
+	prevTerrGen := s.territoryGen
+	var delTeamEmblem bool
+	var delLandIDs []uint32
 
 	p.info.F3 = 0
 	if hadTeam {
@@ -396,7 +400,7 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 		if len(members) == 0 {
 			delete(s.teams, tid)
 			delete(s.teamExtras, tid)
-			s.queueDeleteBlobLocked("team_emblems", tid)
+			delTeamEmblem = true
 			nowUnix := time.Now().Unix()
 			for bid, b := range s.territories {
 				if b == nil || (b.OwnerTeamID != tid && b.LockedByTeamID != tid) {
@@ -419,7 +423,9 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 					b.HasCustomDefense = false
 					b.CapturedUnix = 0
 					b.UpdatedUnix = nowUnix
-					s.clearLandBlobLocked(bid)
+					delete(s.landMemBlobs, bid)
+					delLandIDs = append(delLandIDs, bid)
+					s.territoryGen++
 				}
 				if b.LockedByTeamID == tid {
 					b.LockedByTeamID = 0
@@ -440,8 +446,17 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 		}
 	}
 
+	commitDeletes := func() {
+		if delTeamEmblem {
+			s.queueDeleteBlobLocked("team_emblems", tid)
+		}
+		for _, bid := range delLandIDs {
+			s.queueDeleteBlobLocked("land", bid)
+		}
+	}
 	rollback := func() {
 		p.info.F3 = tid
+		s.territoryGen = prevTerrGen
 		if hadTeam {
 			s.teams[tid] = prevTeamCopy
 		}
@@ -456,7 +471,7 @@ func (s *Server) removePlayerFromTeamLocked(p *player) (uint32, func()) {
 			s.landMemBlobs[bid] = bytes.Clone(raw)
 		}
 	}
-	return tid, rollback
+	return tid, commitDeletes, rollback
 }
 
 func (s *Server) allocateUGCIDLocked(ownerPlayerID uint32) (uint64, uint64) {
@@ -773,7 +788,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		prevTeam := tm
 		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
 		prevExtra := cloneTeamExtra(s.teamExtras[q.F2])
-		_, leaveRollback := s.removePlayerFromTeamLocked(p)
+		_, leaveCommitDeletes, leaveRollback := s.removePlayerFromTeamLocked(p)
 		if !s.addPlayerToTeamLocked(q.F2, p) {
 			if leaveRollback != nil {
 				leaveRollback()
@@ -790,6 +805,9 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 				leaveRollback()
 			}
 			return rpcError(), false, true
+		}
+		if leaveCommitDeletes != nil {
+			leaveCommitDeletes()
 		}
 		return OKResponse(nil), false, true
 
@@ -842,7 +860,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		prevTeam := tm
 		prevTeam.F7 = append([]TeamMemberInfo(nil), tm.F7...)
 		prevExtra := cloneTeamExtra(s.teamExtras[q.F2])
-		_, leaveRollback := s.removePlayerFromTeamLocked(p)
+		_, leaveCommitDeletes, leaveRollback := s.removePlayerFromTeamLocked(p)
 		if !s.addPlayerToTeamLocked(q.F2, p) {
 			if leaveRollback != nil {
 				leaveRollback()
@@ -859,6 +877,9 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 				leaveRollback()
 			}
 			return rpcError(), false, true
+		}
+		if leaveCommitDeletes != nil {
+			leaveCommitDeletes()
 		}
 		return OKResponse(nil), false, true
 
@@ -897,12 +918,15 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if q.F2 != 0 && q.F2 != p.info.F3 {
 			return rpcError(), false, true
 		}
-		_, rollback := s.removePlayerFromTeamLocked(p)
+		_, commitDeletes, rollback := s.removePlayerFromTeamLocked(p)
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			if rollback != nil {
 				rollback()
 			}
 			return rpcError(), false, true
+		}
+		if commitDeletes != nil {
+			commitDeletes()
 		}
 		return OKResponse(nil), false, true
 
@@ -928,7 +952,7 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		prevDst := dstTeam
 		prevDst.F7 = append([]TeamMemberInfo(nil), dstTeam.F7...)
 		prevDstEx := cloneTeamExtra(s.teamExtras[q.F2])
-		_, leaveRollback := s.removePlayerFromTeamLocked(p)
+		_, leaveCommitDeletes, leaveRollback := s.removePlayerFromTeamLocked(p)
 		if !s.addPlayerToTeamLocked(q.F2, p) {
 			if leaveRollback != nil {
 				leaveRollback()
@@ -945,6 +969,9 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 				leaveRollback()
 			}
 			return rpcError(), false, true
+		}
+		if leaveCommitDeletes != nil {
+			leaveCommitDeletes()
 		}
 		return OKResponse(nil), false, true
 
@@ -1213,13 +1240,16 @@ func (s *Server) dispatchTeamAndEmblem(ss *session, r RPC) ([]byte, bool, bool) 
 		if ex := s.teamExtras[tid]; ex != nil && ex.KickVoteTarget == q.F3 {
 			ex.KickVoteTarget = 0
 		}
-		_, rollback := s.removePlayerFromTeamLocked(target)
+		_, commitDeletes, rollback := s.removePlayerFromTeamLocked(target)
 		s.pushPlayerNoticeLocked(target, noticeTypeTeamDischarged, time.Now().UTC())
 		if err := s.persistStateWhileUnlocking(); err != nil {
 			if rollback != nil {
 				rollback()
 			}
 			return rpcError(), false, true
+		}
+		if commitDeletes != nil {
+			commitDeletes()
 		}
 		return OKResponse(nil), false, true
 
