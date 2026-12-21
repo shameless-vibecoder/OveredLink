@@ -1,10 +1,26 @@
 # HTTPS termination for the OveredLink web portal & API only.
-# Game TCP/UDP ports (36100, 31313, 50017, 50018) go directly to their services.
+# Game TCP/UDP ports (36100, 31313, 50017, 50018, 50011, 50012) go directly to their services.
 # Access logging is intentionally disabled so visitor IP addresses are never stored.
 {
     admin off
     log {
         output discard
+    }
+}
+
+# Plain HTTP pass-through for ACVD's RSA-2048 X9.31 signed Regulation CDN
+# (/regulation/contents_101.bin and /regulation/regulation.bnd) so retail PS3/RPCS3
+# cellHttp clients (which lack modern Let's Encrypt root CAs) can fetch verified
+# regulations without an HTTP->HTTPS redirect; all other HTTP paths redirect to HTTPS.
+http://vd.overed.link {
+    @regulation path /regulation/*
+    handle @regulation {
+        reverse_proxy overedlink:36101 {
+            header_up X-Real-IP {remote_host}
+        }
+    }
+    handle {
+        redir https://{host}{uri} permanent
     }
 }
 

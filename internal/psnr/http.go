@@ -1202,6 +1202,13 @@ func (s *Server) Handler() http.Handler {
 		}
 	})
 	s.registerRPCNWebRoutes(mux)
+	mux.HandleFunc("/regulation/", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.RegulationHandler == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.cfg.RegulationHandler.ServeHTTP(w, r)
+	})
 	var files http.Handler = http.FileServer(http.FS(web.Files))
 	if s.cfg.WebDir != "" {
 		files = http.FileServer(http.Dir(s.cfg.WebDir))

@@ -30,16 +30,17 @@ import (
 
 // Config configures the local-only OveredLink Admin API server.
 type Config struct {
-	SocketPath string // Unix domain socket path (0600); empty disables unix listener
-	TCPAddr    string // Optional loopback TCP address (e.g. 127.0.0.1:36102); refuses non-loopback
-	TokenFile  string // Bearer token file path (0600) for TCP auth
-	DataDir    string
-	HTTPAddr   string
-	RPCNDBPath string
-	Relay      *psnr.Server
-	World      *world.Server
-	Worlds     map[string]*world.Server // optional title-indexed World servers ("acv", "acvd")
-	Backups    *backup.Manager          // optional full-snapshot manager (scheduled + on-demand)
+	SocketPath       string // Unix domain socket path (0600); empty disables unix listener
+	TCPAddr          string // Optional loopback TCP address (e.g. 127.0.0.1:36102); refuses non-loopback
+	TokenFile        string // Bearer token file path (0600) for TCP auth
+	DataDir          string
+	HTTPAddr         string
+	RPCNDBPath       string
+	Relay            *psnr.Server
+	World            *world.Server
+	Worlds           map[string]*world.Server // optional title-indexed ACV-schema World servers
+	ExtraWorldStatus map[string]func() any    // optional title-indexed status providers (e.g. "acvd")
+	Backups          *backup.Manager          // optional full-snapshot manager (scheduled + on-demand)
 }
 
 // BackupEntry describes a saved backup file on disk.
@@ -66,6 +67,7 @@ type HealthResponse struct {
 	Relay          *psnr.AdminRelaySummary       `json:"relay,omitempty"`
 	World          *world.WorldStatus            `json:"world,omitempty"`
 	Worlds         map[string]*world.WorldStatus `json:"worlds,omitempty"`
+	ExtraWorlds    map[string]any                `json:"extra_worlds,omitempty"`
 	Announcement   *psnr.Announcement            `json:"announcement,omitempty"`
 	RPCN           RPCNStats                     `json:"rpcn"`
 	RecentEvents   []psnr.AdminLogEntry          `json:"recent_events,omitempty"`
@@ -469,6 +471,14 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 				resp.Worlds[worldcore.TitleACV] = &ws
 			}
 		}
+		if len(s.cfg.ExtraWorldStatus) > 0 {
+			resp.ExtraWorlds = make(map[string]any, len(s.cfg.ExtraWorldStatus))
+			for title, fn := range s.cfg.ExtraWorldStatus {
+				if fn != nil {
+					resp.ExtraWorlds[title] = fn()
+				}
+			}
+		}
 		writeAdminJSON(w, http.StatusOK, resp)
 	})
 
@@ -498,20 +508,30 @@ func (s *Server) handler(requireBearer bool) http.Handler {
 				seen[t] = true
 			}
 		}
+		for t := range s.cfg.ExtraWorldStatus {
+			if !seen[t] {
+				titles = append(titles, t)
+				seen[t] = true
+			}
+		}
 		type worldSummary struct {
-			Title   string             `json:"title"`
-			Enabled bool               `json:"enabled"`
-			Status  *world.WorldStatus `json:"status,omitempty"`
+			Title   string `json:"title"`
+			Enabled bool   `json:"enabled"`
+			Status  any    `json:"status,omitempty"`
 		}
 		out := make([]worldSummary, 0, len(titles))
 		for _, title := range titles {
 			ws := s.worldForTitle(title)
-			entry := worldSummary{Title: title, Enabled: ws != nil}
 			if ws != nil {
 				st := ws.StatusSnapshot()
-				entry.Status = &st
+				out = append(out, worldSummary{Title: title, Enabled: true, Status: &st})
+				continue
 			}
-			out = append(out, entry)
+			if fn := s.cfg.ExtraWorldStatus[title]; fn != nil {
+				out = append(out, worldSummary{Title: title, Enabled: true, Status: fn()})
+				continue
+			}
+			out = append(out, worldSummary{Title: title, Enabled: false})
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"worlds": out})
 	})

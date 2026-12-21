@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: MIT
+package acvd
+
+import (
+	"time"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
+)
+
+// ACVD Game UDP RPC opcodes (verified directly from BLUS31194 v01.02 func_0181DA08 & func_0181D58C).
+const (
+	OpWaitForUserLogin                    uint32 = 0x0386
+	OpGetLifeAndUniverseAndEverything     uint32 = 0x038C
+	OpGetMyUserInfo                       uint32 = 0x038D
+	OpRegisterPlayer                      uint32 = 0x038E
+	OpGetComment                          uint32 = 0x038F
+	OpCreateTeam                          uint32 = 0x0390
+	OpGetTeamInfo                         uint32 = 0x0391
+	OpGetPlayerEmblem                     uint32 = 0x0392
+	OpGetTeamEmblem                       uint32 = 0x0393
+	OpGetTeamMemberCommentList            uint32 = 0x0394
+	OpGetUserInfoByPlayerID               uint32 = 0x0395
+	OpJoinTeamForAutoType                 uint32 = 0x0396
+	OpLeaveTeam                           uint32 = 0x0397
+	OpSearchTeamIDList                    uint32 = 0x0398
+	OpSetTeamEmblemByUGCID                uint32 = 0x0399
+	OpTradeMoney                          uint32 = 0x039A
+	OpUpdateUserProperty                  uint32 = 0x039C
+	OpUpdateLeaderChangeableTeamInfo      uint32 = 0x039D
+	OpUpdateMemberChangeableTeamProperty  uint32 = 0x039E
+	OpJoinFaction                         uint32 = 0x039F
+	OpGetTrialMemberList                  uint32 = 0x03A0
+	OpAdmitTrialMember                    uint32 = 0x03A1
+	OpGetWorldBasicInfo                   uint32 = 0x03A2
+	OpGetFactionSelection                 uint32 = 0x03A3
+	OpGetFactionStruggleResult            uint32 = 0x03A4
+	OpGetWorldCurrentInfo                 uint32 = 0x03A5
+	OpGetNoticeList                       uint32 = 0x03A6
+	OpSwitchTeamLeader                    uint32 = 0x03A7
+	OpUpdateMemberTeamInfo                uint32 = 0x03A8
+	OpUpdateTeamMemberComment             uint32 = 0x03A9
+	OpGetTeamInfoList                     uint32 = 0x03AA
+	OpDBGPrintServerLog                   uint32 = 0x03AB
+	OpGetUserInfoListByPlayerID           uint32 = 0x03AC
+	OpJoinTeamForPasswordType             uint32 = 0x03AD
+	OpGetVoteKickMember                   uint32 = 0x03AE
+	OpVoteKickCancel                      uint32 = 0x03AF
+	OpVoteKickTeamRequest                 uint32 = 0x03B0
+	OpVoteKickTeamRequestByLeader         uint32 = 0x03B1
+	OpJoinTeamForVoteType                 uint32 = 0x03B2
+	OpCancelJoinTeamForVoteType           uint32 = 0x03B3
+	OpMoveTeamForVoteType                 uint32 = 0x03B4
+	OpGetJoiningTeamStatus                uint32 = 0x03B5
+	OpGetOwnTeamVoteStatus                uint32 = 0x03B6
+	OpVoteJoinTeamRequest                 uint32 = 0x03B7
+	OpVoteJoinTeamRequestByLeader         uint32 = 0x03B8
+	OpBattleStart                         uint32 = 0x03B9
+	OpCancelPrepare                       uint32 = 0x03BA
+	OpGetTerritoryCannonLayout            uint32 = 0x03BB
+	OpNotifyMatchRoomInfo                 uint32 = 0x03BC
+	OpRegisterPrepare                     uint32 = 0x03BD
+	OpUpdateTerritoryCannonLayout         uint32 = 0x03BE
+	OpRegisterBattleResult                uint32 = 0x03BF
+	OpGetTeamRecord                       uint32 = 0x03C0
+	OpGetBattleRecord                     uint32 = 0x03C1
+	OpRegisterNormalBattleResult          uint32 = 0x03C2
+	OpGetWorldLog                         uint32 = 0x03C3
+	OpRegisterEmblem                      uint32 = 0x03C4
+	OpRegisterACData                      uint32 = 0x03C5
+	OpGetACData                           uint32 = 0x03C6
+	OpSetPlayerEmblemByUGCID              uint32 = 0x03C7
+	OpCheckValidUGCID                     uint32 = 0x03C8
+	OpRestoreTerritory                    uint32 = 0x03C9
+	OpGetTerritoryInfo                    uint32 = 0x03CA
+	OpRegisterMercenary                   uint32 = 0x03CB
+	OpSearchMercenary                     uint32 = 0x03CC
+	OpGetMercenaryData                    uint32 = 0x03CD
+	OpGetMercenaryMessageList             uint32 = 0x03CE
+	OpGetMercenaryRank                    uint32 = 0x03CF
+	OpGetMercenaryRanking                 uint32 = 0x03D0
+	OpGetMercenarySelfRanking             uint32 = 0x03D1
+	OpSendMercenaryMessage                uint32 = 0x03D2
+	OpUnregisterMercenary                 uint32 = 0x03D3
+	OpContinueMercenaryRegistration       uint32 = 0x03D4
+	OpGetServerDateTime                   uint32 = 0x03D5
+	OpSynchronizeDLCPartsLineup           uint32 = 0x03D6
+	OpBuyPlayerShopKeyItem                uint32 = 0x03D7
+	OpGetPlayerShopLineupForKeyItem       uint32 = 0x03D8
+	OpSyncMoney                           uint32 = 0x03D9
+	OpGetPartsInventorySize               uint32 = 0x03DA
+	OpGetGarageCustomInfo                 uint32 = 0x03DB
+	OpRegisterGarageCustomInfo            uint32 = 0x03DC
+	OpBuyPlayerShopForParts               uint32 = 0x03DD
+	OpSellPartsItem                       uint32 = 0x03DE
+	OpGetPlayerShopLineupForParts         uint32 = 0x03DF
+	OpGetPlayerKeyItemList                uint32 = 0x03E2
+	OpGetGarageLineupInfo                 uint32 = 0x03E3
+	OpGetMyItemSimpleInfoList             uint32 = 0x03E4
+	OpReportBadUGCForEmblem               uint32 = 0x03E6
+	OpGetRegulationData                   uint32 = 0x03E7
+	OpGetWelcomeMessageInfoList           uint32 = 0x03E8
+	OpGetWelcomeMessageImageList          uint32 = 0x03E9
+	OpCheckValidPlayer                    uint32 = 0x03EB
+	OpReportDisconnected                  uint32 = 0x03EE
+	OpCreateTeamSession                   uint32 = 0x03EF
+	OpJoinTeamSession                     uint32 = 0x03F1
+	OpLeaveTeamSession                    uint32 = 0x03F2
+	OpKickOutMemberFromTeamSession        uint32 = 0x03F3
+	OpSearchTeamSession                   uint32 = 0x03F4
+	OpGetWorldTopSS                       uint32 = 0x03F5
+	OpApplyWorldTopScreenShot             uint32 = 0x03F6
+	OpRegisterPlayerScreenShot            uint32 = 0x03F7
+	OpGetWorldTopSSThumbnailList          uint32 = 0x03F8
+	OpGetWaitTimeForApplyWorldTopSS       uint32 = 0x03F9
+	OpGetWaitTimeForRegisterPlayerSS      uint32 = 0x03FA
+	OpReportDisconnectedTeamSessionMember uint32 = 0x03FB
+	OpGetMyMedalInfo                      uint32 = 0x03FC
+	OpGetMyTeamMedalInfo                  uint32 = 0x03FD
+	OpGetPlayerBestMedalList              uint32 = 0x03FE
+	OpGetAiEmblem                         uint32 = 0x03FF
+	OpGetAiInfo                           uint32 = 0x0400
+	OpGetOwnUnacList                      uint32 = 0x0401
+	OpUploadAiInfo                        uint32 = 0x0402
+	OpGetPlayerRankingList                uint32 = 0x0403
+	OpGetMyPlayerRankingInfo              uint32 = 0x0404
+	OpGetPlayerRankingDetail              uint32 = 0x0405
+	OpGetTeamRankingInfoList              uint32 = 0x0406
+	OpGetMyTeamRankingInfo                uint32 = 0x0407
+	OpGetDefeatRankingInfo                uint32 = 0x0408
+	OpGetMercenaryRankingInfo             uint32 = 0x0409
+	OpGetDefeatRankingList                uint32 = 0x040A
+	OpGetMyDefeatRankingInfo              uint32 = 0x040B
+	OpGetTeamRankingDetail                uint32 = 0x040C
+	OpGetAiExtend                         uint32 = 0x040D
+	OpUpdateAiExtend                      uint32 = 0x040E
+	OpGetMissionSavedata                  uint32 = 0x040F
+	OpUploadMissionSavedata               uint32 = 0x0410
+	OpSyncOfflineData                     uint32 = 0x0411
+	OpDBGRequestPush                      uint32 = 0x0414
+	OpCheckRegulationData                 uint32 = 0x0415
+	OpGetACDesignFromACOP                 uint32 = 0x0416
+	OpGetPersonalAnnounce                 uint32 = 0x0417
+	OpSetPersonalAnnounceAlreadyRead      uint32 = 0x0418
+	OpStartNegotiate                      uint32 = 0x0419
+	OpCancelNegotiate                     uint32 = 0x041A
+	OpReportBattleSessionDisconnect       uint32 = 0x041B
+	OpReportBriefingEnd                   uint32 = 0x041C
+	OpVerifyOwnPartsList                  uint32 = 0x041D
+	OpGetTrashPartsList                   uint32 = 0x041E
+	OpBanaIDAuthentication                uint32 = 0x041F
+	OpCheckValidUGCIDList                 uint32 = 0x0420
+)
+
+// Verdict War factions (retail BLUS31194 IDs: 1=Sirius, 2=Venide, 3=Evergreen Family).
+const (
+	FactionNone      uint32 = 0
+	FactionSirius    uint32 = 1
+	FactionVenide    uint32 = 2
+	FactionEvergreen uint32 = 3
+)
+
+// Retail Verdict War world ID & 7 battlefield areas.
+const (
+	VerdictWarWorldID uint32 = 1
+)
+
+type AreaSpec struct {
+	ID             uint32  `json:"id"`
+	Code           string  `json:"code"`
+	Name           string  `json:"name"`
+	DefaultFaction uint32  `json:"default_faction"`
+	RegionType     uint32  `json:"region_type"`
+	Cities         uint32  `json:"cities"`
+	X              float64 `json:"x"`
+	Y              float64 `json:"y"`
+}
+
+// DefaultVerdictAreas enumerates the 7 retail ACVD Verdict War fronts.
+var DefaultVerdictAreas = []AreaSpec{
+	{ID: 1, Code: "FRONT-01", Name: "Far East", DefaultFaction: FactionSirius, RegionType: 1, Cities: 5, X: 0.78, Y: 0.34},
+	{ID: 2, Code: "FRONT-02", Name: "Frost", DefaultFaction: FactionSirius, RegionType: 2, Cities: 5, X: 0.56, Y: 0.22},
+	{ID: 3, Code: "FRONT-03", Name: "Mid-Continent", DefaultFaction: FactionVenide, RegionType: 3, Cities: 5, X: 0.44, Y: 0.46},
+	{ID: 4, Code: "FRONT-04", Name: "Sand", DefaultFaction: FactionVenide, RegionType: 4, Cities: 5, X: 0.32, Y: 0.62},
+	{ID: 5, Code: "FRONT-05", Name: "Contaminated", DefaultFaction: FactionEvergreen, RegionType: 5, Cities: 5, X: 0.66, Y: 0.58},
+	{ID: 6, Code: "FRONT-06", Name: "Tundra", DefaultFaction: FactionEvergreen, RegionType: 6, Cities: 5, X: 0.24, Y: 0.34},
+	{ID: 7, Code: "FRONT-07", Name: "Border", DefaultFaction: FactionVenide, RegionType: 7, Cities: 5, X: 0.52, Y: 0.66},
+}
+
+// BossSpec defines one retail ACVD Special Sortie World Boss.
+type BossSpec struct {
+	ID       uint32 `json:"id"`
+	Name     string `json:"name"`
+	AreaID   uint32 `json:"area_id"`
+	AreaName string `json:"area_name"`
+}
+
+// DefaultSpecialBosses lists the retail Verdict Day Special Sortie bosses.
+var DefaultSpecialBosses = []BossSpec{
+	{ID: 1, Name: "To-605A / S / D", AreaID: 1, AreaName: "Far East"},
+	{ID: 2, Name: "Spirit Class", AreaID: 2, AreaName: "Frost"},
+	{ID: 3, Name: "Hunter", AreaID: 3, AreaName: "Mid-Continent"},
+	{ID: 4, Name: "Scavenger", AreaID: 4, AreaName: "Sand"},
+	{ID: 5, Name: "Grey Lotus", AreaID: 5, AreaName: "Contaminated"},
+	{ID: 6, Name: "Exusia", AreaID: 6, AreaName: "Tundra"},
+	{ID: 7, Name: "LiV", AreaID: 7, AreaName: "Border"},
+	{ID: 8, Name: "N-WGIX/v", AreaID: 7, AreaName: "Border"},
+}
+
+func FactionName(id uint32) string {
+	switch id {
+	case FactionSirius:
+		return "Sirius Corporation"
+	case FactionVenide:
+		return "Venide"
+	case FactionEvergreen:
+		return "Evergreen Family"
+	default:
+		return "Unaligned"
+	}
+}
+
+// --- Binary-verified SVFWRequestMessage protobuf structs ---
+
+type DateTime struct {
+	Year  uint32 `pb:"1"`
+	Month uint32 `pb:"2"`
+	Day   uint32 `pb:"3"`
+	Hour  uint32 `pb:"4"`
+	Min   uint32 `pb:"5"`
+	Sec   uint32 `pb:"6"`
+	Dow   uint32 `pb:"7"`
+}
+
+func DateTimeFromTime(t time.Time) DateTime {
+	u := t.UTC()
+	return DateTime{
+		Year:  uint32(u.Year()),
+		Month: uint32(u.Month()),
+		Day:   uint32(u.Day()),
+		Hour:  uint32(u.Hour()),
+		Min:   uint32(u.Minute()),
+		Sec:   uint32(u.Second()),
+		Dow:   uint32(u.Weekday()),
+	}
+}
+
+type ColorARGB32 struct {
+	A uint32 `pb:"1"`
+	R uint32 `pb:"2"`
+	G uint32 `pb:"3"`
+	B uint32 `pb:"4"`
+}
+
+type UpdateDateInfo struct {
+	F1 uint32   `pb:"1"`
+	F2 []byte   `pb:"2"`
+	F3 []byte   `pb:"3"`
+	F4 DateTime `pb:"4"`
+	F5 []byte   `pb:"5"`
+}
+
+type EmblemInfo struct {
+	UGCID uint64 `pb:"1"`
+	Data  []byte `pb:"2"`
+	Valid bool   `pb:"3"`
+}
+
+type UserInfo struct {
+	PlayerID   uint32 `pb:"1"`
+	OnlineID   []byte `pb:"2"`
+	PilotName  []byte `pb:"3"`
+	Comment    []byte `pb:"4"`
+	TeamID     uint32 `pb:"6"`
+	Money      uint64 `pb:"7"`
+	FactionID  uint32 `pb:"9"`
+	PlayerRank uint32 `pb:"10"`
+	TitleID    uint32 `pb:"11"`
+	EmblemUGC  uint64 `pb:"12"`
+	RegionID   uint32 `pb:"13"`
+	MercActive bool   `pb:"14"`
+	OnlineFlag bool   `pb:"15"`
+}
+
+type MyUserInfoResp struct {
+	PlayerID   uint32 `pb:"1"`
+	OnlineID   []byte `pb:"2"`
+	PilotName  []byte `pb:"3"`
+	TeamID     uint32 `pb:"5"`
+	Money      uint64 `pb:"6"`
+	FactionID  uint32 `pb:"8"`
+	PlayerRank uint32 `pb:"9"`
+	TitleID    uint32 `pb:"10"`
+	EmblemUGC  uint64 `pb:"11"`
+	Comment    []byte `pb:"12"`
+	RegionID   uint32 `pb:"13"`
+	MercActive bool   `pb:"14"`
+	OnlineFlag bool   `pb:"15"`
+}
+
+type CityBasicInfo struct {
+	CityID uint32 `pb:"1"`
+	Kind   uint32 `pb:"2"`
+}
+
+type AreaBasicInfo struct {
+	AreaID         uint32          `pb:"1"`
+	DefaultFaction uint32          `pb:"2"`
+	RegionType     uint32          `pb:"3"`
+	Cities         []CityBasicInfo `pb:"4"`
+}
+
+type SeasonInfo struct {
+	SeasonID uint32   `pb:"1"`
+	Status   uint32   `pb:"2"`
+	WarCycle uint32   `pb:"3"`
+	Start    DateTime `pb:"4"`
+	End      DateTime `pb:"5"`
+}
+
+type WorldBasicInfo struct {
+	WorldID     uint32          `pb:"1"`
+	WorldStart  DateTime        `pb:"2"`
+	SeasonNum   uint32          `pb:"3"`
+	Areas       []AreaBasicInfo `pb:"4"`
+	WorldStatus uint32          `pb:"5"`
+	FactionIDs  []uint32        `pb:"6"`
+	Season      SeasonInfo      `pb:"7"`
+	Flags       uint32          `pb:"8"`
+}
+
+type AreaCurrentInfo struct {
+	AreaID             uint32   `pb:"1"`
+	ControllingFaction uint32   `pb:"2"`
+	UpdatedAt          DateTime `pb:"3"`
+	Power              int32    `pb:"4"`
+}
+
+type WorldWarEventInfo struct {
+	EventID    uint64   `pb:"1"`
+	BossID     uint32   `pb:"2"`
+	AreaID     uint32   `pb:"3"`
+	State      uint32   `pb:"4"`
+	StartsAt   DateTime `pb:"5"`
+	RemainingS uint32   `pb:"6"`
+}
+
+type HeadLineNews struct {
+	F1   uint32   `pb:"1"`
+	F2   uint32   `pb:"2"`
+	F3   uint32   `pb:"3"`
+	F4   uint32   `pb:"4"`
+	F5   uint32   `pb:"5"`
+	Time DateTime `pb:"6"`
+}
+
+type WorldCurrentInfo struct {
+	WorldID   uint32              `pb:"1"`
+	SeasonID  uint32              `pb:"2"`
+	Phase     uint32              `pb:"3"`
+	Areas     []AreaCurrentInfo   `pb:"4"`
+	Status    uint32              `pb:"5"`
+	ServerNow DateTime            `pb:"6"`
+	Events    []WorldWarEventInfo `pb:"7"`
+	Headlines []HeadLineNews      `pb:"8"`
+}
+
+type TeamMemberInfo struct {
+	PlayerID uint32 `pb:"1"`
+	Role     uint32 `pb:"2"`
+	Rank     int32  `pb:"3"`
+	Flags    uint32 `pb:"4"`
+}
+
+type TeamRankInfo struct {
+	Rank   uint32 `pb:"1"`
+	Points uint32 `pb:"2"`
+	Wins   uint32 `pb:"3"`
+	Losses uint32 `pb:"4"`
+}
+
+type TeamInfo struct {
+	TeamID       uint32           `pb:"1"`
+	LeaderID     uint32           `pb:"2"`
+	Rank         int32            `pb:"3"`
+	Name         []byte           `pb:"4"`
+	Comment      []byte           `pb:"5"`
+	JoinType     uint32           `pb:"6"`
+	PlayStyle    uint32           `pb:"7"`
+	RegionID     uint32           `pb:"8"`
+	LanguageID   uint32           `pb:"9"`
+	FactionID    uint32           `pb:"10"`
+	TeamLevel    uint32           `pb:"11"`
+	TeamPoints   uint32           `pb:"12"`
+	MemberCount  uint32           `pb:"13"`
+	PasswordHint []byte           `pb:"14"`
+	EmblemUGC    uint64           `pb:"15"`
+	Members      []TeamMemberInfo `pb:"16"`
+	ColorMain    ColorARGB32      `pb:"19"`
+	ColorSub     ColorARGB32      `pb:"20"`
+	Recruiting   uint32           `pb:"21"`
+	RankInfo     TeamRankInfo     `pb:"22"`
+	AreaID       uint32           `pb:"25"`
+	Tag          []byte           `pb:"26"`
+	Flags        uint32           `pb:"27"`
+	CreatedAt    UpdateDateInfo   `pb:"28"`
+	TerrCount    uint32           `pb:"29"`
+	UpdatedAt    UpdateDateInfo   `pb:"30"`
+	SeasonWins   uint32           `pb:"31"`
+}
+
+type TeamSessionInfo struct {
+	SessionID   uint64 `pb:"1"`
+	TeamID      uint32 `pb:"2"`
+	HostID      uint32 `pb:"3"`
+	RoomArchive []byte `pb:"4"`
+	HostOnline  []byte `pb:"5"`
+	State       int32  `pb:"6"`
+	MemberCount uint32 `pb:"7"`
+}
+
+type SessionMemberInfo struct {
+	PlayerID uint32 `pb:"1"`
+	OnlineID []byte `pb:"2"`
+	Role     uint32 `pb:"3"`
+	IsHost   bool   `pb:"4"`
+}
+
+type ACVSmallItemInfo struct {
+	ItemID   uint64 `pb:"1"`
+	Category uint32 `pb:"2"`
+	PartID   uint32 `pb:"3"`
+	TuneType int32  `pb:"4"`
+	Flag     bool   `pb:"5"`
+	Count    uint32 `pb:"6"`
+}
+
+type KeyItem struct {
+	Category uint32 `pb:"1"`
+	KeyID    uint32 `pb:"2"`
+	Serial   uint64 `pb:"3"`
+}
+
+type GarageCustomInfo struct {
+	PropsMask uint64 `pb:"1"`
+	ThemeID   uint32 `pb:"2"`
+}
+
+type BattleRewardInfo struct {
+	GrossReward uint64            `pb:"3"`
+	Expenses    uint64            `pb:"4"`
+	NetReward   uint64            `pb:"5"`
+	NewMoney    uint64            `pb:"6"`
+	TeamPoints  uint64            `pb:"7"`
+	Quests      []QuestRewardInfo `pb:"8"`
+	RankDelta   uint32            `pb:"9"`
+}
+
+type QuestRewardInfo struct {
+	F1 uint32 `pb:"1"`
+	F2 uint32 `pb:"2"`
+	F3 uint32 `pb:"3"`
+	F4 uint32 `pb:"4"`
+}
+
+type WelcomeMessageInfo struct {
+	ID    uint32 `pb:"1"`
+	Body  []byte `pb:"2"`
+	Title []byte `pb:"3"`
+}
+
+type PersonalAnnounce struct {
+	ID    uint32   `pb:"1"`
+	Title []byte   `pb:"2"`
+	Body  []byte   `pb:"3"`
+	Time  DateTime `pb:"4"`
+	Read  bool     `pb:"5"`
+}
+
+type Notice struct {
+	ID       uint32   `pb:"1"`
+	Type     uint32   `pb:"2"`
+	SenderID uint32   `pb:"3"`
+	Body     []byte   `pb:"4"`
+	Time     DateTime `pb:"5"`
+}
+
+type MercenarySearchResultInfo struct {
+	PlayerID   uint32   `pb:"1"`
+	OnlineID   []byte   `pb:"2"`
+	PilotName  []byte   `pb:"3"`
+	Comment    []byte   `pb:"4"`
+	Fee        uint32   `pb:"5"`
+	Rank       uint32   `pb:"6"`
+	Wins       uint32   `pb:"7"`
+	Matches    uint32   `pb:"8"`
+	Registered DateTime `pb:"9"`
+	RegionID   uint32   `pb:"10"`
+}
+
+type RankingBasicInfo struct {
+	Rank  uint32 `pb:"1"`
+	Score uint32 `pb:"2"`
+	Extra uint32 `pb:"3"`
+}
+
+type PlayerRankingInfo struct {
+	PlayerID  uint32 `pb:"1"`
+	OnlineID  []byte `pb:"2"`
+	PilotName []byte `pb:"3"`
+	Rank      int32  `pb:"4"`
+	Score     uint32 `pb:"5"`
+}
+
+type TeamRankingInfo struct {
+	TeamID uint32 `pb:"1"`
+	Name   []byte `pb:"2"`
+	Rank   int32  `pb:"3"`
+	Score  uint32 `pb:"4"`
+}
+
+type DefeatRankingInfo struct {
+	Rank      uint32 `pb:"1"`
+	PlayerID  uint32 `pb:"2"`
+	OnlineID  []byte `pb:"3"`
+	PilotName []byte `pb:"4"`
+	BossID    uint32 `pb:"5"`
+	Defeats   uint32 `pb:"6"`
+}
+
+// marshalPB marshals a pb-tagged struct using worldcore.MarshalProto.
+func marshalPB(msg any) []byte {
+	b, err := worldcore.MarshalProto(msg)
+	if err != nil {
+		return nil
+	}
+	return b
+}

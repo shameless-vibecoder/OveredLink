@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,7 @@ type Config struct {
 	WorldPublicHost                 string
 	WorldGatePort                   uint16
 	Worlds                          map[string]WorldEndpointHooks
+	RegulationHandler               http.Handler
 	TLSConfig                       *tls.Config
 	IdleTimeout                     time.Duration
 	MaxConnections                  int

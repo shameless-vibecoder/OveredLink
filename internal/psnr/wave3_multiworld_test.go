@@ -128,4 +128,29 @@ func TestMultiWorldHostAndQueryRoutingIsolation(t *testing.T) {
 	if recVD.Code != http.StatusOK || !strings.Contains(recVD.Body.String(), "ACVDKEY") {
 		t.Fatalf("vd.overed.link pubkey with ACVD world registered: status=%d body=%s", recVD.Code, recVD.Body.String())
 	}
+
+	// 6. /regulation/ returns 404 when unconfigured and delegates when RegulationHandler is wired.
+	recReg404 := httptest.NewRecorder()
+	reqReg404 := httptest.NewRequest(http.MethodGet, "http://vd.overed.link/regulation/contents_101.bin", nil)
+	reqReg404.RemoteAddr = "127.0.0.1:40008"
+	srv2.Handler().ServeHTTP(recReg404, reqReg404)
+	if recReg404.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured /regulation/ status=%d, want 404", recReg404.Code)
+	}
+	cfg3 := cfg2
+	cfg3.RegulationHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("REG-MANIFEST-OK"))
+	})
+	srv3, err := New(cfg3)
+	if err != nil {
+		t.Fatalf("psnr.New(reg): %v", err)
+	}
+	recRegOK := httptest.NewRecorder()
+	reqRegOK := httptest.NewRequest(http.MethodGet, "http://vd.overed.link/regulation/contents_101.bin", nil)
+	reqRegOK.RemoteAddr = "127.0.0.1:40009"
+	srv3.Handler().ServeHTTP(recRegOK, reqRegOK)
+	if recRegOK.Code != http.StatusOK || recRegOK.Body.String() != "REG-MANIFEST-OK" {
+		t.Fatalf("wired /regulation/ status=%d body=%q", recRegOK.Code, recRegOK.Body.String())
+	}
 }

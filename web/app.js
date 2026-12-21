@@ -1101,6 +1101,48 @@ function renderConquestMap(t) {
     return;
   }
 
+  if (t.title === 'acvd') {
+    const sN = t.sirius_areas || 0;
+    const vN = t.venide_areas || 0;
+    const eN = t.evergreen_areas || 0;
+    $('tm-counts').textContent = `Sirius ${sN} · Venide ${vN} · Evergreen ${eN}`;
+    const factionStyle = id => id === 1 ? '#54d4f7' : (id === 2 ? '#ff8a2a' : (id === 3 ? '#4ee088' : '#7a8f9e'));
+    for (const area of t.areas) {
+      const card = document.createElement('div');
+      card.className = 'sector-card claimed';
+      const hd = document.createElement('div'); hd.className = 'sector-hd';
+      const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `FRONT-0${area.id}`;
+      const pwr = Math.max(0, Math.min(2000, area.power || 0));
+      const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${Math.round((pwr / 2000) * 100)}%`;
+      hd.append(code, cnt);
+
+      const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = area.name || `Front ${area.id}`;
+      const own = document.createElement('div');
+      own.className = 'sector-owner';
+      own.style.color = factionStyle(area.controlling_faction);
+      own.textContent = area.faction_name || 'Unaligned';
+
+      const pips = document.createElement('div'); pips.className = 'blk-pips';
+      const pip = document.createElement('div'); pip.className = 'blk-pip';
+      pip.style.flex = '1';
+      pip.title = `${area.name}: ${area.faction_name || 'Unaligned'} (Power ${pwr}/2000)`;
+      const fill = document.createElement('div');
+      fill.className = 'blk-pip-fill';
+      fill.style.width = `${Math.max(10, Math.round((pwr / 2000) * 100))}%`;
+      fill.style.background = factionStyle(area.controlling_faction);
+      pip.append(fill);
+      pips.append(pip);
+
+      card.append(hd, nm, own, pips);
+      grid.append(card);
+    }
+    const empty = document.createElement('div'); empty.className = 'quiet';
+    const regVer = worldData && worldData.regulation_version ? ` · Reg v${worldData.regulation_version}` : '';
+    empty.textContent = `Verdict War 3-Faction Fronts (Sirius / Venide / Evergreen Family)${regVer}. Deploy on OveredV or RPCS3 to shift front control.`;
+    feed.append(empty);
+    return;
+  }
+
   const totalB = t.total_blocks || 24;
   const claimedB = t.claimed_blocks || 0;
   const contestedB = t.contested || 0;
@@ -1220,7 +1262,9 @@ function renderWorldOps(w, terr) {
 
   const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${fp && fp.finale_active ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
   $('dot-world').className = 'dot or';
-  if (activeTerr && activeTerr.enabled !== false && activeTerr.total_blocks) {
+  if (worldData.title === 'acvd' && activeTerr && activeTerr.enabled !== false) {
+    $('world-summary').textContent = `VD S${seas.number || 1} · S${activeTerr.sirius_areas || 0}/V${activeTerr.venide_areas || 0}/E${activeTerr.evergreen_areas || 0} · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
+  } else if (activeTerr && activeTerr.enabled !== false && activeTerr.total_blocks) {
     $('world-summary').textContent = `S${seas.number || 1} · ${activeTerr.claimed_blocks || 0}/${activeTerr.total_blocks} blocks · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
   } else {
     $('world-summary').textContent = `S${seas.number || 1} · ${worldData.online_pilots || 0} live · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;

@@ -1,0 +1,1520 @@
+// SPDX-License-Identifier: MIT
+package acvd
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
+)
+
+// AnnouncementBanner mirrors the operator MOTD banner bridged into ACVD @Welcome.
+type AnnouncementBanner struct {
+	ID          string
+	Level       string
+	Title       string
+	Message     string
+	URL         string
+	UpdatedUnix int64
+}
+
+// Config configures an embedded or standalone OveredLink ACVD World Server (Verdict War).
+type Config struct {
+	GateAddr                  string // TCP Login+Auth listener (default 127.0.0.1:50011)
+	AuthAddr                  string // Optional separate TCP Auth listener (empty = multiplexed on GateAddr)
+	GameAddr                  string // UDP Game listener (default 127.0.0.1:50012)
+	AdvertiseIPv4             string // Public IPv4 advertised in Gate/Auth handoffs
+	PrivateKey                *rsa.PrivateKey
+	DataDir                   string // Persistent directory (<data-dir>/world-acvd)
+	RegulationPath            string // Optional regulation.bnd / REGU.DAT path (defaults to <DataDir>/regulation.bnd)
+	RegulationPublicBaseURL   string // e.g. "https://vd.overed.link"
+	SeasonDays                int
+	BossRotateHours           int
+	AllBossesWeekend          bool
+	AutoResetTerritories      bool
+	AnnouncementProvider      func() *AnnouncementBanner
+	TicketVerifier            func(ticket []byte) (onlineID string, ok bool)
+	TicketVerifierWithSession func(ticket, sessionKey []byte) (onlineID string, ok bool)
+	AllowUnverifiedTickets    bool
+	Verbose                   bool
+	Logger                    *log.Logger
+}
+
+const (
+	maxSessions              = 1024
+	maxSessionsPerIP         = 32
+	maxSessionsPerIdentity   = 2
+	maxPlayers               = 4096
+	maxTeams                 = 1024
+	maxUDPPacketsPerSecSess  = 200
+	maxBadCWCPerSecSess      = 100
+	maxRPCsPerSecSession     = 120
+	maxQueuedSessionRPCBytes = 2 << 20
+	maxBlobBytes             = 256 << 10
+	unboundSessionTTL        = 30 * time.Second
+	idleSessionTTL           = 5 * time.Minute
+	maxPlayerMoney           = uint64(999_999_999)
+	defaultStarterMoney      = uint64(100_000)
+	defaultInventoryCapacity = uint32(1200)
+	maxOutboundRetransmit    = 256
+)
+
+type gateAcceptBucket struct {
+	windowStart time.Time
+	count       int
+}
+
+type udpOutbound struct {
+	pkt     ReliablePacket
+	sent    time.Time
+	retries int
+}
+
+type gameSession struct {
+	token             [8]byte
+	key               []byte // 16-byte CWC gameKey
+	onlineID          string
+	playerID          uint32
+	sourceIP          string
+	peer              *net.UDPAddr
+	established       bool
+	serverSeq         uint16
+	remoteSeq         uint16
+	remoteSeqInit     bool
+	fragCounter       uint16
+	reassembler       *Reassembler
+	outbound          map[uint16]*udpOutbound
+	outboundOrder     []uint16
+	lastSeen          time.Time
+	lastSent          time.Time
+	udpWindowStart    time.Time
+	udpWindowCount    int
+	badCWCWindowStart time.Time
+	badCWCWindowCount int
+	rpcWindowStart    time.Time
+	rpcWindowCount    int
+	noncePrefix       [3]byte
+	nonceCounter      uint64
+	seenNonces        [4096][11]byte
+	seenNonceSet      map[[11]byte]struct{}
+	seenNonceCount    int
+	seenNonceIdx      int
+	rpcQueue          []GameMessage
+	rpcQueueBytes     int
+	rpcRunning        bool
+	rpcClosing        bool
+	welcomeRead       bool
+	teamSessionID     uint64
+	prepareID         uint64
+}
+
+func (gs *gameSession) nextNonce() []byte {
+	gs.nonceCounter++
+	var n [11]byte
+	copy(n[0:3], gs.noncePrefix[:])
+	binary.BigEndian.PutUint64(n[3:11], gs.nonceCounter)
+	return n[:]
+}
+
+func (gs *gameSession) recordClientNonce(iv [11]byte) bool {
+	if gs.seenNonceSet == nil {
+		gs.seenNonceSet = make(map[[11]byte]struct{}, 64)
+	}
+	if _, exists := gs.seenNonceSet[iv]; exists {
+		return false
+	}
+	if gs.seenNonceCount >= len(gs.seenNonces) {
+		delete(gs.seenNonceSet, gs.seenNonces[gs.seenNonceIdx])
+	}
+	gs.seenNonces[gs.seenNonceIdx] = iv
+	gs.seenNonceSet[iv] = struct{}{}
+	gs.seenNonceIdx = (gs.seenNonceIdx + 1) % len(gs.seenNonces)
+	if gs.seenNonceCount < len(gs.seenNonces) {
+		gs.seenNonceCount++
+	}
+	return true
+}
+
+func (gs *gameSession) hasClientNonce(iv [11]byte) bool {
+	if gs.seenNonceSet == nil {
+		return false
+	}
+	_, ok := gs.seenNonceSet[iv]
+	return ok
+}
+
+// --- Persistent Verdict War Domain Models ---
+
+type PlayerRecord struct {
+	PlayerID        uint32            `json:"player_id"`
+	OnlineID        string            `json:"online_id"`
+	PilotName       string            `json:"pilot_name"`
+	Comment         string            `json:"comment,omitempty"`
+	TeamID          uint32            `json:"team_id"`
+	FactionID       uint32            `json:"faction_id"`
+	Money           uint64            `json:"money"`
+	MoneySynced     bool              `json:"money_synced,omitempty"`
+	PlayerRank      uint32            `json:"player_rank"`
+	TitleID         uint32            `json:"title_id"`
+	RegionID        uint32            `json:"region_id"`
+	EmblemUGC       uint64            `json:"emblem_ugc,omitempty"`
+	GarageThemeID   uint32            `json:"garage_theme_id,omitempty"`
+	GaragePropsMask uint64            `json:"garage_props_mask,omitempty"`
+	InventoryCap    uint32            `json:"inventory_cap"`
+	MercActive      bool              `json:"merc_active,omitempty"`
+	MercFee         uint32            `json:"merc_fee,omitempty"`
+	MercComment     string            `json:"merc_comment,omitempty"`
+	MercWins        uint32            `json:"merc_wins,omitempty"`
+	MercMatches     uint32            `json:"merc_matches,omitempty"`
+	MercRegUnix     int64             `json:"merc_reg_unix,omitempty"`
+	Wins            uint32            `json:"wins,omitempty"`
+	Losses          uint32            `json:"losses,omitempty"`
+	BossDefeats     uint32            `json:"boss_defeats,omitempty"`
+	Score           uint32            `json:"score,omitempty"`
+	UnacSlots       []uint32          `json:"unac_slots,omitempty"`
+	OwnedParts      []OwnedPartRecord `json:"owned_parts,omitempty"`
+	OwnedKeyItems   []KeyItemRecord   `json:"owned_key_items,omitempty"`
+	Notices         []NoticeRecord    `json:"notices,omitempty"`
+	LastSeenUnix    int64             `json:"last_seen_unix"`
+}
+
+type OwnedPartRecord struct {
+	ItemID   uint64 `json:"item_id"`
+	Category uint32 `json:"category"`
+	PartID   uint32 `json:"part_id"`
+	TuneType int32  `json:"tune_type,omitempty"`
+	Count    uint32 `json:"count"`
+	Name     string `json:"name,omitempty"`
+}
+
+type KeyItemRecord struct {
+	Category uint32 `json:"category"`
+	KeyID    uint32 `json:"key_id"`
+	Serial   uint64 `json:"serial"`
+}
+
+type NoticeRecord struct {
+	ID       uint32 `json:"id"`
+	Type     uint32 `json:"type"`
+	SenderID uint32 `json:"sender_id"`
+	Body     string `json:"body"`
+	TimeUnix int64  `json:"time_unix"`
+}
+
+type TeamRecord struct {
+	TeamID       uint32            `json:"team_id"`
+	LeaderID     uint32            `json:"leader_id"`
+	Name         string            `json:"name"`
+	Comment      string            `json:"comment,omitempty"`
+	Tag          string            `json:"tag,omitempty"`
+	JoinType     uint32            `json:"join_type"`
+	PlayStyle    uint32            `json:"play_style"`
+	RegionID     uint32            `json:"region_id"`
+	LanguageID   uint32            `json:"language_id"`
+	FactionID    uint32            `json:"faction_id"`
+	TeamLevel    uint32            `json:"team_level"`
+	TeamPoints   uint32            `json:"team_points"`
+	Wins         uint32            `json:"wins"`
+	Losses       uint32            `json:"losses"`
+	Recruiting   uint32            `json:"recruiting"`
+	AreaID       uint32            `json:"area_id"`
+	EmblemUGC    uint64            `json:"emblem_ugc,omitempty"`
+	PasswordHash string            `json:"password_hash,omitempty"`
+	PasswordHint string            `json:"password_hint,omitempty"`
+	ColorMain    uint32            `json:"color_main"`
+	ColorSub     uint32            `json:"color_sub"`
+	Members      []uint32          `json:"members"`
+	MemberRoles  map[uint32]uint32 `json:"member_roles,omitempty"`
+	Comments     map[uint32]string `json:"comments,omitempty"`
+	CreatedUnix  int64             `json:"created_unix"`
+	UpdatedUnix  int64             `json:"updated_unix"`
+}
+
+type AreaState struct {
+	ID                 uint32 `json:"id"`
+	Code               string `json:"code"`
+	Name               string `json:"name"`
+	ControllingFaction uint32 `json:"controlling_faction"`
+	Power              int32  `json:"power"`
+	SiriusPoints       uint32 `json:"sirius_points"`
+	VenidePoints       uint32 `json:"venide_points"`
+	EvergreenPoints    uint32 `json:"evergreen_points"`
+	BattlesWon         uint32 `json:"battles_won"`
+	UpdatedUnix        int64  `json:"updated_unix"`
+}
+
+type SeasonState struct {
+	Number    uint32 `json:"number"`
+	StartUnix int64  `json:"start_unix"`
+	EndUnix   int64  `json:"end_unix"`
+	Phase     uint32 `json:"phase"`
+}
+
+type SeasonArchive struct {
+	Number         uint32 `json:"number"`
+	StartUnix      int64  `json:"start_unix"`
+	EndUnix        int64  `json:"end_unix"`
+	WinnerFaction  uint32 `json:"winner_faction"`
+	SiriusAreas    int    `json:"sirius_areas"`
+	VenideAreas    int    `json:"venide_areas"`
+	EvergreenAreas int    `json:"evergreen_areas"`
+}
+
+type TeamSession struct {
+	SessionID   uint64
+	TeamID      uint32
+	HostID      uint32
+	HostOnline  string
+	RoomArchive []byte
+	State       int32
+	Members     map[uint32]string // playerID -> onlineID
+	UpdatedAt   time.Time
+}
+
+type PrepareTicket struct {
+	PrepareID  uint64
+	TeamID     uint32
+	HostID     uint32
+	AreaID     uint32
+	MissionID  uint32
+	SortieKind uint32
+	CreatedAt  time.Time
+}
+
+type Server struct {
+	cfg Config
+	log *log.Logger
+
+	mu             sync.Mutex
+	persistMu      sync.Mutex
+	flushMu        sync.Mutex
+	stateGen       uint64
+	lastWrittenGen uint64
+	persistDirty   bool
+	lastPersistErr string
+	pendingBlobs   map[blobKey]blobWriteOp
+	persistWake    chan struct{}
+	persistStop    chan struct{}
+
+	store      *acvdStore
+	regulation *RegulationService
+
+	gateLn  net.Listener
+	authLn  net.Listener
+	gameUDP *net.UDPConn
+	started bool
+	closed  bool
+
+	gateConns        map[net.Conn]string
+	gateConnsByIP    map[string]int
+	gateAcceptLimits map[string]*gateAcceptBucket
+	gateRSASem       chan struct{}
+
+	sessionsByToken map[[8]byte]*gameSession
+	sessionsByID    map[uint32]*gameSession
+	sessionsByIP    map[string]int
+
+	players     map[string]*PlayerRecord // lowercase onlineID -> player
+	playersByID map[uint32]*PlayerRecord
+	teams       map[uint32]*TeamRecord
+	areas       map[uint32]*AreaState
+	season      SeasonState
+	hallOfFame  []SeasonArchive
+	headlines   []HeadLineNews
+
+	teamSessions map[uint64]*TeamSession
+	prepares     map[uint64]*PrepareTicket
+	memBlobs     map[blobKey][]byte
+	ugcOwners    map[uint64]uint32
+
+	nextPlayerID uint32
+	nextTeamID   uint32
+	nextUGCID    uint64
+	nextItemID   uint64
+	nextKeySer   uint64
+	nextNoticeID uint32
+	nextSessID   uint64
+	nextPrepID   uint64
+
+	ioWG      sync.WaitGroup
+	persistWG sync.WaitGroup
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.PrivateKey == nil || cfg.PrivateKey.N.BitLen() != 2048 {
+		return nil, errors.New("acvd: RSA-2048 private key required")
+	}
+	if err := cfg.PrivateKey.Validate(); err != nil {
+		return nil, err
+	}
+	cfg.PrivateKey.Precompute()
+	if cfg.GateAddr == "" {
+		cfg.GateAddr = "127.0.0.1:50011"
+	}
+	if cfg.GameAddr == "" {
+		cfg.GameAddr = "127.0.0.1:50012"
+	}
+	if cfg.AdvertiseIPv4 == "" {
+		cfg.AdvertiseIPv4 = "127.0.0.1"
+	}
+	if cfg.SeasonDays <= 0 || cfg.SeasonDays > 365 {
+		cfg.SeasonDays = 60
+	}
+	if cfg.BossRotateHours <= 0 {
+		cfg.BossRotateHours = 168
+	}
+
+	// Refuse non-loopback Gate/Game bind without cryptographic ticket verification unless explicitly overridden.
+	if cfg.TicketVerifier == nil && cfg.TicketVerifierWithSession == nil && !cfg.AllowUnverifiedTickets {
+		if !isLoopbackAddr(cfg.GateAddr) || !isLoopbackAddr(cfg.GameAddr) || (cfg.AuthAddr != "" && !isLoopbackAddr(cfg.AuthAddr)) {
+			return nil, errors.New("acvd: refusing non-loopback bind without cryptographic TicketVerifier (pass -world-ticket-pubkey or dev-only -world-allow-unverified-tickets)")
+		}
+	}
+
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.New(os.Stderr, "acvd-world: ", log.LstdFlags)
+	}
+
+	s := &Server{
+		cfg:              cfg,
+		log:              logger,
+		pendingBlobs:     make(map[blobKey]blobWriteOp),
+		persistWake:      make(chan struct{}, 1),
+		persistStop:      make(chan struct{}),
+		gateConns:        make(map[net.Conn]string),
+		gateConnsByIP:    make(map[string]int),
+		gateAcceptLimits: make(map[string]*gateAcceptBucket),
+		gateRSASem:       make(chan struct{}, 16),
+		sessionsByToken:  make(map[[8]byte]*gameSession),
+		sessionsByID:     make(map[uint32]*gameSession),
+		sessionsByIP:     make(map[string]int),
+		players:          make(map[string]*PlayerRecord),
+		playersByID:      make(map[uint32]*PlayerRecord),
+		teams:            make(map[uint32]*TeamRecord),
+		areas:            make(map[uint32]*AreaState),
+		teamSessions:     make(map[uint64]*TeamSession),
+		prepares:         make(map[uint64]*PrepareTicket),
+		memBlobs:         make(map[blobKey][]byte),
+		ugcOwners:        make(map[uint64]uint32),
+		nextPlayerID:     1,
+		nextTeamID:       1,
+		nextUGCID:        1000,
+		nextItemID:       10000,
+		nextKeySer:       1,
+		nextNoticeID:     1,
+		nextSessID:       100,
+		nextPrepID:       100,
+	}
+
+	s.initDefaultWorldLocked(time.Now().UTC())
+
+	if cfg.DataDir != "" {
+		st, err := openACVDStore(cfg.DataDir)
+		if err != nil {
+			return nil, err
+		}
+		s.store = st
+		if err := s.loadStateFromStore(); err != nil {
+			return nil, err
+		}
+	}
+
+	regPath := strings.TrimSpace(cfg.RegulationPath)
+	if regPath == "" && cfg.DataDir != "" {
+		regPath = filepath.Join(cfg.DataDir, "regulation.bnd")
+	}
+	if regPath != "" {
+		s.regulation = NewRegulationService(regPath, cfg.PrivateKey, cfg.RegulationPublicBaseURL)
+	}
+
+	return s, nil
+}
+
+func (s *Server) initDefaultWorldLocked(now time.Time) {
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if s.season.Number == 0 {
+		s.season = SeasonState{
+			Number:    1,
+			StartUnix: dayStart.Unix(),
+			EndUnix:   dayStart.AddDate(0, 0, s.cfg.SeasonDays).Unix(),
+			Phase:     1,
+		}
+	}
+	for _, spec := range DefaultVerdictAreas {
+		if _, ok := s.areas[spec.ID]; !ok {
+			s.areas[spec.ID] = &AreaState{
+				ID:                 spec.ID,
+				Code:               spec.Code,
+				Name:               spec.Name,
+				ControllingFaction: spec.DefaultFaction,
+				Power:              1000,
+				UpdatedUnix:        now.Unix(),
+			}
+		}
+	}
+}
+
+// RegulationHandler returns the HTTP handler serving /regulation/contents_101.bin and /regulation/regulation.bnd.
+func (s *Server) RegulationHandler() *RegulationService {
+	return s.regulation
+}
+
+// SetAnnouncementProvider dynamically attaches or updates the operator MOTD banner source.
+func (s *Server) SetAnnouncementProvider(fn func() *AnnouncementBanner) {
+	s.mu.Lock()
+	s.cfg.AnnouncementProvider = fn
+	s.mu.Unlock()
+}
+
+// PublicKeyPEM returns this ACVD server's PKCS#1 RSA-2048 public key PEM.
+func (s *Server) PublicKeyPEM() []byte {
+	if s == nil || s.cfg.PrivateKey == nil {
+		return nil
+	}
+	return worldcore.PublicKeyPEM(&s.cfg.PrivateKey.PublicKey)
+}
+
+func (s *Server) GateAddr() net.Addr {
+	if s.gateLn == nil {
+		return nil
+	}
+	return s.gateLn.Addr()
+}
+
+func (s *Server) GameAddr() net.Addr {
+	if s.gameUDP == nil {
+		return nil
+	}
+	return s.gameUDP.LocalAddr()
+}
+
+func (s *Server) authPort() uint16 {
+	if s.authLn != nil {
+		if ta, ok := s.authLn.Addr().(*net.TCPAddr); ok {
+			return uint16(ta.Port)
+		}
+	}
+	if s.gateLn != nil {
+		if ta, ok := s.gateLn.Addr().(*net.TCPAddr); ok {
+			return uint16(ta.Port)
+		}
+	}
+	return 0
+}
+
+func (s *Server) gamePort() uint16 {
+	if s.gameUDP != nil {
+		if ua, ok := s.gameUDP.LocalAddr().(*net.UDPAddr); ok {
+			return uint16(ua.Port)
+		}
+	}
+	return 0
+}
+
+func (s *Server) Start() error {
+	s.mu.Lock()
+	if s.started || s.closed {
+		s.mu.Unlock()
+		return errors.New("acvd: server already started or closed")
+	}
+	gateLn, err := net.Listen("tcp", s.cfg.GateAddr)
+	if err != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("acvd gate listen %s: %w", s.cfg.GateAddr, err)
+	}
+	var authLn net.Listener
+	if s.cfg.AuthAddr != "" {
+		authLn, err = net.Listen("tcp", s.cfg.AuthAddr)
+		if err != nil {
+			_ = gateLn.Close()
+			s.mu.Unlock()
+			return fmt.Errorf("acvd auth listen %s: %w", s.cfg.AuthAddr, err)
+		}
+	}
+	uaddr, err := net.ResolveUDPAddr("udp", s.cfg.GameAddr)
+	if err != nil {
+		_ = gateLn.Close()
+		if authLn != nil {
+			_ = authLn.Close()
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("acvd game resolve %s: %w", s.cfg.GameAddr, err)
+	}
+	gameUDP, err := net.ListenUDP("udp", uaddr)
+	if err != nil {
+		_ = gateLn.Close()
+		if authLn != nil {
+			_ = authLn.Close()
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("acvd game listen %s: %w", s.cfg.GameAddr, err)
+	}
+	s.gateLn = gateLn
+	s.authLn = authLn
+	s.gameUDP = gameUDP
+	s.started = true
+	s.ioWG.Add(3) // gate, gameLoop, tickLoop
+	if authLn != nil {
+		s.ioWG.Add(1)
+	}
+	if s.store != nil {
+		s.persistWG.Add(1)
+		go s.persistLoop()
+	}
+	s.mu.Unlock()
+
+	go s.serveGateListener(gateLn)
+	if authLn != nil {
+		go s.serveGateListener(authLn)
+	}
+	go s.gameLoop()
+	go s.tickLoop()
+	return nil
+}
+
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	gateLn := s.gateLn
+	authLn := s.authLn
+	gameUDP := s.gameUDP
+	for c := range s.gateConns {
+		_ = c.Close()
+	}
+	for _, gs := range s.sessionsByToken {
+		gs.rpcClosing = true
+	}
+	s.mu.Unlock()
+
+	if gateLn != nil {
+		_ = gateLn.Close()
+	}
+	if authLn != nil {
+		_ = authLn.Close()
+	}
+	if gameUDP != nil {
+		_ = gameUDP.Close()
+	}
+	s.ioWG.Wait()
+
+	if s.store != nil {
+		close(s.persistStop)
+		s.persistWG.Wait()
+		if err := s.flushNow(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) registerGameSession(onlineID string, gameKey []byte, ip string) ([8]byte, error) {
+	var tok [8]byte
+	if _, err := rand.Read(tok[:]); err != nil {
+		return tok, err
+	}
+	var pfx [3]byte
+	_, _ = rand.Read(pfx[:])
+	var seqBuf [2]byte
+	_, _ = rand.Read(seqBuf[:])
+	initSeq := binary.BigEndian.Uint16(seqBuf[:]) & 4095
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return tok, errors.New("acvd: server closed")
+	}
+	if len(s.sessionsByToken) >= maxSessions || s.sessionsByIP[ip] >= maxSessionsPerIP {
+		return tok, errors.New("acvd: session limit reached")
+	}
+
+	// Enforce per-identity concurrent session cap by evicting oldest duplicate.
+	lowID := strings.ToLower(onlineID)
+	var dupes []*gameSession
+	for _, existing := range s.sessionsByToken {
+		if strings.ToLower(existing.onlineID) == lowID {
+			dupes = append(dupes, existing)
+		}
+	}
+	if len(dupes) >= maxSessionsPerIdentity {
+		sort.Slice(dupes, func(i, j int) bool { return dupes[i].lastSeen.Before(dupes[j].lastSeen) })
+		for _, old := range dupes[:len(dupes)-maxSessionsPerIdentity+1] {
+			s.evictSessionLocked(old)
+		}
+	}
+
+	p := s.ensurePlayerLocked(onlineID)
+	now := time.Now()
+	gs := &gameSession{
+		token:       tok,
+		key:         append([]byte(nil), gameKey...),
+		onlineID:    onlineID,
+		playerID:    p.PlayerID,
+		sourceIP:    ip,
+		serverSeq:   initSeq,
+		reassembler: NewReassembler(),
+		outbound:    make(map[uint16]*udpOutbound),
+		lastSeen:    now,
+		lastSent:    now,
+		noncePrefix: pfx,
+	}
+	s.sessionsByToken[tok] = gs
+	s.sessionsByID[p.PlayerID] = gs
+	s.sessionsByIP[ip]++
+	return tok, nil
+}
+
+func (s *Server) evictSessionLocked(gs *gameSession) {
+	if gs == nil {
+		return
+	}
+	delete(s.sessionsByToken, gs.token)
+	if cur, ok := s.sessionsByID[gs.playerID]; ok && cur == gs {
+		delete(s.sessionsByID, gs.playerID)
+	}
+	if s.sessionsByIP[gs.sourceIP] <= 1 {
+		delete(s.sessionsByIP, gs.sourceIP)
+	} else {
+		s.sessionsByIP[gs.sourceIP]--
+	}
+	gs.rpcClosing = true
+	if gs.teamSessionID != 0 {
+		s.leaveTeamSessionLocked(gs.playerID, gs.teamSessionID)
+		gs.teamSessionID = 0
+	}
+	if gs.prepareID != 0 {
+		delete(s.prepares, gs.prepareID)
+		gs.prepareID = 0
+	}
+}
+
+func (s *Server) gameLoop() {
+	defer s.ioWG.Done()
+	buf := make([]byte, UDPMaxDatagramSize)
+	for {
+		n, peer, err := s.gameUDP.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		if n < 37 {
+			continue
+		}
+		var tok [8]byte
+		copy(tok[:], buf[0:8])
+		now := time.Now()
+
+		s.mu.Lock()
+		gs, ok := s.sessionsByToken[tok]
+		if !ok {
+			s.mu.Unlock()
+			continue
+		}
+		if now.Sub(gs.udpWindowStart) >= time.Second {
+			gs.udpWindowStart = now
+			gs.udpWindowCount = 0
+		}
+		gs.udpWindowCount++
+		if gs.udpWindowCount > maxUDPPacketsPerSecSess {
+			s.mu.Unlock()
+			continue
+		}
+		key := gs.key
+		s.mu.Unlock()
+
+		_, iv, _, pt, err := OpenClientUDPDatagram(key, buf[:n])
+		if err != nil {
+			if s.cfg.Verbose && s.log != nil {
+				s.log.Printf("udp cwc open err from %v (len=%d): %v", peer, n, err)
+			}
+			s.mu.Lock()
+			if cur, exists := s.sessionsByToken[tok]; exists && cur == gs {
+				if now.Sub(gs.badCWCWindowStart) >= time.Second {
+					gs.badCWCWindowStart = now
+					gs.badCWCWindowCount = 0
+				}
+				gs.badCWCWindowCount++
+			}
+			s.mu.Unlock()
+			continue
+		}
+
+		pkt, err := DecodeReliablePacket(pt)
+		if err != nil {
+			if s.cfg.Verbose && s.log != nil {
+				preview := pt
+				if len(preview) > 24 {
+					preview = preview[:24]
+				}
+				s.log.Printf("udp decode reliable err from %v (pt_len=%d head=%x): %v", peer, len(pt), preview, err)
+			}
+			continue
+		}
+
+		s.mu.Lock()
+		if cur, exists := s.sessionsByToken[tok]; !exists || cur != gs {
+			s.mu.Unlock()
+			continue
+		}
+		if !gs.recordClientNonce(iv) {
+			s.mu.Unlock()
+			continue
+		}
+		// Allow replay-safe NAT port/IP roaming for authenticated post-SYN packets.
+		if gs.peer == nil || !gs.peer.IP.Equal(peer.IP) || gs.peer.Port != peer.Port {
+			gs.peer = &net.UDPAddr{IP: append(net.IP(nil), peer.IP...), Port: peer.Port, Zone: peer.Zone}
+		}
+		gs.lastSeen = now
+
+		var toSend []ReliablePacket
+		var readyMsg *GameMessage
+		var closedSess bool
+
+		switch pkt.Opcode {
+		case OpSYN:
+			if s.cfg.Verbose && s.log != nil {
+				s.log.Printf("udp SYN (%s) seq=%d payload=%x", gs.onlineID, pkt.LocalSeq, pkt.Payload)
+			}
+			gs.remoteSeq = pkt.LocalSeq
+			gs.remoteSeqInit = true
+			gs.established = true
+			synPayload := []byte{0x12, 0x10, 0x03, 0x01, 0, 0, 0x3F, 0xFF}
+			if len(pkt.Payload) == 8 && pkt.Payload[0] == 0x12 && pkt.Payload[1] == 0x10 {
+				synPayload[2] = pkt.Payload[2]
+				synPayload[3] = pkt.Payload[3]
+			}
+			synAck := ReliablePacket{
+				LocalSeq:  gs.serverSeq,
+				RemoteSeq: gs.remoteSeq,
+				Opcode:    OpSYNACK,
+				Window:    0xFF,
+				Payload:   synPayload,
+			}
+			gs.queueOutboundLocked(synAck, now)
+			gs.serverSeq = (gs.serverSeq + 1) & 4095
+			toSend = append(toSend, synAck)
+
+		case OpACK, OpSYNACK:
+			gs.ackOutboundLocked(pkt.RemoteSeq)
+
+		case OpRetransmit:
+			gs.ackOutboundLocked(pkt.RemoteSeq)
+			nextSeq := (pkt.RemoteSeq + 1) & 4095
+			if ob, found := gs.outbound[nextSeq]; found {
+				ob.pkt.RemoteSeq = gs.remoteSeq
+				ob.sent = now
+				ob.retries++
+				toSend = append(toSend, ob.pkt)
+			}
+
+		case OpHBT:
+			gs.ackOutboundLocked(pkt.RemoteSeq)
+			toSend = append(toSend, ReliablePacket{
+				LocalSeq:  gs.serverSeq,
+				RemoteSeq: gs.remoteSeq,
+				Opcode:    OpACK,
+				Window:    0xFF,
+			})
+
+		case OpFIN, OpFINACK:
+			finAck := ReliablePacket{
+				LocalSeq:  gs.serverSeq,
+				RemoteSeq: pkt.LocalSeq,
+				Opcode:    OpFINACK,
+				Window:    0xFF,
+			}
+			toSend = append(toSend, finAck)
+			closedSess = true
+
+		case OpRST:
+			closedSess = true
+
+		case OpDAT, OpDATACK:
+			gs.ackOutboundLocked(pkt.RemoteSeq)
+			if !gs.established {
+				gs.established = true
+			}
+			// Accept new or duplicate sequence numbers; advance cumulative remoteSeq monotonically.
+			if !gs.remoteSeqInit || seqDist12(pkt.LocalSeq, gs.remoteSeq) < 2048 {
+				if !gs.remoteSeqInit || pkt.LocalSeq != gs.remoteSeq {
+					gs.remoteSeq = pkt.LocalSeq
+					gs.remoteSeqInit = true
+					m, rerr := gs.reassembler.Add(pkt.Payload, now)
+					if rerr != nil && s.cfg.Verbose {
+						s.log.Printf("fragment error (%s): %v", gs.onlineID, rerr)
+					} else if m != nil {
+						readyMsg = m
+					}
+				}
+			}
+			// Always ACK incoming DAT/DAT_ACK promptly.
+			toSend = append(toSend, ReliablePacket{
+				LocalSeq:  gs.serverSeq,
+				RemoteSeq: gs.remoteSeq,
+				Opcode:    OpACK,
+				Window:    0xFF,
+			})
+		}
+
+		// Enqueue completed RPC onto session worker (non-blocking gameLoop!).
+		if readyMsg != nil && !gs.rpcClosing {
+			if now.Sub(gs.rpcWindowStart) >= time.Second {
+				gs.rpcWindowStart = now
+				gs.rpcWindowCount = 0
+			}
+			gs.rpcWindowCount++
+			if gs.rpcWindowCount <= maxRPCsPerSecSession && gs.rpcQueueBytes+len(readyMsg.Payload) <= maxQueuedSessionRPCBytes {
+				gs.rpcQueue = append(gs.rpcQueue, *readyMsg)
+				gs.rpcQueueBytes += len(readyMsg.Payload)
+				if !gs.rpcRunning {
+					gs.rpcRunning = true
+					s.ioWG.Add(1)
+					go s.runSessionRPCWorker(gs)
+				}
+			}
+		}
+
+		peerCopy := gs.peer
+		var wireDatagrams [][]byte
+		for _, outPkt := range toSend {
+			if raw, err := EncodeReliablePacket(outPkt); err == nil {
+				if dg, err := worldcore.SealServerPacket(gs.key, gs.nextNonce(), raw); err == nil {
+					wireDatagrams = append(wireDatagrams, dg)
+					gs.lastSent = now
+				}
+			}
+		}
+		if closedSess {
+			s.evictSessionLocked(gs)
+		}
+		s.mu.Unlock()
+
+		if peerCopy != nil {
+			for _, dg := range wireDatagrams {
+				_, _ = s.gameUDP.WriteToUDP(dg, peerCopy)
+			}
+		}
+	}
+}
+
+func (gs *gameSession) queueOutboundLocked(pkt ReliablePacket, now time.Time) {
+	if len(gs.outboundOrder) >= maxOutboundRetransmit {
+		oldest := gs.outboundOrder[0]
+		gs.outboundOrder = gs.outboundOrder[1:]
+		delete(gs.outbound, oldest)
+	}
+	gs.outbound[pkt.LocalSeq] = &udpOutbound{pkt: pkt, sent: now}
+	gs.outboundOrder = append(gs.outboundOrder, pkt.LocalSeq)
+}
+
+func (gs *gameSession) ackOutboundLocked(ack uint16) {
+	if len(gs.outboundOrder) == 0 {
+		return
+	}
+	keep := gs.outboundOrder[:0]
+	for _, seq := range gs.outboundOrder {
+		if seqDist12(ack, seq) < 2048 {
+			delete(gs.outbound, seq)
+		} else {
+			keep = append(keep, seq)
+		}
+	}
+	gs.outboundOrder = keep
+}
+
+func (s *Server) runSessionRPCWorker(gs *gameSession) {
+	defer s.ioWG.Done()
+	for {
+		s.mu.Lock()
+		if gs.rpcClosing || len(gs.rpcQueue) == 0 {
+			gs.rpcRunning = false
+			s.mu.Unlock()
+			return
+		}
+		req := gs.rpcQueue[0]
+		gs.rpcQueue = gs.rpcQueue[1:]
+		gs.rpcQueueBytes -= len(req.Payload)
+		s.mu.Unlock()
+
+		replyPayload, errCode, errDetail := s.dispatchRPC(gs, req)
+		if s.cfg.Verbose && s.log != nil {
+			s.log.Printf("rpc (%s) type=0x%04x idx=%x req=%dB -> reply=%dB err=%d/%d", gs.onlineID, req.MsgType, req.MsgIndex, len(req.Payload), len(replyPayload), errCode, errDetail)
+		}
+		s.sendGameReply(gs, req, replyPayload, errCode, errDetail)
+	}
+}
+
+func (s *Server) sendGameReply(gs *gameSession, req GameMessage, payload []byte, errResult, errDetail uint32) {
+	s.mu.Lock()
+	if cur, ok := s.sessionsByToken[gs.token]; !ok || cur != gs || gs.peer == nil {
+		s.mu.Unlock()
+		return
+	}
+	gs.fragCounter++
+	frags, err := EncodeGameReplyFragments(GameMessage{
+		MsgIndex:      req.MsgIndex,
+		Payload:       payload,
+		PacketCounter: gs.fragCounter,
+	}, errResult, errDetail, UDPMaxReplyFragBody)
+	if err != nil {
+		s.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	peer := gs.peer
+	wire := make([][]byte, 0, len(frags))
+	for _, frag := range frags {
+		pkt := ReliablePacket{
+			LocalSeq:  gs.serverSeq,
+			RemoteSeq: gs.remoteSeq,
+			Opcode:    OpDATACK,
+			Window:    0xFF,
+			Payload:   frag,
+		}
+		gs.queueOutboundLocked(pkt, now)
+		gs.serverSeq = (gs.serverSeq + 1) & 4095
+		if raw, err := EncodeReliablePacket(pkt); err == nil {
+			if dg, err := worldcore.SealServerPacket(gs.key, gs.nextNonce(), raw); err == nil {
+				wire = append(wire, dg)
+				gs.lastSent = now
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	for _, dg := range wire {
+		_, _ = s.gameUDP.WriteToUDP(dg, peer)
+	}
+}
+
+// SendTypedPush delivers a typed 0x0320 server push to an online player over reliable UDP.
+func (s *Server) SendTypedPush(playerID uint32, subtype uint32, protoPayload []byte) bool {
+	s.mu.Lock()
+	gs, ok := s.sessionsByID[playerID]
+	if !ok || gs == nil || gs.peer == nil || !gs.established {
+		s.mu.Unlock()
+		return false
+	}
+	gs.fragCounter++
+	frags, err := EncodeTypedPushFragments(gs.fragCounter, subtype, protoPayload, UDPMaxReplyFragBody)
+	if err != nil {
+		s.mu.Unlock()
+		return false
+	}
+	now := time.Now()
+	peer := gs.peer
+	wire := make([][]byte, 0, len(frags))
+	for _, frag := range frags {
+		pkt := ReliablePacket{
+			LocalSeq:  gs.serverSeq,
+			RemoteSeq: gs.remoteSeq,
+			Opcode:    OpDATACK,
+			Window:    0xFF,
+			Payload:   frag,
+		}
+		gs.queueOutboundLocked(pkt, now)
+		gs.serverSeq = (gs.serverSeq + 1) & 4095
+		if raw, err := EncodeReliablePacket(pkt); err == nil {
+			if dg, err := worldcore.SealServerPacket(gs.key, gs.nextNonce(), raw); err == nil {
+				wire = append(wire, dg)
+				gs.lastSent = now
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	for _, dg := range wire {
+		_, _ = s.gameUDP.WriteToUDP(dg, peer)
+	}
+	return true
+}
+
+func (s *Server) tickLoop() {
+	defer s.ioWG.Done()
+	t := time.NewTicker(1 * time.Second)
+	defer t.Stop()
+	for range t.C {
+		now := time.Now()
+		type outgoing struct {
+			peer *net.UDPAddr
+			data []byte
+		}
+		var sends []outgoing
+
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		// Autonomous 60-day Verdict War season rollover at 00:00Z.
+		s.checkSeasonRolloverLocked(now.UTC())
+
+		var evict []*gameSession
+		for _, gs := range s.sessionsByToken {
+			ttl := idleSessionTTL
+			if !gs.established {
+				ttl = unboundSessionTTL
+			}
+			if now.Sub(gs.lastSeen) > ttl {
+				evict = append(evict, gs)
+				continue
+			}
+			if gs.peer == nil {
+				continue
+			}
+			// Retransmit unacked reliable outbound packets up to 10 times.
+			for _, seq := range gs.outboundOrder {
+				ob := gs.outbound[seq]
+				if ob == nil {
+					continue
+				}
+				if now.Sub(ob.sent) >= time.Second {
+					if ob.retries >= 10 {
+						evict = append(evict, gs)
+						break
+					}
+					ob.retries++
+					ob.sent = now
+					ob.pkt.RemoteSeq = gs.remoteSeq
+					if raw, err := EncodeReliablePacket(ob.pkt); err == nil {
+						if dg, err := worldcore.SealServerPacket(gs.key, gs.nextNonce(), raw); err == nil {
+							sends = append(sends, outgoing{peer: gs.peer, data: dg})
+							gs.lastSent = now
+						}
+					}
+				}
+			}
+			// Periodic heartbeat every 15s on established idle sessions.
+			if gs.established && now.Sub(gs.lastSent) >= 15*time.Second {
+				hbt := ReliablePacket{LocalSeq: gs.serverSeq, RemoteSeq: gs.remoteSeq, Opcode: OpHBT, Window: 0xFF}
+				if raw, err := EncodeReliablePacket(hbt); err == nil {
+					if dg, err := worldcore.SealServerPacket(gs.key, gs.nextNonce(), raw); err == nil {
+						sends = append(sends, outgoing{peer: gs.peer, data: dg})
+						gs.lastSent = now
+					}
+				}
+			}
+		}
+		for _, gs := range evict {
+			s.evictSessionLocked(gs)
+		}
+		// Expire stale matchmaking prepares (>15m).
+		for pid, prep := range s.prepares {
+			if now.Sub(prep.CreatedAt) > 15*time.Minute {
+				delete(s.prepares, pid)
+			}
+		}
+		s.mu.Unlock()
+
+		for _, send := range sends {
+			_, _ = s.gameUDP.WriteToUDP(send.data, send.peer)
+		}
+	}
+}
+
+func (s *Server) checkSeasonRolloverLocked(now time.Time) {
+	if s.season.EndUnix <= 0 || now.Unix() < s.season.EndUnix {
+		return
+	}
+	counts := [4]int{}
+	for _, a := range s.areas {
+		if a.ControllingFaction >= 1 && a.ControllingFaction <= 3 {
+			counts[a.ControllingFaction]++
+		}
+	}
+	winner := FactionSirius
+	best := counts[1]
+	if counts[2] > best {
+		winner, best = FactionVenide, counts[2]
+	}
+	if counts[3] > best {
+		winner = FactionEvergreen
+	}
+	s.hallOfFame = append(s.hallOfFame, SeasonArchive{
+		Number:         s.season.Number,
+		StartUnix:      s.season.StartUnix,
+		EndUnix:        s.season.EndUnix,
+		WinnerFaction:  winner,
+		SiriusAreas:    counts[1],
+		VenideAreas:    counts[2],
+		EvergreenAreas: counts[3],
+	})
+	if len(s.hallOfFame) > 64 {
+		s.hallOfFame = s.hallOfFame[len(s.hallOfFame)-64:]
+	}
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	s.season = SeasonState{
+		Number:    s.season.Number + 1,
+		StartUnix: dayStart.Unix(),
+		EndUnix:   dayStart.AddDate(0, 0, s.cfg.SeasonDays).Unix(),
+		Phase:     1,
+	}
+	if s.cfg.AutoResetTerritories {
+		for _, spec := range DefaultVerdictAreas {
+			s.areas[spec.ID] = &AreaState{
+				ID:                 spec.ID,
+				Code:               spec.Code,
+				Name:               spec.Name,
+				ControllingFaction: spec.DefaultFaction,
+				Power:              1000,
+				UpdatedUnix:        now.Unix(),
+			}
+		}
+	}
+	s.markDirtyLocked()
+}
+
+func (s *Server) ensurePlayerLocked(onlineID string) *PlayerRecord {
+	low := strings.ToLower(onlineID)
+	if p, ok := s.players[low]; ok {
+		p.LastSeenUnix = time.Now().Unix()
+		return p
+	}
+	if len(s.players) >= maxPlayers {
+		// Return ephemeral non-stored record if full.
+		return &PlayerRecord{OnlineID: onlineID, PilotName: onlineID, Money: defaultStarterMoney, InventoryCap: defaultInventoryCapacity}
+	}
+	pid := s.nextPlayerID
+	s.nextPlayerID++
+	p := &PlayerRecord{
+		PlayerID:     pid,
+		OnlineID:     onlineID,
+		PilotName:    onlineID,
+		Money:        defaultStarterMoney,
+		InventoryCap: defaultInventoryCapacity,
+		PlayerRank:   1,
+		RegionID:     1,
+		LastSeenUnix: time.Now().Unix(),
+	}
+	s.players[low] = p
+	s.playersByID[pid] = p
+	s.markDirtyLocked()
+	return p
+}
+
+func remoteIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	h, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return h
+}
+
+func isLoopbackAddr(addr string) bool {
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		h = addr
+	}
+	h = strings.Trim(strings.TrimSpace(h), "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// --- Portal & Admin Snapshots ---
+
+type ActiveBossView struct {
+	ID        uint32 `json:"id"`
+	Name      string `json:"name"`
+	AreaID    uint32 `json:"area_id"`
+	AreaName  string `json:"area_name"`
+	StartUnix int64  `json:"start_unix"`
+	EndUnix   int64  `json:"end_unix"`
+	Active    bool   `json:"active"`
+}
+
+type WorldSeasonView struct {
+	Number    uint32 `json:"number"`
+	Name      string `json:"name"`
+	StartUnix int64  `json:"start_unix"`
+	EndUnix   int64  `json:"end_unix"`
+}
+
+type TopTeamView struct {
+	TeamID  uint32 `json:"team_id"`
+	Name    string `json:"name"`
+	Tag     string `json:"tag,omitempty"`
+	Faction string `json:"faction,omitempty"`
+	Members int    `json:"members"`
+	Points  uint32 `json:"points"`
+	Wins    uint32 `json:"wins"`
+}
+
+type WorldStatus struct {
+	Enabled           bool                 `json:"enabled"`
+	Title             string               `json:"title"`
+	Season            WorldSeasonView      `json:"season"`
+	SeasonNumber      uint32               `json:"season_number"`
+	SeasonStartUnix   int64                `json:"season_start_unix"`
+	SeasonEndUnix     int64                `json:"season_end_unix"`
+	SeasonDays        int                  `json:"season_days"`
+	OnlinePilots      int                  `json:"online_pilots"`
+	ActiveSessions    int                  `json:"active_sessions"`
+	RegisteredPilots  int                  `json:"registered_pilots"`
+	Teams             int                  `json:"teams"`
+	RegisteredTeams   int                  `json:"registered_teams"`
+	ActiveMercenaries int                  `json:"active_mercenaries"`
+	BossCatalogCount  int                  `json:"boss_catalog_count"`
+	PublishBosses     bool                 `json:"publish_bosses"`
+	BossScheduleMode  string               `json:"boss_schedule_mode"`
+	ActiveBosses      []ActiveBossView     `json:"active_bosses"`
+	TopTeams          []TopTeamView        `json:"top_teams,omitempty"`
+	AllBossWeekend    bool                 `json:"all_boss_weekend"`
+	RegulationVersion uint32               `json:"regulation_version,omitempty"`
+	Conquest          *TerritoriesSnapshot `json:"conquest,omitempty"`
+	PersistDegraded   bool                 `json:"persist_degraded,omitempty"`
+	LastPersistErr    string               `json:"last_persist_err,omitempty"`
+}
+
+func (s *Server) activeBossesLocked(now time.Time) []ActiveBossView {
+	utc := now.UTC()
+	wd := utc.Weekday()
+	allWeekend := s.cfg.AllBossesWeekend && (wd == time.Saturday || wd == time.Sunday)
+	hours := s.cfg.BossRotateHours
+	if hours <= 0 {
+		hours = 168
+	}
+	slot := int((utc.Unix() / int64(hours*3600)) % int64(len(DefaultSpecialBosses)))
+	slotStart := (utc.Unix() / int64(hours*3600)) * int64(hours*3600)
+	slotEnd := slotStart + int64(hours*3600)
+
+	var out []ActiveBossView
+	for i, b := range DefaultSpecialBosses {
+		if allWeekend || i == slot {
+			out = append(out, ActiveBossView{
+				ID:        b.ID,
+				Name:      b.Name,
+				AreaID:    b.AreaID,
+				AreaName:  b.AreaName,
+				StartUnix: slotStart,
+				EndUnix:   slotEnd,
+				Active:    true,
+			})
+		}
+	}
+	return out
+}
+
+func (s *Server) StatusSnapshot() WorldStatus {
+	var regVer uint32
+	if s.regulation != nil {
+		if snap, err := s.regulation.Load(); err == nil {
+			regVer = snap.Version
+		}
+	}
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mercs := 0
+	for _, p := range s.players {
+		if p.MercActive {
+			mercs++
+		}
+	}
+	activeBosses := s.activeBossesLocked(now)
+	bMode := "weekly"
+	if len(activeBosses) > 1 {
+		bMode = "weekend_surge"
+	}
+	teamList := make([]*TeamRecord, 0, len(s.teams))
+	for _, t := range s.teams {
+		teamList = append(teamList, t)
+	}
+	sort.Slice(teamList, func(i, j int) bool {
+		if teamList[i].TeamPoints != teamList[j].TeamPoints {
+			return teamList[i].TeamPoints > teamList[j].TeamPoints
+		}
+		return teamList[i].TeamID < teamList[j].TeamID
+	})
+	if len(teamList) > 6 {
+		teamList = teamList[:6]
+	}
+	topTeams := make([]TopTeamView, 0, len(teamList))
+	for _, t := range teamList {
+		topTeams = append(topTeams, TopTeamView{
+			TeamID:  t.TeamID,
+			Name:    t.Name,
+			Tag:     t.Tag,
+			Faction: FactionName(t.FactionID),
+			Members: len(t.Members),
+			Points:  t.TeamPoints,
+			Wins:    t.Wins,
+		})
+	}
+	terr := s.territoriesSnapshotLocked()
+	return WorldStatus{
+		Enabled: true,
+		Title:   worldcore.TitleACVD,
+		Season: WorldSeasonView{
+			Number:    s.season.Number,
+			Name:      fmt.Sprintf("Verdict War Season %d", s.season.Number),
+			StartUnix: s.season.StartUnix,
+			EndUnix:   s.season.EndUnix,
+		},
+		SeasonNumber:      s.season.Number,
+		SeasonStartUnix:   s.season.StartUnix,
+		SeasonEndUnix:     s.season.EndUnix,
+		SeasonDays:        s.cfg.SeasonDays,
+		OnlinePilots:      len(s.sessionsByID),
+		ActiveSessions:    len(s.sessionsByToken),
+		RegisteredPilots:  len(s.players),
+		Teams:             len(s.teams),
+		RegisteredTeams:   len(s.teams),
+		ActiveMercenaries: mercs,
+		BossCatalogCount:  len(DefaultSpecialBosses),
+		PublishBosses:     true,
+		BossScheduleMode:  bMode,
+		ActiveBosses:      activeBosses,
+		TopTeams:          topTeams,
+		AllBossWeekend:    s.cfg.AllBossesWeekend,
+		RegulationVersion: regVer,
+		Conquest:          &terr,
+		PersistDegraded:   s.lastPersistErr != "",
+		LastPersistErr:    s.lastPersistErr,
+	}
+}
+
+type AreaView struct {
+	AreaState
+	FactionName string `json:"faction_name"`
+}
+
+type TerritoriesSnapshot struct {
+	Enabled        bool       `json:"enabled"`
+	Title          string     `json:"title"`
+	SeasonNumber   uint32     `json:"season_number"`
+	TotalBlocks    int        `json:"total_blocks"`
+	ClaimedBlocks  int        `json:"claimed_blocks"`
+	SiriusAreas    int        `json:"sirius_areas"`
+	VenideAreas    int        `json:"venide_areas"`
+	EvergreenAreas int        `json:"evergreen_areas"`
+	Areas          []AreaView `json:"areas"`
+}
+
+func (s *Server) territoriesSnapshotLocked() TerritoriesSnapshot {
+	out := TerritoriesSnapshot{
+		Enabled:       true,
+		Title:         worldcore.TitleACVD,
+		SeasonNumber:  s.season.Number,
+		TotalBlocks:   len(DefaultVerdictAreas),
+		ClaimedBlocks: len(DefaultVerdictAreas),
+		Areas:         make([]AreaView, 0, len(s.areas)),
+	}
+	for _, spec := range DefaultVerdictAreas {
+		if a, ok := s.areas[spec.ID]; ok {
+			out.Areas = append(out.Areas, AreaView{
+				AreaState:   *a,
+				FactionName: FactionName(a.ControllingFaction),
+			})
+			switch a.ControllingFaction {
+			case FactionSirius:
+				out.SiriusAreas++
+			case FactionVenide:
+				out.VenideAreas++
+			case FactionEvergreen:
+				out.EvergreenAreas++
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) TerritoriesSnapshot() TerritoriesSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.territoriesSnapshotLocked()
+}
+
+func (s *Server) LookupPilotCard(name string) any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.players[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		return nil
+	}
+	teamName := ""
+	if p.TeamID != 0 {
+		if t, ok := s.teams[p.TeamID]; ok {
+			teamName = t.Name
+		}
+	}
+	return map[string]any{
+		"title":        worldcore.TitleACVD,
+		"online_id":    p.OnlineID,
+		"pilot_name":   p.PilotName,
+		"faction_id":   p.FactionID,
+		"faction_name": FactionName(p.FactionID),
+		"team_name":    teamName,
+		"wins":         p.Wins,
+		"losses":       p.Losses,
+		"boss_defeats": p.BossDefeats,
+	}
+}
+
+// ResetPlayerForUpload clears a player's server-side save/team state so their client
+// can cleanly re-upload local ACVD save data via Force Upload.
+func (s *Server) ResetPlayerForUpload(username string) (any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	low := strings.ToLower(strings.TrimSpace(username))
+	p, ok := s.players[low]
+	if !ok {
+		return map[string]any{"reset": false, "reason": "not_registered"}, nil
+	}
+	if p.TeamID != 0 {
+		s.removePlayerFromTeamLocked(p.PlayerID, p.TeamID)
+	}
+	p.FactionID = FactionNone
+	p.Money = defaultStarterMoney
+	p.MoneySynced = false
+	p.OwnedParts = nil
+	p.OwnedKeyItems = nil
+	p.UnacSlots = nil
+	s.queueDeleteBlobLocked("acdata", fmt.Sprintf("%d.bin", p.PlayerID))
+	s.queueDeleteBlobLocked("missions", fmt.Sprintf("%d.bin", p.PlayerID))
+	s.markDirtyLocked()
+	return map[string]any{"reset": true, "online_id": p.OnlineID}, nil
+}
+
+// QuiesceStore flushes all pending state and blobs atomically and runs fn under flushMu
+// so internal/backup takes consistent snapshots of <data-dir>/world-acvd.
+func (s *Server) QuiesceStore(fn func() error) error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	if err := s.flushUnlocked(); err != nil {
+		return err
+	}
+	if fn != nil {
+		return fn()
+	}
+	return nil
+}
+
+func (s *Server) PersistDegraded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastPersistErr != ""
+}
+
+// Ensure bytes is referenced cleanly even when unused directly in server.go.
+var _ = bytes.Equal

@@ -34,6 +34,7 @@ import (
 	"github.com/shameless-vibecoder/OveredLink/internal/mailbridge"
 	"github.com/shameless-vibecoder/OveredLink/internal/psnr"
 	"github.com/shameless-vibecoder/OveredLink/internal/world"
+	"github.com/shameless-vibecoder/OveredLink/internal/world/acvd"
 	"github.com/shameless-vibecoder/OveredLink/internal/worldcore"
 )
 
@@ -225,11 +226,16 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	worldAllowUnverified := fs.Bool("world-allow-unverified-tickets", false, "DEV/LAN ONLY: allow non-loopback World Mode without a cryptographic TicketVerifier")
 	worldVerbose := fs.Bool("world-verbose", false, "log World Mode RPC dumps (dev only; may include pilot IDs)")
 
-	acvdWorldEnable := fs.Bool("acvd-world", false, "enable embedded ACVD World Server (Verdict War, Phase M4)")
-	acvdWorldGate := fs.String("acvd-world-gate", "127.0.0.1:50011", "ACVD World TCP Gate listen address")
+	acvdWorldEnable := fs.Bool("acvd-world", false, "enable embedded ACVD World Server (Verdict War)")
+	acvdWorldGate := fs.String("acvd-world-gate", "127.0.0.1:50011", "ACVD World TCP Login+Auth listen address")
+	acvdWorldAuth := fs.String("acvd-world-auth", "", "optional separate ACVD World TCP Auth listen address (empty = multiplexed on -acvd-world-gate)")
 	acvdWorldGame := fs.String("acvd-world-game", "127.0.0.1:50012", "ACVD World UDP Game listen address")
 	acvdWorldAdvertise := fs.String("acvd-world-advertise", "", "IPv4 address advertised in ACVD World Gate handoff (defaults to -world-advertise)")
+	acvdWorldPublicHost := fs.String("acvd-world-public-host", "", "public hostname embedded in /api/world/rpcs3-patch?title=acvd and Regulation CDN (<= 27 chars; defaults to vd.overed.link or -acvd-world-advertise)")
+	acvdWorldPublicPort := fs.Uint("acvd-world-public-port", 0, "optional public TCP port embedded in ACVD /api/world/rpcs3-patch (defaults to -acvd-world-gate port)")
 	acvdWorldKeyDir := fs.String("acvd-world-key-dir", "", "ACVD World RSA key directory (defaults to <data-dir>/world-acvd-keys)")
+	acvdWorldRegulation := fs.String("acvd-world-regulation", "", "optional operator-provided ACVD regulation.bnd / REGU.DAT path (defaults to <data-dir>/world-acvd/regulation.bnd)")
+	acvdWorldRegulationURL := fs.String("acvd-world-regulation-url", "", "optional public HTTP base URL for ACVD Regulation CDN manifest (defaults to http://<acvd-public-host>)")
 	acvdWorldServiceID := fs.String("acvd-world-service-id", strings.Join(world.DefaultACVDServiceIDs(), ","), "comma-separated PSN/RPCN service IDs allowed inside verified ACVD World Mode tickets")
 
 	ovrlAllowLegacyCookie := fs.Bool("ovrl-allow-legacy-cookie", false, "temporarily accept OVRL v1 tickets without the OVRL1 cookie domain prefix (migration only)")
@@ -310,9 +316,16 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		}
 	}
 
+	var acvdWS *acvd.Server
+	var acvdWorldLog *worldLogBridge
 	if *acvdWorldEnable && !relayOnlySubcmd {
 		if _, _, err := net.SplitHostPort(*acvdWorldGate); err != nil {
 			return fmt.Errorf("invalid -acvd-world-gate %q: %w", *acvdWorldGate, err)
+		}
+		if *acvdWorldAuth != "" {
+			if _, _, err := net.SplitHostPort(*acvdWorldAuth); err != nil {
+				return fmt.Errorf("invalid -acvd-world-auth %q: %w", *acvdWorldAuth, err)
+			}
 		}
 		if _, _, err := net.SplitHostPort(*acvdWorldGame); err != nil {
 			return fmt.Errorf("invalid -acvd-world-game %q: %w", *acvdWorldGame, err)
@@ -324,11 +337,122 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		if ip := net.ParseIP(adv); ip == nil || ip.To4() == nil || ip.IsUnspecified() {
 			return fmt.Errorf("invalid -acvd-world-advertise %q: concrete IPv4 required", adv)
 		}
-		if ticketPub != nil && len(parseCSVList(*acvdWorldServiceID)) == 0 {
-			return fmt.Errorf("-acvd-world-service-id must be non-empty when -world-ticket-pubkey is set")
+		acvdKeyDir := strings.TrimSpace(*acvdWorldKeyDir)
+		if acvdKeyDir == "" {
+			acvdKeyDir = filepath.Join(cfg.DataDir, "world-acvd-keys")
 		}
-		_ = *acvdWorldKeyDir
-		return fmt.Errorf("ACVD World Server (-acvd-world, gate=%s game=%s) is reserved for Phase M4 (Verdict War RPC handlers not yet active); leave -acvd-world=false until Phase M4 lands", *acvdWorldGate, *acvdWorldGame)
+		acvdPriv, err := world.LoadOrGenerateKey(acvdKeyDir)
+		if err != nil {
+			return fmt.Errorf("acvd world key init: %w", err)
+		}
+		acvdPubHost := strings.TrimSpace(*acvdWorldPublicHost)
+		if acvdPubHost == "" {
+			wh := strings.TrimSpace(*worldPublicHost)
+			if strings.HasPrefix(strings.ToLower(wh), "v.") && len(wh) > 2 {
+				acvdPubHost = "vd." + wh[2:]
+			} else if strings.HasPrefix(strings.ToLower(cfg.RPCNTLSName), "v.") && len(cfg.RPCNTLSName) > 2 {
+				acvdPubHost = "vd." + cfg.RPCNTLSName[2:]
+			} else if adv != "" && adv != "127.0.0.1" && adv != "0.0.0.0" {
+				acvdPubHost = adv
+			}
+		}
+		if *acvdWorldPublicPort > 65535 {
+			return fmt.Errorf("invalid -acvd-world-public-port %d (must be 0..65535)", *acvdWorldPublicPort)
+		}
+		regBaseURL := strings.TrimRight(strings.TrimSpace(*acvdWorldRegulationURL), "/")
+		if regBaseURL == "" && acvdPubHost != "" {
+			// Plain HTTP by default for retail PS3/RPCS3 cellHttp compatibility (contents_101.bin
+			// and regulation.bnd are RSA-2048 X9.31 + AES-128-CBC + HMAC-SHA1 authenticated).
+			regBaseURL = "http://" + acvdPubHost
+		}
+		acvdWorldLog = newWorldLogBridge(os.Stderr)
+		acfg := acvd.Config{
+			GateAddr:                *acvdWorldGate,
+			AuthAddr:                *acvdWorldAuth,
+			GameAddr:                *acvdWorldGame,
+			AdvertiseIPv4:           adv,
+			PrivateKey:              acvdPriv,
+			DataDir:                 filepath.Join(cfg.DataDir, "world-acvd"),
+			RegulationPath:          strings.TrimSpace(*acvdWorldRegulation),
+			RegulationPublicBaseURL: regBaseURL,
+			SeasonDays:              *worldSeasonDays,
+			BossRotateHours:         *worldBossHours,
+			AllBossesWeekend:        *worldAllBossWeekend,
+			AutoResetTerritories:    *worldAutoResetTerr,
+			AllowUnverifiedTickets:  *worldAllowUnverified,
+			Verbose:                 *worldVerbose,
+			Logger:                  log.New(acvdWorldLog, "acvd-world: ", log.LstdFlags),
+		}
+		if ticketPub != nil {
+			allowedACVD := parseCSVList(*acvdWorldServiceID)
+			if len(allowedACVD) == 0 {
+				return fmt.Errorf("-acvd-world-service-id must be non-empty when -world-ticket-pubkey is set")
+			}
+			acvdVerifier, err := world.NewRPCNTicketVerifier(ticketPub, world.TicketVerifierOptions{
+				Digest:             *worldTicketDigest,
+				AllowedServiceIDs:  allowedACVD,
+				RejectCookiePrefix: []byte(world.OVRLTicketCookiePrefix),
+			})
+			if err != nil {
+				return fmt.Errorf("acvd gate ticket verifier: %w", err)
+			}
+			acfg.TicketVerifierWithSession = acvdVerifier
+		} else {
+			fmt.Fprintln(os.Stderr, "WARNING: ACVD World Mode running WITHOUT cryptographic RPCN ticket verification (dev/LAN only)")
+		}
+		acvdWS, err = acvd.New(acfg)
+		if err != nil {
+			return fmt.Errorf("acvd world init: %w", err)
+		}
+		if err = acvdWS.Start(); err != nil {
+			return fmt.Errorf("acvd world start: %w", err)
+		}
+		defer func() {
+			if err := acvdWS.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "acvd world close error: %v\n", err)
+			}
+		}()
+
+		acvdPubPath := filepath.Join(acvdKeyDir, "PublicKey.pem")
+		if abs, err := filepath.Abs(acvdPubPath); err == nil {
+			acvdPubPath = abs
+		}
+		fmt.Printf("OveredLink ACVD World ready: Gate %s, Game %s, advertising %s (PublicKey: %s)\n",
+			acvdWS.GateAddr(), acvdWS.GameAddr(), acfg.AdvertiseIPv4, acvdPubPath)
+
+		var acvdPubPort uint16
+		if *acvdWorldPublicPort > 0 {
+			acvdPubPort = uint16(*acvdWorldPublicPort)
+		} else if _, pStr, err := net.SplitHostPort(acvdWS.GateAddr().String()); err == nil {
+			if pNum, err := strconv.Atoi(pStr); err == nil && pNum > 0 && pNum <= 65535 {
+				acvdPubPort = uint16(pNum)
+			}
+		}
+		acvdPubPEM := acvdWS.PublicKeyPEM()
+		acvdRegURL := ""
+		if regBaseURL != "" {
+			acvdRegURL = regBaseURL + acvd.RegulationManifestPath
+		}
+		if cfg.Worlds == nil {
+			cfg.Worlds = make(map[string]psnr.WorldEndpointHooks)
+		}
+		cfg.Worlds[worldcore.TitleACVD] = psnr.WorldEndpointHooks{
+			Title:         worldcore.TitleACVD,
+			StatusFn:      func() any { return acvdWS.StatusSnapshot() },
+			TerritoriesFn: func() any { return acvdWS.TerritoriesSnapshot() },
+			PilotLookupFn: func(name string) any { return acvdWS.LookupPilotCard(name) },
+			ResetPlayerFn: func(username string) (any, error) { return acvdWS.ResetPlayerForUpload(username) },
+			PubKeyPEM:     acvdPubPEM,
+			PublicHost:    acvdPubHost,
+			GatePort:      acvdPubPort,
+			PatchBuilder: func(h string, p uint16) (string, bool) {
+				return acvd.BuildRPCS3WorldPatch(h, p, acvdRegURL, acvdPubPEM)
+			},
+			PatchFilename: "overedlink_acvd_world_patch.yml",
+		}
+		if acvdWS.RegulationHandler() != nil {
+			cfg.RegulationHandler = acvdWS.RegulationHandler()
+		}
 	}
 
 	var ws *world.Server
@@ -449,6 +573,25 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	if worldLog != nil {
 		worldLog.SetSink(s.RecordEvent)
 	}
+	if acvdWorldLog != nil {
+		acvdWorldLog.SetSink(s.RecordEvent)
+	}
+	if acvdWS != nil {
+		acvdWS.SetAnnouncementProvider(func() *acvd.AnnouncementBanner {
+			ann := s.ActiveAnnouncement()
+			if ann == nil {
+				return nil
+			}
+			return &acvd.AnnouncementBanner{
+				ID:          ann.ID,
+				Level:       ann.Level,
+				Title:       ann.Title,
+				Message:     ann.Message,
+				URL:         ann.URL,
+				UpdatedUnix: ann.UpdatedUnix,
+			}
+		})
+	}
 	if ws != nil {
 		ws.SetAnnouncementProvider(func() *world.AnnouncementBanner {
 			ann := s.ActiveAnnouncement()
@@ -497,11 +640,30 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			bcfg.Quiesce = ws.QuiesceStore
 		}
 		acvdWorldDir := filepath.Join(cfg.DataDir, "world-acvd")
-		if info, statErr := os.Stat(filepath.Join(acvdWorldDir, "state.json")); statErr == nil && info.Mode().IsRegular() {
+		if acvdWS != nil {
 			bcfg.ExtraWorlds = append(bcfg.ExtraWorlds, backup.WorldSource{
 				Title:         worldcore.TitleACVD,
 				ArchivePrefix: "world-acvd",
 				Dir:           acvdWorldDir,
+				BlobDirs:      []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
+				Quiesce: func(read func(flushErr error) error) error {
+					var readErr error
+					qErr := acvdWS.QuiesceStore(func() error {
+						readErr = read(nil)
+						return readErr
+					})
+					if readErr != nil {
+						return readErr
+					}
+					return qErr
+				},
+			})
+		} else if info, statErr := os.Stat(filepath.Join(acvdWorldDir, "state.json")); statErr == nil && info.Mode().IsRegular() {
+			bcfg.ExtraWorlds = append(bcfg.ExtraWorlds, backup.WorldSource{
+				Title:         worldcore.TitleACVD,
+				ArchivePrefix: "world-acvd",
+				Dir:           acvdWorldDir,
+				BlobDirs:      []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
 			})
 		}
 		bak, err = backup.New(bcfg)
@@ -532,17 +694,24 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		if ws != nil {
 			admWorlds[worldcore.TitleACV] = ws
 		}
+		var extraWorldStatus map[string]func() any
+		if acvdWS != nil {
+			extraWorldStatus = map[string]func() any{
+				worldcore.TitleACVD: func() any { return acvdWS.StatusSnapshot() },
+			}
+		}
 		admSrv, err = admin.NewServer(admin.Config{
-			SocketPath: sockPath,
-			TCPAddr:    tcpAddr,
-			TokenFile:  tokFile,
-			DataDir:    cfg.DataDir,
-			HTTPAddr:   *httpAddr,
-			RPCNDBPath: *rpcnDB,
-			Relay:      s,
-			World:      ws,
-			Worlds:     admWorlds,
-			Backups:    bak,
+			SocketPath:       sockPath,
+			TCPAddr:          tcpAddr,
+			TokenFile:        tokFile,
+			DataDir:          cfg.DataDir,
+			HTTPAddr:         *httpAddr,
+			RPCNDBPath:       *rpcnDB,
+			Relay:            s,
+			World:            ws,
+			Worlds:           admWorlds,
+			ExtraWorldStatus: extraWorldStatus,
+			Backups:          bak,
 		})
 		if err != nil {
 			return fmt.Errorf("admin init: %w", err)
@@ -552,6 +721,9 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		}
 		if worldLog != nil {
 			worldLog.SetSink(admSrv.RecordEvent)
+		}
+		if acvdWorldLog != nil {
+			acvdWorldLog.SetSink(admSrv.RecordEvent)
 		}
 		defer admSrv.Close()
 	}
@@ -575,7 +747,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		go func() { errCh <- hs.ListenAndServe() }()
 	}
 
-	fmt.Printf("OveredLink ready (relay=%q http=%q world=%v; access logging disabled)\n", *addr, *httpAddr, ws != nil)
+	fmt.Printf("OveredLink ready (relay=%q http=%q world=%v acvd_world=%v; access logging disabled)\n", *addr, *httpAddr, ws != nil, acvdWS != nil)
 	select {
 	case <-ctx.Done():
 	case err := <-errCh:

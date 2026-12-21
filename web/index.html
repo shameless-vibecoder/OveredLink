@@ -1752,23 +1752,27 @@
                 <b>Warning — 1 World Mode Save per OveredLink Account:</b> Sharing one account across two saves or two PCs with different <code>GPROG.DAT</code> files causes ACV to display &quot;Found save data on server&quot; and overwrite mismatched local progress. Back up every <code>dev_hdd0/home/00000001/savedata/BLUS30516*</code> folder (whole folder, e.g. <code>BLUS30516GAMEDAT0C8/</code>) before joining World Mode, copy the whole folder when moving machines, or register a separate account for a second pilot.
               </div>
               <div class="rpcn-note">
-                <b>Verdict Day (ACVD) Note — Do Not Apply ACV World Files to ACVD:</b> <code>PATCH .YML</code> and <code>PUBLICKEY.PEM</code> below are strictly for <b>Armored Core V</b> (<code>BLUS30516 01.03</code>). Do <b>not</b> overwrite Verdict Day's <code>publickey.pem</code> with ACV's key — ACVD Free Battle, Co-op &amp; Hardcore Leaderboards work directly over RPCN without World files (ACVD World Mode arrives in Phase M4).
+                <b>Separate Keys per Game (ACV vs ACVD):</b> Armored Core V (<code>v.overed.link:50017</code>, <code>BLUS30516 01.03</code>) and Armored Core: Verdict Day (<code>vd.overed.link:50011</code>, <code>BLUS31194 01.02</code>) use <b>distinct</b> RSA-2048 keys and RPCS3 patches. Always install the matching game&apos;s <code>PATCH .YML</code> and <code>PUBLICKEY.PEM</code> — never copy ACV&apos;s key into ACVD or vice versa.
               </div>
               <ol class="step-list">
                 <li><b>Create Pilot Account:</b> Register a callsign in the <b>PILOT</b> tab here first (separate from main public <code>np.rpcs3.net</code>; shared across ACV &amp; ACVD).</li>
                 <li><b>Add OveredLink RPCN Host:</b> Open RPCS3 → <b>Configuration → RPCN</b> (or <b>Manage → Network Services → RPCN</b>) → <b>Account</b> → <b>Hosts → Add</b>. Enter <code>v.overed.link:31313</code> (or <code>vd.overed.link:31313</code>) in the single <b>Host</b> field (host + port together), select it, and enter your <b>overed.link</b> callsign, password &amp; email token.</li>
                 <li><b>Per-Game Network Config (ACV &amp; ACVD):</b> Right-click <b>Armored Core V</b> (<code>BLUS30516 01.03</code> / <code>BLES01440</code> / <code>BLJS10150</code>) or <b>Armored Core: Verdict Day</b> (<code>BLUS31194 01.02</code> / <code>BLES01898</code> / <code>BLJM61014</code> / PSN digital) → <b>Create / Change Custom Configuration → Network</b>: set Network Status <b>Connected</b>, PSN Status <b>RPCN</b>, enable <b>UPnP</b>, DNS <code>8.8.8.8</code>, leave <b>IP/Hosts switches</b> empty, and click <b>Save custom configuration</b>. <i>(Enables Free Battle, Co-op, Friends, Hardcore leaderboards &amp; OveredV crossplay.)</i></li>
-                <li><b>ACV World Mode Only (Optional, requires ACV Unbound / loose files):</b>
-                  Download both files below. Drag &amp; drop <code>PATCH .YML</code> onto <b>Manage → Game Patches</b> → <b>Import</b> → check <b>OveredLink World Mode</b> under <code>BLUS30516 [01.03]</code> → <b>Save</b>. Then back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code> in your <b>ACV</b> game folder and replace it with <code>PUBLICKEY.PEM</code> below. <i>(No <code>sys_ps3_network.properties</code> edit needed; do not apply to ACVD.)</i></li>
+                <li><b>World Mode Setup (Optional, requires loose / unpacked game files):</b>
+                  Download the matching game&apos;s files below. Drag &amp; drop <code>PATCH .YML</code> onto <b>Manage → Game Patches</b> → <b>Import</b> → check the OveredLink World Mode patch → <b>Save</b>. Then back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code> in that game&apos;s folder and replace it with the matching <code>PUBLICKEY.PEM</code> below. <i>(No <code>sys_ps3_network.properties</code> edit needed.)</i></li>
               </ol>
 
               <div class="rpcn-note">
-                <b>RPCS3 NAT &amp; UPnP Limitation:</b> Stock RPCS3 only uses direct P2P UDP (<code>3658/udp</code>) with no built-in relay fallback (unlike OveredV's automatic relay). Make sure <b>UPnP</b> is enabled in ACV's custom Network config above. If your router lacks UPnP or sits behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers (same as official <code>np.rpcs3.net</code>) — connecting requires working UPnP, UDP <code>3658</code> port forwarding, or playing via <b>OveredV</b>.
+                <b>RPCS3 NAT &amp; UPnP Limitation:</b> Stock RPCS3 only uses direct P2P UDP (<code>3658/udp</code>) with no built-in relay fallback (unlike OveredV's automatic relay). Make sure <b>UPnP</b> is enabled in the game&apos;s custom Network config above. If your router lacks UPnP or sits behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers (same as official <code>np.rpcs3.net</code>) — connecting requires working UPnP, UDP <code>3658</code> port forwarding, or playing via <b>OveredV</b>.
               </div>
 
               <div class="dl-row">
-                <a class="btn-sm" href="/api/world/rpcs3-patch" download="overedlink_acv_world_patch.yml">PATCH .YML</a>
-                <a class="btn-sm" href="/api/world/pubkey" download="publickey.pem">PUBLICKEY.PEM</a>
+                <a id="dl-rpcs3-patch" class="btn-sm" href="/api/world/rpcs3-patch?title=acv" download="overedlink_acv_world_patch.yml">ACV PATCH .YML</a>
+                <a id="dl-rpcs3-pubkey" class="btn-sm" href="/api/world/pubkey?title=acv" download="publickey.pem">ACV PUBLICKEY</a>
+              </div>
+              <div class="dl-row" style="margin-top:6px">
+                <a id="dl-rpcs3-patch-acvd" class="btn-sm" href="/api/world/rpcs3-patch?title=acvd" download="overedlink_acvd_world_patch.yml">ACVD PATCH .YML</a>
+                <a id="dl-rpcs3-pubkey-acvd" class="btn-sm" href="/api/world/pubkey?title=acvd" download="publickey.pem">ACVD PUBLICKEY</a>
               </div>
 
               <div class="addr-list">
@@ -1777,8 +1781,12 @@
                   <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
                 </div>
                 <div class="addr-row">
-                  <span class="addr-l"><span class="addr-tag">WORLD</span><code>v.overed.link:50017</code></span>
+                  <span class="addr-l"><span class="addr-tag">ACV</span><code>v.overed.link:50017</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
+                </div>
+                <div class="addr-row">
+                  <span class="addr-l"><span class="addr-tag">ACVD</span><code>vd.overed.link:50011</code></span>
+                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011">COPY</button>
                 </div>
               </div>
             </div>

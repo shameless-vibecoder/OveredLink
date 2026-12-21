@@ -1,8 +1,8 @@
 # OveredLink
 
-Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](https://github.com/shameless-vibecoder/OveredV)** (*Armored Core V* `BETA` & *Armored Core: Verdict Day* `ALPHA` native PC port) and **RPCS3** crossplay (`overed.link` / `v.overed.link` / `vd.overed.link`) — with Verdict War World Mode planned for Phase M4 and long-term room for *Armored Core 4* / *For Answer*.
+Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](https://github.com/shameless-vibecoder/OveredV)** (*Armored Core V* `BETA` & *Armored Core: Verdict Day* `ALPHA` native PC port) and **RPCS3** crossplay (`overed.link` / `v.overed.link` / `vd.overed.link`), with long-term room for *Armored Core 4* / *For Answer*.
 
-**Zero external Go dependencies.** Single static binary (`overedlink`) using only the Go standard library, with an embedded web portal (`overed.link` UI), IP-private **Independent** relay, clean-room **ACVSV World Mode** server, optional localhost **SMTP-to-Resend** mail bridge, and AGPLv3 **RPCN** patch series.
+**Zero external Go dependencies.** Single static binary (`overedlink`) using only the Go standard library, with an embedded web portal (`overed.link` UI), IP-private **Independent** relay, clean-room **ACVSV World Mode** (`:50017/:50018`) & **ACVD Verdict War World Mode** (`:50011/:50012` + signed Regulation CDN) servers, optional localhost **SMTP-to-Resend** mail bridge, and AGPLv3 **RPCN** patch series.
 
 ---
 
@@ -12,6 +12,7 @@ Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](htt
 |---|---|---|
 | **Independent Relay (`psnr` + `OVRL`)** | `36100/tcp`, `36100/udp` | No-account, IP-private (`198.18.x.x`) Free Battle matchmaking & forced relay (`psnr`) for ACV & ACVD, plus ticket-authenticated `OVRL` UDP P2P relay fallback for NAT-restricted OVERED peers. |
 | **ACVSV World Server (`world`)** | `50017/tcp` (Gate), `50018/udp` (Game) | Clean-room *Armored Core V* World Mode: RSA-2048 OAEP/X9.31 Gate + cryptographic RPCN ECDSA (`secp224k1` / NIST) ticket verification → AES-128-CWC + FSDP UDP Game server, Teams/Rosters/Emblems/UGC, Mercenaries, Co-op/Battle Sessions, **Phase 3 Conquest / Territory War** (8 Areas / 24 persistent territory blocks, defense layouts, battle arbitration, headlines), coalesced atomic persistence, automated Seasons & World Boss rotation. |
+| **ACVD World Server (`world/acvd`)** | `50011/tcp` (Login+Auth), `50012/udp` (Game), `/regulation/*` | Clean-room *Armored Core: Verdict Day* Verdict War World Mode: multiplexed Login+Auth TCP Gate + RSA-2048 OAEP/X9.31 + RPCN ECDSA ticket verification → AES-128-CWC + 40-bit FSDP v2 UDP Game server, 3-Faction Verdict War (Sirius / Venide / Evergreen Family across 7 fronts), 8 Special Sortie Bosses, Teams & Co-op Sessions (`0x0320` typed pushes), UNAC Cloud, Mercenaries, Emblems, and on-the-fly RSA-2048 X9.31 + AES-128-CBC Regulation CDN (`/regulation/contents_101.bin`, `/regulation/regulation.bnd`). |
 | **Web Portal & Live Map (`web`)** | `127.0.0.1:36101/tcp` (behind Caddy TLS) | 2-panel folder-tabbed `overed.link` console: Live Tactical Pilot Map (`PILOTS`), 8-sector ACV Conquest Territory grid + Season/Bosses/Top Teams (`WORLD WAR`), multi-title `[ACV]`/`[ACVD]` Independent Lobbies & live RPCN ACV/ACVD Leaderboards (`LOBBIES`), unified Pilot Card / Login / Friends & Shareable Friend Links (`PILOT`), ACV & ACVD Connect Guide (`HOW TO CONNECT`), and Download (`DOWNLOAD`). |
 | **Dedicated RPCN (`RipleyTom/rpcn` + patch)** | `31313/tcp` (TLS), `3657/udp` | Runs the open-source RPCN server software on your own independent network (separate from the main public RPCS3 RPCN server) for persistent accounts, friends, Ranked Free Battle, ACVD Co-op & Hardcore Leaderboards, and OveredV ↔ RPCS3 crossplay (`rpcn-patches/`). |
 | **Admin TUI & CLI (`overedlink admin`)** | Local Unix socket (`0600`) or `127.0.0.1:36102` (Bearer) | Zero-dependency SSH-safe interactive terminal dashboard + scriptable CLI fallback (`--json`, `--dry-run`, `--yes`) for managing Independent rooms/pilots/bans, World seasons/bosses/teams/Conquest territories, backups, logs, and optional RPCN accounts. |
@@ -155,12 +156,11 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
      - **Bind address:** `0.0.0.0` (default)
      - Click **Save custom configuration**.
    - **RPCS3 NAT / UPnP reality:** Unlike OveredV (which automatically falls back to OveredLink's `OVRL` UDP relay when direct hole-punching fails), stock RPCS3 has no built-in relay/TURN protocol and relies solely on direct P2P UDP (`3658/udp`, same as official `np.rpcs3.net`). If your router has UPnP disabled or you are behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers unless at least one side has working UPnP or UDP `3658` port forwarding (or you play via OveredV).
-2. **OVERED — ACV World Mode Only (Teams, Conquest, Mercenaries, Bosses — Optional; DO NOT Apply to Verdict Day):**
-   - **Important:** `overedlink_acv_world_patch.yml` and `/api/world/pubkey` (`publickey.pem`) are strictly for **Armored Core V (`BLUS30516 v01.03`)** (`PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3`) with unpacked loose files (e.g. **ACV Unbound**). Do **not** import this patch or overwrite Verdict Day's `publickey.pem` — ACVD World Mode arrives in Phase M4.
-   - Download [`overedlink_acv_world_patch.yml`](rpcs3/overedlink_acv_world_patch.yml) (Patch v1.3, or `https://<host>/api/world/rpcs3-patch` for self-hosted servers; configure `-world-public-host` / `-world-public-port` when behind a proxy or NAT).
-   - Open RPCS3 → **Manage → Game Patches**, **drag and drop** `overedlink_acv_world_patch.yml` onto the Patch Manager window and click **Import** (do not overwrite `patches/imported_patch.yml` manually), expand **Armored Core V [BLUS30516]**, check **OveredLink World Mode**, and click **Save**.
-   - Download `publickey.pem` from `https://<host>/api/world/pubkey`, back up your original `PS3_GAME/USRDIR/system/publickey.pem` in your ACV game folder, and replace it with the downloaded `publickey.pem`. (No `sys_ps3_network.properties` edit is needed — the patch bypasses the retail disc `.properties` overlay cleanly.)
-   - Restart Armored Core V v01.03 in RPCS3 while signed into OveredLink RPCN (`v.overed.link:31313`) — World Mode connects directly to `<host>:50017`.
+2. **OVERED — World Mode (ACV & ACVD — Separate Keys per Game):**
+   - **Armored Core V (`BLUS30516 v01.03`):** Download `https://v.overed.link/api/world/rpcs3-patch?title=acv` (`overedlink_acv_world_patch.yml`, `PPU-0754b81a4ba2f4d0cc1ee0f9165284846ad445d3`) and `https://v.overed.link/api/world/pubkey?title=acv`. Import the patch in RPCS3 **Manage → Game Patches**, check **OveredLink World Mode**, and replace `PS3_GAME/USRDIR/system/publickey.pem` inside your **ACV** game folder (back up original first). Connects to `v.overed.link:50017`.
+   - **Armored Core: Verdict Day (`BLUS31194 v01.02`):** Download `https://vd.overed.link/api/world/rpcs3-patch?title=acvd` (`overedlink_acvd_world_patch.yml`, `PPU-546acba4dd056f495ece5908935cc84a5b1b17ae`) and `https://vd.overed.link/api/world/pubkey?title=acvd`. Import the patch in RPCS3 **Manage → Game Patches**, check **OveredLink ACVD World Mode**, and replace `PS3_GAME/USRDIR/system/publickey.pem` inside your **ACVD** game folder (back up original first). Connects to `vd.overed.link:50011` and fetches RSA-2048 signed regulations from `http://vd.overed.link/regulation/contents_101.bin`.
+   - **Important:** Never mix ACV and ACVD `publickey.pem` files — each game has its own isolated RSA-2048 keypair (`world-keys/` vs `world-acvd-keys/`).
+   - **Self-Hosting ACVD Regulation CDN:** OveredLink ships zero copyrighted regulation files. Copy your legally-extracted `regulation.bnd` (or retail `REGU.DAT`) to `<data-dir>/world-acvd/regulation.bnd` (or pass `-acvd-world-regulation`) and start with `-acvd-world`. OveredLink parses `serversystemparam.bin` and signs `/regulation/contents_101.bin` and `/regulation/regulation.bnd` on-the-fly with `world-acvd-keys/PrivateKey.pem`.
 3. **Independent Mode (`v.overed.link:36100`):**
    - **OveredV-only.** RPCS3's `PSN Status` only supports `RPCN` (not OveredV's no-account `psnr` forced-relay protocol). To crossplay between RPCS3 and OveredV, use **OVERED** above.
 
@@ -213,8 +213,9 @@ go test -v -race ./...
 
 ---
 
-## Licensing
+## Licensing & Acknowledgements
 
 - Go server, Web UI, Mail Bridge, and Discord bot: **MIT** (`LICENSE`).
 - `rpcn-patches/` against `RipleyTom/rpcn`: **AGPL-3.0** (`THIRD_PARTY_NOTICES.md`).
 - Zero copyrighted game bytes, disc files, or private keys are included.
+- **ACVD Protocol Research Credit:** OveredLink's clean-room Go ACVD server (`internal/world/acvd/`) was implemented independently from retail `BLUS31194 v01.02` binary analysis, with appreciation for the community protocol documentation & reverse-engineering notes shared by [RPCN-ACVD-Community-Server](https://github.com/bottleofrumster/RPCN-ACVD-Community-Server) (no third-party source code or assets were copied).
