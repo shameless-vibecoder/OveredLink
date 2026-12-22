@@ -895,14 +895,6 @@ function renderMapTooltip(hit, isPinned) {
     hd.append(code, rightWrap);
     title.textContent = r.names.join(' + ') || 'Region unknown';
     tt.append(hd, title);
-    for (const g of r.groups) {
-      const overed = g.mode === 'overed';
-      const game = g.title ? g.title.toUpperCase() : 'Game unknown';
-      addRow(`${overed ? 'Overed' : 'Independent'} · ${game}`, String(g.count), overed ? '#ff8a2a' : '#3bc8ff');
-    }
-    if (r.groups.some(g => !g.title)) addRow('No flare', 'Game not reported');
-    if (r.open_rooms) addRow('Independent lobbies', String(r.open_rooms), '#54d4f7');
-    if (r.in_match) addRow('Independent pilots in matches', String(r.in_match), '#ff5a36');
   }
 
   for (const b of hit.bosses || []) {
