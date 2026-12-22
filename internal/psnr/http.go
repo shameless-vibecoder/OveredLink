@@ -238,6 +238,8 @@ type regionStatus struct {
 	OveredPilots      int `json:"overed_pilots"`
 	UnrankedPilots    int `json:"unranked_pilots"`
 	IndependentPilots int `json:"independent_pilots"`
+	ACVPilots         int `json:"acv_pilots,omitempty"`
+	ACVDPilots        int `json:"acvd_pilots,omitempty"`
 	OpenRooms         int `json:"open_rooms"`
 	InMatch           int `json:"in_match"`
 }
@@ -467,6 +469,19 @@ func (s *Server) snapshotStatsForTitle(title string) stats {
 	return st
 }
 
+func isACVDTitleString(title string) bool {
+	low := strings.ToLower(strings.TrimSpace(title))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "31194") ||
+		strings.Contains(low, "01898") ||
+		strings.Contains(low, "61014") ||
+		strings.Contains(low, "04591") ||
+		strings.Contains(low, "acvd") ||
+		strings.Contains(low, "verdict")
+}
+
 func (s *Server) snapshotMap() mapStatus {
 	overedPeers := s.fetchRPCNPeers()
 	s.mu.Lock()
@@ -480,6 +495,11 @@ func (s *Server) snapshotMap() mapStatus {
 		regions[c.region].Pilots++
 		regions[c.region].UnrankedPilots++
 		regions[c.region].IndependentPilots++
+		if isACVDTitleString(c.title) {
+			regions[c.region].ACVDPilots++
+		} else {
+			regions[c.region].ACVPilots++
+		}
 	}
 	for _, r := range s.rooms {
 		owner := r.members[r.owner]

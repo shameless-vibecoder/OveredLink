@@ -329,6 +329,70 @@
     pointer-events:none;
   }
   .map-hud-top b{color:var(--fg);font-weight:700}
+  .map-tooltip{
+    position:absolute;
+    z-index:5;
+    display:none;
+    min-width:210px;
+    max-width:290px;
+    padding:9px 11px;
+    background:rgba(7,12,18,.94);
+    border:1px solid #2e5366;
+    box-shadow:0 6px 22px rgba(0,0,0,.65);
+    font:11px/1.38 var(--mono);
+    color:var(--fg);
+    pointer-events:none;
+  }
+  .map-tooltip.show{display:block}
+  .map-tt-hd{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+    padding-bottom:5px;
+    margin-bottom:6px;
+    border-bottom:1px solid var(--line-sub);
+  }
+  .map-tt-code{font-size:10px;letter-spacing:.1em;color:var(--muted)}
+  .map-tt-badge{
+    font-size:9.5px;
+    letter-spacing:.08em;
+    padding:1px 5px;
+    border:1px solid currentColor;
+    font-weight:700;
+  }
+  .map-tt-title{font-size:12.5px;font-weight:700;color:#fff;margin-bottom:4px}
+  .map-tt-row{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:10.5px;margin-top:2px}
+  .map-tt-row b{color:var(--fg);font-weight:700}
+  .map-tt-boss{
+    margin-top:6px;
+    padding:4px 6px;
+    background:rgba(255,68,68,.12);
+    border-left:2px solid #ff4d4d;
+    color:#ffd2d2;
+    font-size:10px;
+  }
+  .map-tt-blocks{display:flex;gap:4px;margin-top:6px}
+  .map-tt-blk{
+    flex:1;
+    padding:2px 4px;
+    border:1px solid var(--line-sub);
+    background:rgba(16,30,40,.6);
+    font-size:9.5px;
+    color:var(--muted);
+    text-align:center;
+  }
+  .map-tt-blk.owned{border-color:rgba(255,138,42,.55);color:#ffd8a8}
+  .lg-flare-w,.lg-flare-r,.lg-boss{
+    display:inline-block;
+    margin-right:5px;
+    vertical-align:middle;
+    font-style:normal;
+    font-weight:700;
+  }
+  .lg-flare-w{color:#ffffff;text-shadow:0 0 6px rgba(255,255,255,.95)}
+  .lg-flare-r{color:#ff4545;text-shadow:0 0 6px rgba(255,60,60,.95)}
+  .lg-boss{color:#ff5252;font-size:10px}
   .map-hud-bot{
     position:relative;
     z-index:3;
@@ -1434,19 +1498,21 @@
         <!-- Left Pane 1: Global Radar Map -->
         <div id="lpane-pilots" class="fpanel-pane active" role="tabpanel" aria-labelledby="ltab-pilots">
           <div class="map-stage" id="map-stage">
-            <canvas id="map" width="1280" height="640" aria-label="Global pilot density map"></canvas>
+            <canvas id="map" width="1280" height="640" aria-label="Verdict War and Armored Core V tactical radar map"></canvas>
             <div class="map-hud-top">
               <span id="dot" class="dot"></span>
               <b id="status">CONNECTING...</b>
               <span id="net-meta">SYNCING</span>
             </div>
+            <div id="map-tooltip" class="map-tooltip" role="tooltip" aria-hidden="true"></div>
           </div>
           <div class="map-hud-bot">
             <div class="legend">
               <span><i class="lg-or"></i>OVERED</span>
               <span><i class="lg-cy"></i>INDEPENDENT</span>
-              <span><i class="lg-ring"></i>LOBBY</span>
-              <span><span class="lg-cross">+</span>SORTIE</span>
+              <span><span class="lg-flare-w">✦</span>ACV FLARE</span>
+              <span><span class="lg-flare-r">✦</span>ACVD FLARE</span>
+              <span><span class="lg-boss">◆</span>BOSS</span>
             </div>
             <div id="regions" class="sectors-readout">Checking sectors...</div>
           </div>

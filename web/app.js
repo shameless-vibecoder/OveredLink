@@ -19,6 +19,13 @@ let worldData = { enabled: false };
 let worldSyncedOnce = false;
 let worldLastSyncAt = null;
 let territoriesData = null;
+let acvWorldData = null;
+let acvTerrData = null;
+let vdWorldData = null;
+let vdTerrData = null;
+let mapHitTargets = [];
+let hoveredTarget = null;
+let pointerPos = null;
 let currentAcct = null;
 let portalEnabled = true;
 let lastSyncAt = null;
@@ -422,12 +429,311 @@ if (typeof ResizeObserver !== 'undefined' && stage) {
   window.addEventListener('resize', renderBase);
 }
 
+const VD_FRONT_DEFAULTS = [
+  { id: 1, code: 'FRONT-01', short: 'F-01', name: 'North Frontier', defaultFaction: 1, lon: 78, lat: 60 },
+  { id: 2, code: 'FRONT-02', short: 'F-02', name: 'Far East',       defaultFaction: 1, lon: 132, lat: 37 },
+  { id: 3, code: 'FRONT-03', short: 'F-03', name: 'Middle East',    defaultFaction: 2, lon: 48, lat: 26 },
+  { id: 4, code: 'FRONT-04', short: 'F-04', name: 'South Frontier', defaultFaction: 2, lon: 24, lat: -22 },
+  { id: 5, code: 'FRONT-05', short: 'F-05', name: 'Mid-Continent',  defaultFaction: 3, lon: 16, lat: 49 },
+  { id: 6, code: 'FRONT-06', short: 'F-06', name: 'South Islands',  defaultFaction: 3, lon: 134, lat: -23 },
+  { id: 7, code: 'FRONT-07', short: 'F-07', name: 'New Frontier',   defaultFaction: 2, lon: -98, lat: 40 }
+];
+const ACV_CITY_DEFAULTS = [
+  { id: 1, code: 'SEC-01', short: 'S1', name: 'Mining Sector',      x: 0.16, y: 0.30 },
+  { id: 2, code: 'SEC-02', short: 'S2', name: 'Huge Canyon',        x: 0.39, y: 0.25 },
+  { id: 3, code: 'SEC-03', short: 'S3', name: 'Abandoned City',     x: 0.62, y: 0.30 },
+  { id: 4, code: 'SEC-04', short: 'S4', name: 'Alpine Base',        x: 0.84, y: 0.32 },
+  { id: 5, code: 'SEC-05', short: 'S5', name: 'Executive Sector',   x: 0.18, y: 0.72 },
+  { id: 6, code: 'SEC-06', short: 'S6', name: 'Abandoned Facility', x: 0.41, y: 0.75 },
+  { id: 7, code: 'SEC-07', short: 'S7', name: 'Marine Facility',    x: 0.63, y: 0.72 },
+  { id: 8, code: 'SEC-08', short: 'S8', name: 'Urban Area',         x: 0.84, y: 0.74 }
+];
+function vdFactionPalette(fid) {
+  if (fid === 1) return { name: 'Sirius Corporation', hex: '#ff5a36', rgb: '255,90,54' };
+  if (fid === 2) return { name: 'Venide',             hex: '#38b6ff', rgb: '56,182,255' };
+  if (fid === 3) return { name: 'Evergreen Family',   hex: '#4cd97b', rgb: '76,217,123' };
+  return { name: 'Unaligned', hex: '#6f99ab', rgb: '111,153,171' };
+}
+function drawHexPath(c, cx, cy, rx, ry) {
+  c.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i - Math.PI / 6;
+    const px = cx + Math.cos(a) * rx;
+    const py = cy + Math.sin(a) * ry;
+    i ? c.lineTo(px, py) : c.moveTo(px, py);
+  }
+  c.closePath();
+}
+function drawBossMarker(c, x, y, now, colorHex, colorRgb) {
+  const pulse = reduced ? 0.35 : ((now * 0.0012) % 1);
+  c.save();
+  c.strokeStyle = `rgba(${colorRgb},${(1 - pulse) * 0.8})`;
+  c.lineWidth = 1.25;
+  c.beginPath();
+  c.arc(x, y, 5 + pulse * 11, 0, Math.PI * 2);
+  c.stroke();
+
+  c.fillStyle = colorHex;
+  c.strokeStyle = '#ffffff';
+  c.lineWidth = 1.1;
+  c.beginPath();
+  c.moveTo(x, y - 5.5);
+  c.lineTo(x + 5.5, y);
+  c.lineTo(x, y + 5.5);
+  c.lineTo(x - 5.5, y);
+  c.closePath();
+  c.fill();
+  c.stroke();
+  c.restore();
+}
+function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
+  const isOvered = mode === 'overed';
+  const isVD = title === 'acvd';
+  const dotHex = isOvered ? '#ff8a2a' : '#3bc8ff';
+  const coreHex = isOvered ? '#fff2c4' : '#e6fbff';
+  const haloRgb = isOvered ? '255,138,42' : '59,200,255';
+  const flareRgb = isVD ? '255,62,62' : '255,255,255';
+  const twinkle = reduced ? 1 : (0.92 + 0.10 * Math.sin(now * 0.0045 + x * 0.13 + y * 0.07));
+  const fH = (dotR * 4.4 + 8) * twinkle;
+  const fV = (dotR * 2.4 + 4) * twinkle;
+  const fD = (dotR * 1.5 + 2) * twinkle;
+
+  // Soft radial bloom
+  const halo = c.createRadialGradient(x, y, 0.5, x, y, dotR * 3.0);
+  halo.addColorStop(0, `rgba(${haloRgb},0.82)`);
+  halo.addColorStop(0.45, `rgba(${haloRgb},0.26)`);
+  halo.addColorStop(1, `rgba(${haloRgb},0)`);
+  c.fillStyle = halo;
+  c.beginPath();
+  c.arc(x, y, dotR * 3.0, 0, Math.PI * 2);
+  c.fill();
+
+  // Anamorphic light flares (white = ACV, red = ACVD)
+  c.save();
+  const hg = c.createLinearGradient(x - fH, y, x + fH, y);
+  hg.addColorStop(0, `rgba(${flareRgb},0)`);
+  hg.addColorStop(0.35, `rgba(${flareRgb},0.42)`);
+  hg.addColorStop(0.5, `rgba(${flareRgb},0.96)`);
+  hg.addColorStop(0.65, `rgba(${flareRgb},0.42)`);
+  hg.addColorStop(1, `rgba(${flareRgb},0)`);
+  c.strokeStyle = hg;
+  c.lineWidth = Math.max(1.4, dotR * 0.34);
+  c.beginPath();
+  c.moveTo(x - fH, y);
+  c.lineTo(x + fH, y);
+  c.stroke();
+
+  const vg = c.createLinearGradient(x, y - fV, x, y + fV);
+  vg.addColorStop(0, `rgba(${flareRgb},0)`);
+  vg.addColorStop(0.5, `rgba(${flareRgb},0.88)`);
+  vg.addColorStop(1, `rgba(${flareRgb},0)`);
+  c.strokeStyle = vg;
+  c.lineWidth = Math.max(1.1, dotR * 0.24);
+  c.beginPath();
+  c.moveTo(x, y - fV);
+  c.lineTo(x, y + fV);
+  c.stroke();
+
+  c.strokeStyle = `rgba(${flareRgb},0.42)`;
+  c.lineWidth = 0.9;
+  c.beginPath();
+  c.moveTo(x - fD, y - fD); c.lineTo(x + fD, y + fD);
+  c.moveTo(x - fD, y + fD); c.lineTo(x + fD, y - fD);
+  c.stroke();
+  c.restore();
+
+  // Bright dot + hot inner core
+  c.fillStyle = dotHex;
+  c.beginPath();
+  c.arc(x, y, dotR, 0, Math.PI * 2);
+  c.fill();
+
+  c.fillStyle = coreHex;
+  c.beginPath();
+  c.arc(x, y, Math.max(1.8, dotR * 0.48), 0, Math.PI * 2);
+  c.fill();
+}
+
+function getCityInsetRect() {
+  const [pcx, pcy] = xy(-142, -18);
+  const w = Math.max(166, Math.min(264, Math.round(mapW * 0.27)));
+  const h = Math.max(106, Math.min(164, Math.round(mapH * 0.37)));
+  const x = Math.max(mapX0 + 8, Math.min(cssW - w - 10, Math.round(pcx - w * 0.48)));
+  const y = Math.max(mapY0 + 34, Math.min(cssH - h - 10, Math.round(pcy - h * 0.50)));
+  return { x, y, w, h };
+}
+
+function renderMapTooltip(hit) {
+  const tt = $('map-tooltip');
+  if (!tt) return;
+  if (!hit || !pointerPos) {
+    tt.classList.remove('show');
+    tt.setAttribute('aria-hidden', 'true');
+    return;
+  }
+  tt.replaceChildren();
+  const hd = document.createElement('div');
+  hd.className = 'map-tt-hd';
+  const code = document.createElement('span');
+  code.className = 'map-tt-code';
+  const badge = document.createElement('span');
+  badge.className = 'map-tt-badge';
+
+  const title = document.createElement('div');
+  title.className = 'map-tt-title';
+
+  const addRow = (k, v, valColor) => {
+    const row = document.createElement('div');
+    row.className = 'map-tt-row';
+    const sk = document.createElement('span'); sk.textContent = k;
+    const sv = document.createElement('b'); sv.textContent = v;
+    if (valColor) sv.style.color = valColor;
+    row.append(sk, sv);
+    tt.append(row);
+  };
+
+  if (hit.kind === 'vd') {
+    const a = hit.area;
+    const pal = vdFactionPalette(a.controlling_faction || a.defaultFaction || 0);
+    code.textContent = `${a.code || ('FRONT-0' + a.id)} · ACVD VERDICT WAR`;
+    badge.textContent = (a.faction_name || pal.name).toUpperCase();
+    badge.style.color = pal.hex;
+    hd.append(code, badge);
+    title.textContent = a.name || `Front ${a.id}`;
+    tt.append(hd, title);
+    const pwr = a.power != null ? a.power : 0;
+    addRow('Frontline Power', `${pwr} / 2000`, pal.hex);
+    addRow('Bases / Cities', String(a.cities || 8));
+    if (vdWorldData && vdWorldData.season && vdWorldData.season.number) {
+      addRow('Season', `S${vdWorldData.season.number}${vdWorldData.regulation_version ? ' · Reg v' + vdWorldData.regulation_version : ''}`);
+    }
+    if (hit.bosses && hit.bosses.length) {
+      for (const b of hit.bosses) {
+        const bx = document.createElement('div');
+        bx.className = 'map-tt-boss';
+        const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
+        bx.textContent = `◆ ACTIVE BOSS: ${b.name}${cd}`;
+        tt.append(bx);
+      }
+    }
+  } else if (hit.kind === 'acv') {
+    const a = hit.area;
+    code.textContent = `${a.code || ('SEC-0' + a.id)} · THE CITY (ACV)`;
+    badge.textContent = hit.isFlashpoint ? 'FLASHPOINT' : (a.contested ? 'CONTESTED' : (a.claimed_blocks > 0 ? 'CLAIMED' : 'OPEN'));
+    badge.style.color = hit.isFlashpoint ? '#54d4f7' : (a.contested ? '#ff5a36' : (a.claimed_blocks > 0 ? '#ff8a2a' : '#8aa2b2'));
+    hd.append(code, badge);
+    title.textContent = a.name || `Sector ${a.id}`;
+    tt.append(hd, title);
+    addRow('Claimed Blocks', `${a.claimed_blocks || 0} / ${a.total_blocks || 3}`, '#ff8a2a');
+    addRow('Control', a.leader_team ? (a.leader_team + (a.leader_tag ? ` [${a.leader_tag}]` : '')) : 'Unclaimed');
+    const blocks = Array.isArray(a.blocks) ? a.blocks : [];
+    if (blocks.length) {
+      const brow = document.createElement('div');
+      brow.className = 'map-tt-blocks';
+      for (const blk of blocks) {
+        const bc = document.createElement('div');
+        bc.className = 'map-tt-blk' + (blk.owner_team ? ' owned' : '');
+        bc.textContent = blk.owner_team ? `${blk.owner_tag || blk.owner_team.slice(0, 6)} ${blk.durability || 0}%` : 'FREE';
+        brow.append(bc);
+      }
+      tt.append(brow);
+    }
+    if (hit.bosses && hit.bosses.length) {
+      for (const b of hit.bosses) {
+        const bx = document.createElement('div');
+        bx.className = 'map-tt-boss';
+        const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
+        bx.textContent = `◆ ACTIVE BOSS: ${b.name}${cd}`;
+        tt.append(bx);
+      }
+    }
+  } else if (hit.kind === 'pilot') {
+    const r = hit.region;
+    code.textContent = 'LIVE RADAR CONTACT';
+    badge.textContent = `${r.pilots || 0} PILOT${(r.pilots || 0) === 1 ? '' : 'S'}`;
+    badge.style.color = '#ff8a2a';
+    hd.append(code, badge);
+    title.textContent = r.region || 'Active Sector';
+    tt.append(hd, title);
+    const overed = r.overed_pilots || 0;
+    const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
+    addRow('Overed (Orange)', String(overed), '#ff8a2a');
+    addRow('Independent (Blue)', String(indep), '#3bc8ff');
+    if ((r.acv_pilots || 0) > 0 || (r.acvd_pilots || 0) > 0) {
+      addRow('ACV (White) / ACVD (Red)', `${r.acv_pilots || 0} / ${r.acvd_pilots || 0}`);
+    }
+    if (r.open_rooms) addRow('Open Lobbies', String(r.open_rooms), '#54d4f7');
+    if (r.in_match) addRow('Active Sorties', String(r.in_match), '#ff5a36');
+  }
+
+  tt.classList.add('show');
+  tt.setAttribute('aria-hidden', 'false');
+  const tw = tt.offsetWidth || 230;
+  const th = tt.offsetHeight || 110;
+  let tx = pointerPos.x + 14;
+  let ty = pointerPos.y + 14;
+  if (tx + tw > cssW - 8) tx = Math.max(8, pointerPos.x - tw - 14);
+  if (ty + th > cssH - 8) ty = Math.max(8, pointerPos.y - th - 14);
+  tt.style.left = tx + 'px';
+  tt.style.top = ty + 'px';
+}
+
+function updateHoverFromPointer() {
+  if (!pointerPos || activeLeftTab !== 'pilots') {
+    hoveredTarget = null;
+    renderMapTooltip(null);
+    if (canvas) canvas.style.cursor = 'default';
+    return;
+  }
+  const { x, y } = pointerPos;
+  let found = null;
+  // Priority: ACV City sectors -> Pilot dots -> VD Verdict War fronts
+  for (const t of mapHitTargets) {
+    if (t.kind === 'acv' && Math.hypot(x - t.x, y - t.y) <= t.r) { found = t; break; }
+  }
+  if (!found) {
+    for (const t of mapHitTargets) {
+      if (t.kind === 'pilot' && Math.hypot(x - t.x, y - t.y) <= t.r) { found = t; break; }
+    }
+  }
+  if (!found) {
+    for (const t of mapHitTargets) {
+      if (t.kind === 'vd') {
+        const dx = (x - t.x) / (t.rx || t.r);
+        const dy = (y - t.y) / (t.ry || t.r);
+        if (dx * dx + dy * dy <= 1.0) { found = t; break; }
+      }
+    }
+  }
+  hoveredTarget = found;
+  if (canvas) canvas.style.cursor = found ? 'pointer' : 'default';
+  renderMapTooltip(found);
+}
+
+if (canvas) {
+  canvas.addEventListener('mousemove', e => {
+    const rect = canvas.getBoundingClientRect();
+    pointerPos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    updateHoverFromPointer();
+    if (reduced) drawFrame(performance.now());
+  });
+  canvas.addEventListener('mouseleave', () => {
+    pointerPos = null;
+    hoveredTarget = null;
+    renderMapTooltip(null);
+    canvas.style.cursor = 'default';
+    if (reduced) drawFrame(performance.now());
+  });
+}
+
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function drawFrame(now) {
   if (activeLeftTab !== 'pilots') return;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(bg, 0, 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  mapHitTargets = [];
 
   if (!reduced) {
     const sx = (now * 0.042) % cssW;
@@ -439,85 +745,242 @@ function drawFrame(now) {
     ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, cssH); ctx.stroke();
   }
 
-  const regions = Array.isArray(data.regions) ? data.regions : [];
-  if (!regions.length) {
-    ctx.fillStyle = 'rgba(130,153,168,0.6)';
-    ctx.font = '11px ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('NO ACTIVE CONTACTS', cssW / 2, cssH / 2 + 4);
-    ctx.textAlign = 'left';
+  // 1. Overlay ACVD Verdict War 7-Front Zones & Bosses across continents
+  const vdAreasById = new Map();
+  if (vdTerrData && Array.isArray(vdTerrData.areas)) {
+    for (const a of vdTerrData.areas) vdAreasById.set(a.id, a);
+  }
+  const vdBosses = (vdWorldData && vdWorldData.publish_bosses !== false && Array.isArray(vdWorldData.active_bosses))
+    ? vdWorldData.active_bosses : [];
+  const vdBossByArea = new Map();
+  for (const b of vdBosses) {
+    const aid = b.area_id || 1;
+    if (!vdBossByArea.has(aid)) vdBossByArea.set(aid, []);
+    vdBossByArea.get(aid).push(b);
   }
 
-  const placedLabels = [];
+  const hexRx = Math.max(22, Math.min(44, mapW * 0.044));
+  const hexRy = Math.max(16, Math.min(30, mapH * 0.068));
+
+  for (const def of VD_FRONT_DEFAULTS) {
+    const live = vdAreasById.get(def.id) || {};
+    const area = Object.assign({}, def, live);
+    const [fx, fy] = xy(def.lon, def.lat);
+    const fid = area.controlling_faction != null ? area.controlling_faction : def.defaultFaction;
+    const pal = vdFactionPalette(fid);
+    const isHov = !!(hoveredTarget && hoveredTarget.kind === 'vd' && hoveredTarget.id === def.id);
+    const bosses = vdBossByArea.get(def.id) || [];
+
+    drawHexPath(ctx, fx, fy, hexRx, hexRy);
+    ctx.fillStyle = `rgba(${pal.rgb},${isHov ? 0.28 : 0.13})`;
+    ctx.fill();
+    ctx.strokeStyle = isHov ? '#ffffff' : `rgba(${pal.rgb},0.72)`;
+    ctx.lineWidth = isHov ? 1.8 : 1.1;
+    ctx.stroke();
+
+    // Front code & compact power bar
+    ctx.font = 'bold 9.5px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = isHov ? '#ffffff' : pal.hex;
+    ctx.fillText(def.short, fx, fy - 1);
+    const pwrFrac = Math.max(0, Math.min(1, (area.power || 0) / 2000));
+    const bw = Math.min(28, hexRx * 1.1);
+    ctx.fillStyle = 'rgba(6,10,15,0.72)';
+    ctx.fillRect(fx - bw / 2, fy + 4, bw, 3);
+    ctx.fillStyle = pal.hex;
+    ctx.fillRect(fx - bw / 2, fy + 4, Math.max(2, bw * pwrFrac), 3);
+    ctx.textAlign = 'left';
+
+    if (bosses.length) {
+      drawBossMarker(ctx, fx + hexRx * 0.62, fy - hexRy * 0.52, now, '#ff3b3b', '255,59,59');
+    }
+
+    mapHitTargets.push({
+      kind: 'vd',
+      id: def.id,
+      x: fx,
+      y: fy,
+      rx: hexRx + 4,
+      ry: hexRy + 4,
+      area,
+      bosses
+    });
+  }
+
+  // 2. Overlay Inlaid "THE CITY // ACV" Tactical Map in the Pacific Ocean
+  const cb = getCityInsetRect();
+  ctx.save();
+  ctx.fillStyle = 'rgba(5,10,16,0.90)';
+  ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
+
+  // Subtle urban grid inside The City inset
+  ctx.strokeStyle = 'rgba(59,125,143,0.18)';
+  ctx.lineWidth = 1;
+  for (let gx = cb.x + 20; gx < cb.x + cb.w; gx += 20) {
+    ctx.beginPath(); ctx.moveTo(gx, cb.y + 16); ctx.lineTo(gx, cb.y + cb.h); ctx.stroke();
+  }
+  for (let gy = cb.y + 32; gy < cb.y + cb.h; gy += 18) {
+    ctx.beginPath(); ctx.moveTo(cb.x, gy); ctx.lineTo(cb.x + cb.w, gy); ctx.stroke();
+  }
+  // Concentric megacity silhouette ring
+  ctx.strokeStyle = 'rgba(255,138,42,0.18)';
+  ctx.beginPath();
+  ctx.ellipse(cb.x + cb.w * 0.5, cb.y + 16 + (cb.h - 16) * 0.5, cb.w * 0.36, (cb.h - 22) * 0.36, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Outer border & tactical corner brackets
+  ctx.strokeStyle = 'rgba(59,125,143,0.65)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
+  const br = 8;
+  ctx.strokeStyle = '#ff8a2a';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(cb.x, cb.y + br); ctx.lineTo(cb.x, cb.y); ctx.lineTo(cb.x + br, cb.y);
+  ctx.moveTo(cb.x + cb.w - br, cb.y); ctx.lineTo(cb.x + cb.w, cb.y); ctx.lineTo(cb.x + cb.w, cb.y + br);
+  ctx.moveTo(cb.x, cb.y + cb.h - br); ctx.lineTo(cb.x, cb.y + cb.h); ctx.lineTo(cb.x + br, cb.y + cb.h);
+  ctx.moveTo(cb.x + cb.w - br, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h - br);
+  ctx.stroke();
+
+  // Inset Header
+  ctx.fillStyle = 'rgba(255,138,42,0.12)';
+  ctx.fillRect(cb.x + 1, cb.y + 1, cb.w - 2, 16);
+  ctx.fillStyle = '#ff8a2a';
+  ctx.font = 'bold 9.5px ui-monospace, monospace';
+  ctx.fillText('THE CITY // ACV', cb.x + 7, cb.y + 12);
+  const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
+  const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
+  ctx.fillStyle = '#9bb8c7';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${acvClaimed}/${acvTotal}`, cb.x + cb.w - 7, cb.y + 12);
+  ctx.textAlign = 'left';
+
+  const acvAreasById = new Map();
+  if (acvTerrData && Array.isArray(acvTerrData.areas)) {
+    for (const a of acvTerrData.areas) acvAreasById.set(a.id, a);
+  }
+  const acvFp = acvWorldData && acvWorldData.flashpoint ? acvWorldData.flashpoint : null;
+  const acvBosses = (acvWorldData && acvWorldData.publish_bosses !== false && Array.isArray(acvWorldData.active_bosses))
+    ? acvWorldData.active_bosses : [];
+  const acvBossByArea = new Map();
+  for (const b of acvBosses) {
+    const aid = b.area_id || (acvFp && acvFp.area_id) || 1;
+    if (!acvBossByArea.has(aid)) acvBossByArea.set(aid, []);
+    acvBossByArea.get(aid).push(b);
+  }
+
+  const innerTop = cb.y + 18;
+  const innerH = cb.h - 22;
+  const nodeR = Math.max(10, Math.min(14, cb.w * 0.056));
+
+  for (const def of ACV_CITY_DEFAULTS) {
+    const live = acvAreasById.get(def.id) || {};
+    const area = Object.assign({}, def, live);
+    const sx = cb.x + def.x * cb.w;
+    const sy = innerTop + def.y * innerH;
+    const isFp = !!(acvFp && !acvFp.finale_active && acvFp.area_id === def.id);
+    const isHov = !!(hoveredTarget && hoveredTarget.kind === 'acv' && hoveredTarget.id === def.id);
+    const claimed = area.claimed_blocks || 0;
+    const bosses = acvBossByArea.get(def.id) || [];
+
+    const colHex = area.contested ? '#ff5a36' : (isFp ? '#54d4f7' : (claimed > 0 ? '#ff8a2a' : '#5f8799'));
+    const colRgb = area.contested ? '255,90,54' : (isFp ? '84,212,247' : (claimed > 0 ? '255,138,42' : '95,135,153'));
+
+    drawHexPath(ctx, sx, sy, nodeR, nodeR * 0.88);
+    ctx.fillStyle = `rgba(${colRgb},${isHov ? 0.36 : 0.16})`;
+    ctx.fill();
+    ctx.strokeStyle = isHov ? '#ffffff' : colHex;
+    ctx.lineWidth = isHov ? 1.7 : 1.1;
+    ctx.stroke();
+
+    ctx.fillStyle = isHov ? '#ffffff' : '#e6eff4';
+    ctx.font = 'bold 8.5px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(def.short, sx, sy + 2.5);
+    ctx.textAlign = 'left';
+
+    // 3 mini block pips below sector node
+    for (let p = 0; p < 3; p++) {
+      ctx.fillStyle = p < claimed ? '#ff8a2a' : 'rgba(130,153,168,0.28)';
+      ctx.fillRect(sx - 6.5 + p * 5, sy + nodeR * 0.92, 3.5, 2.5);
+    }
+
+    if (bosses.length) {
+      drawBossMarker(ctx, sx + nodeR * 0.72, sy - nodeR * 0.65, now, '#ffd24d', '255,210,77');
+    }
+
+    mapHitTargets.push({
+      kind: 'acv',
+      id: def.id,
+      x: sx,
+      y: sy,
+      r: nodeR + 4,
+      area,
+      isFlashpoint: isFp,
+      bosses
+    });
+  }
+  ctx.restore();
+
+  // 3. Pilots — Bright Dots (Orange=Overed, Blue=Independent) + Light Flares (White=V, Red=VD)
+  const regions = Array.isArray(data.regions) ? data.regions : [];
+  const vdOnline = (vdWorldData && vdWorldData.online_pilots) || 0;
+  const acvOnline = (acvWorldData && acvWorldData.online_pilots) || 0;
+
   for (const r of regions) {
     const [x, y] = xy(r.lon, r.lat);
     const total = r.pilots || 0;
     const overed = r.overed_pilots || 0;
     const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-    const mixed = overed > 0 && indep > 0;
-    const dotR = 4.5 + Math.min(7.5, Math.sqrt(Math.max(1, total)) * 1.6);
+    const dotR = 3.8 + Math.min(5.2, Math.sqrt(Math.max(1, total)) * 1.15);
 
-    const halo = ctx.createRadialGradient(x, y, 1, x, y, dotR * 2.6);
-    if (mixed) {
-      halo.addColorStop(0, 'rgba(255,176,72,0.55)');
-      halo.addColorStop(0.5, 'rgba(84,212,247,0.28)');
-      halo.addColorStop(1, 'rgba(84,212,247,0)');
-    } else if (overed > 0) {
-      halo.addColorStop(0, 'rgba(255,168,64,0.8)');
-      halo.addColorStop(0.45, 'rgba(255,138,42,0.28)');
-      halo.addColorStop(1, 'rgba(255,138,42,0)');
+    // Determine V vs VD flare title for this contact
+    const hasExplicitTitle = ((r.acv_pilots || 0) > 0 || (r.acvd_pilots || 0) > 0);
+    const hasVD = hasExplicitTitle ? (r.acvd_pilots || 0) > 0 : (vdOnline > 0);
+    const hasV = hasExplicitTitle ? (r.acv_pilots || 0) > 0 : (acvOnline > 0 || !hasVD);
+
+    const pins = [];
+    if (overed > 0 && indep > 0) {
+      pins.push({ dx: -6, dy: -2, mode: 'overed', title: hasVD && !hasV ? 'acvd' : 'acv' });
+      pins.push({ dx: 6, dy: 2, mode: 'independent', title: hasVD ? 'acvd' : 'acv' });
     } else {
-      halo.addColorStop(0, 'rgba(118,232,255,0.8)');
-      halo.addColorStop(0.45, 'rgba(84,212,247,0.28)');
-      halo.addColorStop(1, 'rgba(84,212,247,0)');
+      const mode = overed > 0 ? 'overed' : 'independent';
+      if (hasV && hasVD) {
+        pins.push({ dx: -5, dy: -2, mode, title: 'acv' });
+        pins.push({ dx: 5, dy: 2, mode, title: 'acvd' });
+      } else {
+        pins.push({ dx: 0, dy: 0, mode, title: hasVD ? 'acvd' : 'acv' });
+      }
     }
-    ctx.fillStyle = halo;
-    ctx.beginPath(); ctx.arc(x, y, dotR * 2.6, 0, Math.PI * 2); ctx.fill();
 
-    if (mixed) {
-      ctx.fillStyle = '#ff8a2a';
-      ctx.beginPath(); ctx.arc(x, y, dotR, Math.PI * 0.5, Math.PI * 1.5); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#54d4f7';
-      ctx.beginPath(); ctx.arc(x, y, dotR, -Math.PI * 0.5, Math.PI * 0.5); ctx.closePath(); ctx.fill();
-    } else {
-      ctx.fillStyle = overed > 0 ? '#ff8a2a' : '#54d4f7';
-      ctx.beginPath(); ctx.arc(x, y, dotR, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = overed > 0 ? '#ffe5a3' : '#d6f8ff';
-      ctx.beginPath(); ctx.arc(x, y, Math.max(2, dotR * 0.42), 0, Math.PI * 2); ctx.fill();
+    for (const p of pins) {
+      drawPilotFlareDot(ctx, x + p.dx, y + p.dy, dotR, p.mode, p.title, now);
     }
 
     if (r.open_rooms) {
       const p = reduced ? 0.2 : (now % 2400) / 2400;
-      ctx.beginPath(); ctx.arc(x, y, dotR + 3.5 + p * 14, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(84,212,247,${(1 - p) * 0.85})`;
-      ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, dotR + 4 + p * 14, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(84,212,247,${(1 - p) * 0.78})`;
+      ctx.lineWidth = 1.3; ctx.stroke();
     }
 
     if (r.in_match) {
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6); ctx.stroke();
-      ctx.strokeStyle = '#ff554d'; ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#ff554d'; ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6); ctx.stroke();
     }
 
-    if (cssW >= 540) {
-      const text = `${r.region} (${total})`;
-      ctx.font = '11px ui-monospace, monospace';
-      const tw = ctx.measureText(text).width;
-      let lx = x + dotR + 6;
-      if (lx + tw > cssW - 8) lx = Math.max(8, x - dotR - 6 - tw);
-      let ly = Math.max(14, Math.min(cssH - 8, y - 6));
-      for (const prev of placedLabels) {
-        if (Math.abs(lx - prev.x) < tw + 6 && Math.abs(ly - prev.y) < 14) {
-          ly = Math.min(cssH - 8, prev.y + 14);
-        }
-      }
-      placedLabels.push({ x: lx, y: ly });
-      ctx.fillStyle = 'rgba(6,10,15,0.78)';
-      ctx.fillRect(lx - 3, ly - 10, tw + 6, 13);
-      ctx.fillStyle = '#e6eff4';
-      ctx.fillText(text, lx, ly);
-    }
+    mapHitTargets.push({
+      kind: 'pilot',
+      id: r.region || `${r.lon},${r.lat}`,
+      x,
+      y,
+      r: Math.max(12, dotR + 8),
+      region: r
+    });
+  }
+
+  if (pointerPos) {
+    updateHoverFromPointer();
   }
 }
 function stopDrawLoop() {
@@ -1483,13 +1946,22 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
-    const [rMap, rStats, rWorld, rBoards, rTerr] = await Promise.allSettled([
+    const [rMap, rStats, rWorld, rBoards, rTerr, rAcvW, rAcvT, rVdW, rVdT] = await Promise.allSettled([
       fetchJSON('/api/map?v=3'),
       fetchJSON('/api/stats'),
       fetchJSON('/api/world/status'),
       fetchJSON(activeLbURL()),
-      fetchJSON('/api/world/territories')
+      fetchJSON('/api/world/territories'),
+      fetchJSON('/api/world/status?title=acv'),
+      fetchJSON('/api/world/territories?title=acv'),
+      fetchJSON('/api/world/status?title=acvd'),
+      fetchJSON('/api/world/territories?title=acvd')
     ]);
+
+    if (rAcvW.status === 'fulfilled') acvWorldData = rAcvW.value || null;
+    if (rAcvT.status === 'fulfilled') acvTerrData = rAcvT.value || null;
+    if (rVdW.status === 'fulfilled') vdWorldData = rVdW.value || null;
+    if (rVdT.status === 'fulfilled') vdTerrData = rVdT.value || null;
 
     diagnosticTelemetry = {
       statsReachable: rStats.status === 'fulfilled',
