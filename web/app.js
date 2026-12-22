@@ -479,13 +479,13 @@ if (typeof ResizeObserver !== 'undefined' && stage) {
 }
 
 const VD_FRONT_DEFAULTS = [
-  { id: 1, code: 'FRONT-01', short: 'F-01', name: 'North Frontier', defaultFaction: 1, lon: 78, lat: 60 },
-  { id: 2, code: 'FRONT-02', short: 'F-02', name: 'Far East',       defaultFaction: 1, lon: 132, lat: 37 },
-  { id: 3, code: 'FRONT-03', short: 'F-03', name: 'Middle East',    defaultFaction: 2, lon: 48, lat: 26 },
-  { id: 4, code: 'FRONT-04', short: 'F-04', name: 'South Frontier', defaultFaction: 2, lon: 24, lat: -22 },
-  { id: 5, code: 'FRONT-05', short: 'F-05', name: 'Mid-Continent',  defaultFaction: 3, lon: 16, lat: 49 },
-  { id: 6, code: 'FRONT-06', short: 'F-06', name: 'South Islands',  defaultFaction: 3, lon: 134, lat: -23 },
-  { id: 7, code: 'FRONT-07', short: 'F-07', name: 'New Frontier',   defaultFaction: 2, lon: -98, lat: 40 }
+  { id: 1, code: 'FRONT-01', short: 'F-01', name: 'North Frontier', defaultFaction: 1, lon: -98, lat: 42 },
+  { id: 2, code: 'FRONT-02', short: 'F-02', name: 'Far East',       defaultFaction: 1, lon: 128, lat: 42 },
+  { id: 3, code: 'FRONT-03', short: 'F-03', name: 'Middle East',    defaultFaction: 2, lon: 52,  lat: 26 },
+  { id: 4, code: 'FRONT-04', short: 'F-04', name: 'South Frontier', defaultFaction: 2, lon: -60, lat: -15 },
+  { id: 5, code: 'FRONT-05', short: 'F-05', name: 'Mid-Continent',  defaultFaction: 3, lon: 16,  lat: 50 },
+  { id: 6, code: 'FRONT-06', short: 'F-06', name: 'South Islands',  defaultFaction: 3, lon: 134, lat: -24 },
+  { id: 7, code: 'FRONT-07', short: 'F-07', name: 'New Frontier',   defaultFaction: 2, lon: 22,  lat: -10 }
 ];
 const ACV_CITY_DEFAULTS = [
   { id: 1, code: 'SEC-01', short: 'S1', name: 'Mining Sector',      x: 0.17, y: 0.29 },
