@@ -271,11 +271,11 @@ type UserInfo struct {
 	PilotName  []byte `pb:"3"`
 	Comment    []byte `pb:"4"`
 	TeamID     uint32 `pb:"6"`
-	Money      uint64 `pb:"7"`
+	EmblemUGC  uint64 `pb:"7"`
 	FactionID  uint32 `pb:"9"`
 	PlayerRank uint32 `pb:"10"`
 	TitleID    uint32 `pb:"11"`
-	EmblemUGC  uint64 `pb:"12"`
+	Money      uint64 `pb:"12"`
 	RegionID   uint32 `pb:"13"`
 	MercActive bool   `pb:"14"`
 	OnlineFlag bool   `pb:"15"`
@@ -286,11 +286,11 @@ type MyUserInfoResp struct {
 	OnlineID   []byte `pb:"2"`
 	PilotName  []byte `pb:"3"`
 	TeamID     uint32 `pb:"5"`
-	Money      uint64 `pb:"6"`
+	EmblemUGC  uint64 `pb:"6"`
 	FactionID  uint32 `pb:"8"`
 	PlayerRank uint32 `pb:"9"`
 	TitleID    uint32 `pb:"10"`
-	EmblemUGC  uint64 `pb:"11"`
+	Money      uint64 `pb:"11"`
 	Comment    []byte `pb:"12"`
 	RegionID   uint32 `pb:"13"`
 	MercActive bool   `pb:"14"`
@@ -319,12 +319,12 @@ type SeasonInfo struct {
 
 type WorldBasicInfo struct {
 	WorldID     uint32          `pb:"1"`
-	WorldStart  DateTime        `pb:"2"`
+	Season      SeasonInfo      `pb:"2"`
 	SeasonNum   uint32          `pb:"3"`
 	Areas       []AreaBasicInfo `pb:"4"`
 	WorldStatus uint32          `pb:"5"`
 	FactionIDs  []uint32        `pb:"6"`
-	Season      SeasonInfo      `pb:"7"`
+	WorldStart  DateTime        `pb:"7"`
 	Flags       uint32          `pb:"8"`
 }
 
@@ -360,8 +360,8 @@ type WorldCurrentInfo struct {
 	Areas     []AreaCurrentInfo   `pb:"4"`
 	Status    uint32              `pb:"5"`
 	ServerNow DateTime            `pb:"6"`
-	Events    []WorldWarEventInfo `pb:"7"`
-	Headlines []HeadLineNews      `pb:"8"`
+	Headlines []HeadLineNews      `pb:"7"`
+	Events    []WorldWarEventInfo `pb:"8"`
 }
 
 type TeamMemberInfo struct {
@@ -394,17 +394,17 @@ type TeamInfo struct {
 	MemberCount  uint32           `pb:"13"`
 	PasswordHint []byte           `pb:"14"`
 	EmblemUGC    uint64           `pb:"15"`
-	Members      []TeamMemberInfo `pb:"16"`
+	CreatedAt    UpdateDateInfo   `pb:"16"`
 	ColorMain    ColorARGB32      `pb:"19"`
-	ColorSub     ColorARGB32      `pb:"20"`
+	UpdatedAt    UpdateDateInfo   `pb:"20"`
 	Recruiting   uint32           `pb:"21"`
-	RankInfo     TeamRankInfo     `pb:"22"`
+	ExtraDate    UpdateDateInfo   `pb:"22"`
 	AreaID       uint32           `pb:"25"`
 	Tag          []byte           `pb:"26"`
 	Flags        uint32           `pb:"27"`
-	CreatedAt    UpdateDateInfo   `pb:"28"`
+	Members      []TeamMemberInfo `pb:"28"`
 	TerrCount    uint32           `pb:"29"`
-	UpdatedAt    UpdateDateInfo   `pb:"30"`
+	RankInfo     TeamRankInfo     `pb:"30"`
 	SeasonWins   uint32           `pb:"31"`
 }
 
@@ -434,15 +434,35 @@ type ACVSmallItemInfo struct {
 	Count    uint32 `pb:"6"`
 }
 
+// KeyItem matches BLUS31194 KeyItem::SerializeWithCachedSizes (0x018B5690):
+// 1=uint64 serial, 2=uint32 category_id (prefixed), 3=uint32 param_row_id.
 type KeyItem struct {
-	Category uint32 `pb:"1"`
-	KeyID    uint32 `pb:"2"`
-	Serial   uint64 `pb:"3"`
+	Serial   uint64 `pb:"1"`
+	Category uint32 `pb:"2"`
+	KeyID    uint32 `pb:"3"`
+}
+
+// PlayerShopLineupForParts matches BLUS31194 (0x018C3CA8, IsInit 0x1F: all 5 required).
+type PlayerShopLineupForParts struct {
+	ShopID   uint32 `pb:"1"`
+	LineupID uint32 `pb:"2"`
+	Category uint32 `pb:"3"`
+	PartID   uint32 `pb:"4"`
+	Price    uint32 `pb:"5"`
+}
+
+// PlayerShopLineupForKeyItem matches BLUS31194 (0x018C422C, IsInit 0x1F: all 5 required).
+type PlayerShopLineupForKeyItem struct {
+	ShopKey1   uint32 `pb:"1"`
+	CategoryID uint32 `pb:"2"`
+	ShopKey2   uint32 `pb:"3"`
+	ParamRowID uint32 `pb:"4"`
+	Price      uint32 `pb:"5"`
 }
 
 type GarageCustomInfo struct {
-	PropsMask uint64 `pb:"1"`
-	ThemeID   uint32 `pb:"2"`
+	ThemeID   uint32 `pb:"1"`
+	PropsMask uint64 `pb:"2"`
 }
 
 type BattleRewardInfo struct {
@@ -459,7 +479,7 @@ type QuestRewardInfo struct {
 	F1 uint32 `pb:"1"`
 	F2 uint32 `pb:"2"`
 	F3 uint32 `pb:"3"`
-	F4 uint32 `pb:"4"`
+	F5 uint32 `pb:"5"`
 }
 
 type WelcomeMessageInfo struct {

@@ -40,6 +40,7 @@ type Config struct {
 	DataDir                   string // Persistent directory (<data-dir>/world-acvd)
 	RegulationPath            string // Optional regulation.bnd / REGU.DAT path (defaults to <DataDir>/regulation.bnd)
 	RegulationPublicBaseURL   string // e.g. "https://vd.overed.link"
+	ShopCatalogPath           string // Optional shop_catalog.json path (defaults to <DataDir>/shop_catalog.json if present)
 	SeasonDays                int
 	BossRotateHours           int
 	AllBossesWeekend          bool
@@ -338,6 +339,7 @@ type Server struct {
 	prepares     map[uint64]*PrepareTicket
 	memBlobs     map[blobKey][]byte
 	ugcOwners    map[uint64]uint32
+	shopCatalog  *ShopCatalog
 
 	nextPlayerID uint32
 	nextTeamID   uint32
@@ -438,6 +440,27 @@ func New(cfg Config) (*Server, error) {
 	}
 	if regPath != "" {
 		s.regulation = NewRegulationService(regPath, cfg.PrivateKey, cfg.RegulationPublicBaseURL)
+	}
+
+	shopPath := strings.TrimSpace(cfg.ShopCatalogPath)
+	explicitShopPath := shopPath != ""
+	if shopPath == "" && cfg.DataDir != "" {
+		candidate := filepath.Join(cfg.DataDir, "shop_catalog.json")
+		if _, err := os.Stat(candidate); err == nil {
+			shopPath = candidate
+		}
+	}
+	if shopPath != "" {
+		cat, err := LoadShopCatalog(shopPath)
+		if err != nil {
+			if explicitShopPath {
+				return nil, fmt.Errorf("acvd: load shop catalog: %w", err)
+			}
+			logger.Printf("acvd: ignoring invalid shop catalog %s: %v", shopPath, err)
+		} else {
+			s.shopCatalog = cat
+			logger.Printf("acvd: loaded shop catalog %s (%d parts, %d key items)", shopPath, len(cat.Parts), len(cat.KeyItems))
+		}
 	}
 
 	return s, nil

@@ -510,9 +510,14 @@ func (s *Server) handleGetTeamRecord(gs *gameSession) ([]byte, uint32, uint32) {
 		}
 	}
 	s.mu.Unlock()
+	var winRate float32
+	if total := wins + losses; total > 0 {
+		winRate = float32(wins) * 100.0 / float32(total)
+	}
 	var w worldcore.ProtoWriter
 	w.Varint(1, uint64(wins))
 	w.Varint(2, uint64(losses))
+	w.Float(3, winRate)
 	w.Varint(5, uint64(pts))
 	w.Varint(6, uint64(lvl))
 	return []byte(w), 0, 0

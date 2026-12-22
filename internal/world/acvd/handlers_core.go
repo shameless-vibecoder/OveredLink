@@ -34,6 +34,58 @@ func nonNilStringBytes(s string) []byte {
 	return []byte(s)
 }
 
+func sanitizeWelcomeText(s string) string {
+	// Dantelion2's DLTaggedTextProcessor treats '#' (and '<') as rich-text tag
+	// prefixes and panics ("invalid char code") on unrecognized sequences such as "#1".
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.ReplaceAll(s, "#", "")
+	s = strings.ReplaceAll(s, "<", "(")
+	s = strings.ReplaceAll(s, ">", ")")
+	return s
+}
+
+func wrapWelcomeBody(s string, maxCols int) string {
+	s = sanitizeWelcomeText(s)
+	if maxCols <= 0 {
+		return s
+	}
+	rawLines := strings.Split(s, "\n")
+	out := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		trimmed := strings.TrimRight(line, " \t")
+		if len([]rune(trimmed)) <= maxCols {
+			out = append(out, trimmed)
+			continue
+		}
+		words := strings.Fields(trimmed)
+		if len(words) == 0 {
+			out = append(out, "")
+			continue
+		}
+		cur := ""
+		curLen := 0
+		for _, w := range words {
+			wLen := len([]rune(w))
+			if curLen == 0 {
+				cur = w
+				curLen = wLen
+			} else if curLen+1+wLen <= maxCols {
+				cur += " " + w
+				curLen += 1 + wLen
+			} else {
+				out = append(out, cur)
+				cur = w
+				curLen = wLen
+			}
+		}
+		if cur != "" {
+			out = append(out, cur)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func truncateUTF16Units(s string, maxUnits int) []byte {
 	if maxUnits <= 0 || s == "" {
 		return []byte{}
@@ -297,8 +349,10 @@ func (s *Server) dispatchRPC(gs *gameSession, req GameMessage) ([]byte, uint32, 
 		return s.handleRegisterGarageCustomInfo(gs, req.Payload)
 	case OpGetGarageLineupInfo:
 		return s.handleGetGarageLineupInfo()
-	case OpGetPlayerShopLineupForParts, OpGetPlayerShopLineupForKeyItem:
-		return nil, 0, 0
+	case OpGetPlayerShopLineupForParts:
+		return s.handleGetPlayerShopLineupForParts(gs, req.Payload)
+	case OpGetPlayerShopLineupForKeyItem:
+		return s.handleGetPlayerShopLineupForKeyItem(gs, req.Payload)
 	case OpBuyPlayerShopForParts:
 		return s.handleBuyPlayerShopForParts(gs, req.Payload)
 	case OpSellPartsItem:
@@ -647,9 +701,9 @@ func (s *Server) handleGetWelcomeMessageInfoList(gs *gameSession) ([]byte, uint3
 				body += "\n\n" + ann.URL
 			}
 			pages = append(pages, WelcomeMessageInfo{
-				ID:    1,
-				Title: truncateUTF16Units(title, maxWelcomeTitleUTF16),
-				Body:  truncateUTF16Units(body, maxWelcomeBodyUTF16),
+				ID:    0, // text-only page; suppresses OpGetWelcomeMessageImageList
+				Title: truncateUTF16Units(sanitizeWelcomeText(title), maxWelcomeTitleUTF16),
+				Body:  truncateUTF16Units(wrapWelcomeBody(body, 76), maxWelcomeBodyUTF16),
 			})
 		}
 	}
@@ -670,13 +724,13 @@ func (s *Server) handleGetWelcomeMessageInfoList(gs *gameSession) ([]byte, uint3
 		bossLine = strings.Join(bossNames, ", ")
 	}
 	statusBody := fmt.Sprintf(
-		"OveredLink Verdict War Server (vd.overed.link)\nSeason #%d | Pilots: %d | Teams: %d\nActive Special Sorties: %s",
+		"OveredLink Verdict War Server (vd.overed.link)\nSeason %d - Pilots: %d, Teams: %d\nActive Special Sorties: %s",
 		seasonNum, pilots, teams, bossLine,
 	)
 	pages = append(pages, WelcomeMessageInfo{
-		ID:    uint32(len(pages) + 1),
+		ID:    0, // text-only page; suppresses OpGetWelcomeMessageImageList
 		Title: truncateUTF16Units("VERDICT WAR STATUS", maxWelcomeTitleUTF16),
-		Body:  truncateUTF16Units(statusBody, maxWelcomeBodyUTF16),
+		Body:  truncateUTF16Units(wrapWelcomeBody(statusBody, 76), maxWelcomeBodyUTF16),
 	})
 
 	if len(pages) > maxWelcomePages {
@@ -690,27 +744,10 @@ func (s *Server) handleGetWelcomeMessageInfoList(gs *gameSession) ([]byte, uint3
 }
 
 func (s *Server) handleGetPersonalAnnounce(gs *gameSession) ([]byte, uint32, uint32) {
-	var w worldcore.ProtoWriter
-	if s.cfg.AnnouncementProvider != nil {
-		if ann := s.cfg.AnnouncementProvider(); ann != nil && ann.Message != "" {
-			s.mu.Lock()
-			read := gs.welcomeRead
-			s.mu.Unlock()
-			t := time.Now().UTC()
-			if ann.UpdatedUnix > 0 {
-				t = time.Unix(ann.UpdatedUnix, 0).UTC()
-			}
-			pa := PersonalAnnounce{
-				ID:    1,
-				Title: truncateUTF16Units(ann.Title, maxWelcomeTitleUTF16),
-				Body:  truncateUTF16Units(ann.Message, maxWelcomeBodyUTF16),
-				Time:  DateTimeFromTime(t),
-				Read:  read,
-			}
-			w.Bytes(1, marshalPB(pa))
-		}
-	}
-	return []byte(w), 0, 0
+	// Global server MOTD is already served via OpGetWelcomeMessageInfoList (0x03E8).
+	// Return an empty PersonalAnnounce list so the Welcome carousel does not show a
+	// duplicate narrow-column image+text page.
+	return nil, 0, 0
 }
 
 func (s *Server) handleGetNoticeList(gs *gameSession) ([]byte, uint32, uint32) {

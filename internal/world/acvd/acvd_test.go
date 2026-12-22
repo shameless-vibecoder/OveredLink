@@ -492,6 +492,21 @@ func TestEndToEndVerdictWarAndPersistence(t *testing.T) {
 	if ec != 0 || !bytes.Contains(wmBody, []byte("TEST MOTD")) {
 		t.Fatalf("WelcomeMessage missing MOTD: ec=%d", ec)
 	}
+	if bytes.ContainsAny(wmBody, "#<>") {
+		t.Fatalf("WelcomeMessage contains Dantelion2 tag chars (#/<>) that panic DLTaggedTextProcessor")
+	}
+	wmFields, _ := worldcore.ParseProto(wmBody)
+	for _, f := range wmFields {
+		if f.Number == 1 && f.Wire == 2 {
+			var pg WelcomeMessageInfo
+			if err := worldcore.UnmarshalProto(f.Bytes, &pg); err != nil {
+				t.Fatalf("unmarshal WelcomeMessageInfo: %v", err)
+			}
+			if pg.ID != 0 {
+				t.Fatalf("text-only WelcomeMessageInfo must have ID=0 (got %d)", pg.ID)
+			}
+		}
+	}
 
 	// 6. QuiesceStore + Close + Reload persistence check
 	if err := srv.QuiesceStore(func() error { return nil }); err != nil {
@@ -781,5 +796,258 @@ func TestBinaryVerifiedResponseSchemas(t *testing.T) {
 	}
 	if len(firstFieldBytes(fields, 7)) == 0 {
 		t.Fatal("OpGetWorldLogResponse missing required DateTime field 7")
+	}
+
+	// OpGetWorldBasicInfo (0x03A2): WorldBasicInfo has SeasonInfo at field 2 and DateTime at field 7.
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetWorldBasicInfo})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetWorldBasicInfo err=%d/%d", ec, sub)
+	}
+	fields, err = worldcore.ParseProto(raw)
+	if err != nil {
+		t.Fatalf("parse world basic resp: %v", err)
+	}
+	wbFields, err := worldcore.ParseProto(firstFieldBytes(fields, 1))
+	if err != nil {
+		t.Fatalf("parse WorldBasicInfo: %v", err)
+	}
+	seasonFields, err := worldcore.ParseProto(firstFieldBytes(wbFields, 2))
+	if err != nil || len(firstFieldBytes(seasonFields, 4)) == 0 || len(firstFieldBytes(seasonFields, 5)) == 0 {
+		t.Fatalf("WorldBasicInfo field 2 must be SeasonInfo (with DateTime at 4 & 5), err=%v", err)
+	}
+	dtFields, err := worldcore.ParseProto(firstFieldBytes(wbFields, 7))
+	if err != nil {
+		t.Fatalf("WorldBasicInfo field 7 parse: %v", err)
+	}
+	if _, ok := firstFieldVarint(dtFields, 7); !ok {
+		t.Fatal("WorldBasicInfo field 7 must be DateTime (with varint field 7 Dow)")
+	}
+
+	// OpGetWorldCurrentInfo (0x03A5): WorldCurrentInfo has HeadLineNews at field 7 and WorldWarEventInfo at field 8.
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetWorldCurrentInfo})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetWorldCurrentInfo err=%d/%d", ec, sub)
+	}
+	fields, err = worldcore.ParseProto(raw)
+	if err != nil {
+		t.Fatalf("parse world current resp: %v", err)
+	}
+	wcFields, err := worldcore.ParseProto(firstFieldBytes(fields, 1))
+	if err != nil {
+		t.Fatalf("parse WorldCurrentInfo: %v", err)
+	}
+	if evBytes := firstFieldBytes(wcFields, 8); len(evBytes) > 0 {
+		evFields, err := worldcore.ParseProto(evBytes)
+		if err != nil || len(firstFieldBytes(evFields, 5)) == 0 {
+			t.Fatalf("WorldCurrentInfo field 8 must be WorldWarEventInfo (with DateTime at 5), err=%v", err)
+		}
+	}
+
+	// OpGetTeamRecord (0x03C0): required field 3 must be float32 (wire type 5).
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetTeamRecord})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetTeamRecord err=%d/%d", ec, sub)
+	}
+	fields, err = worldcore.ParseProto(raw)
+	if err != nil {
+		t.Fatalf("parse team record resp: %v", err)
+	}
+	hasF3Float := false
+	for _, f := range fields {
+		if f.Number == 3 && f.Wire == 5 {
+			hasF3Float = true
+			break
+		}
+	}
+	if !hasF3Float {
+		t.Fatal("OpGetTeamRecordResponse missing required field 3 (float32, wire type 5)")
+	}
+
+	// OpGetTeamInfo (0x0391): TeamInfo has UpdateDateInfo at 16/20/22, ColorARGB32 at 19, TeamMemberInfo at 28, TeamRankInfo at 30.
+	var ct worldcore.ProtoWriter
+	ct.String(3, "SchemaTeam")
+	if _, ec, _ := srv.dispatchRPC(gs, GameMessage{MsgType: OpCreateTeam, Payload: []byte(ct)}); ec != 0 {
+		t.Fatalf("CreateTeam err=%d", ec)
+	}
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetTeamInfo})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetTeamInfo err=%d/%d", ec, sub)
+	}
+	fields, err = worldcore.ParseProto(raw)
+	if err != nil {
+		t.Fatalf("parse team info resp: %v", err)
+	}
+	tiFields, err := worldcore.ParseProto(firstFieldBytes(fields, 1))
+	if err != nil {
+		t.Fatalf("parse TeamInfo: %v", err)
+	}
+	for _, fnum := range []int{16, 20, 22} {
+		udFields, err := worldcore.ParseProto(firstFieldBytes(tiFields, fnum))
+		if err != nil || len(firstFieldBytes(udFields, 4)) == 0 {
+			t.Fatalf("TeamInfo field %d must be UpdateDateInfo (with DateTime at 4), err=%v", fnum, err)
+		}
+	}
+	if len(firstFieldBytes(tiFields, 19)) == 0 {
+		t.Fatal("TeamInfo missing ColorARGB32 at field 19")
+	}
+	if len(firstFieldBytes(tiFields, 28)) == 0 {
+		t.Fatal("TeamInfo missing TeamMemberInfo at field 28")
+	}
+	if len(firstFieldBytes(tiFields, 30)) == 0 {
+		t.Fatal("TeamInfo missing TeamRankInfo at field 30")
+	}
+}
+
+func TestShopCatalogLineupBuySell(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa key: %v", err)
+	}
+	dir := t.TempDir()
+	catalogJSON := `{
+  "version": 1,
+  "parts": [
+    {"shop_id": 1, "lineup_id": 1, "category": 0, "parts_id": 210, "price": 54000, "unlock_level": 0},
+    {"shop_id": 1, "lineup_id": 2, "category": 10, "parts_id": 110, "price": 30000, "unlock_level": 1}
+  ],
+  "key_items": [
+    {"shop_key1": 20001, "category_id": 131073, "shop_key2": 1, "param_row_id": 5, "price": 5000}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(dir, "shop_catalog.json"), []byte(catalogJSON), 0600); err != nil {
+		t.Fatalf("write catalog: %v", err)
+	}
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		DataDir:                dir,
+		PrivateKey:             priv,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	srv.mu.Lock()
+	p := srv.ensurePlayerLocked("ShopPilot")
+	p.Money = 100000
+	p.EmblemUGC = 1000
+	srv.mu.Unlock()
+	gs := &gameSession{playerID: p.PlayerID, onlineID: p.OnlineID}
+
+	// 0. Verify OpGetMyUserInfo encodes EmblemUGC at field 6 and Money at field 11.
+	raw, ec, sub := srv.dispatchRPC(gs, GameMessage{MsgType: OpGetMyUserInfo})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetMyUserInfo err=%d/%d", ec, sub)
+	}
+	uiFields, _ := worldcore.ParseProto(raw)
+	if v, _ := firstFieldVarint(uiFields, 6); v != 1000 {
+		t.Fatalf("MyUserInfoResp field 6 (EmblemUGC) = %d, want 1000", v)
+	}
+	if v, _ := firstFieldVarint(uiFields, 11); v != 100000 {
+		t.Fatalf("MyUserInfoResp field 11 (Money) = %d, want 100000", v)
+	}
+
+	// 1. Query Parts lineup for category 0.
+	var qParts worldcore.ProtoWriter
+	qParts.Varint(2, 0)
+	qParts.Varint(3, 0)
+	qParts.Varint(4, 50)
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetPlayerShopLineupForParts, Payload: []byte(qParts)})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetPlayerShopLineupForParts err=%d/%d", ec, sub)
+	}
+	fields, err := worldcore.ParseProto(raw)
+	if err != nil {
+		t.Fatalf("parse parts lineup: %v", err)
+	}
+	if len(fields) != 1 || fields[0].Number != 1 {
+		t.Fatalf("expected 1 part entry, got %d fields", len(fields))
+	}
+	var entry PlayerShopLineupForParts
+	if err := worldcore.UnmarshalProto(fields[0].Bytes, &entry); err != nil {
+		t.Fatalf("unmarshal part entry: %v", err)
+	}
+	if entry.ShopID != 1 || entry.LineupID != 1 || entry.Category != 0 || entry.PartID != 210 || entry.Price != 54000 {
+		t.Fatalf("unexpected part entry: %+v", entry)
+	}
+
+	// 2. Buy part (F2=shopID, F3=lineupID, F4=category, F5=price, F7=tuneType).
+	var buyReq worldcore.ProtoWriter
+	buyReq.Varint(2, 1)
+	buyReq.Varint(3, 1)
+	buyReq.Varint(4, 0)
+	buyReq.Varint(5, 54000)
+	buyReq.Varint(7, 0)
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpBuyPlayerShopForParts, Payload: []byte(buyReq)})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpBuyPlayerShopForParts err=%d/%d", ec, sub)
+	}
+	buyFields, _ := worldcore.ParseProto(raw)
+	itemID, ok := firstFieldVarint(buyFields, 1)
+	if !ok || itemID < 10000 {
+		t.Fatalf("expected itemID >= 10000, got %d (ok=%v)", itemID, ok)
+	}
+	srv.mu.Lock()
+	if p.Money != 46000 || len(p.OwnedParts) != 1 || p.OwnedParts[0].PartID != 210 {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected post-buy state: money=%d parts=%+v", p.Money, p.OwnedParts)
+	}
+	srv.mu.Unlock()
+
+	// 3. Sell part (F1=itemID) -> 50% refund (+27000 => 73000).
+	var sellReq worldcore.ProtoWriter
+	sellReq.Varint(1, itemID)
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpSellPartsItem, Payload: []byte(sellReq)})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpSellPartsItem err=%d/%d", ec, sub)
+	}
+	sellFields, _ := worldcore.ParseProto(raw)
+	moneyAfterSell, _ := firstFieldVarint(sellFields, 1)
+	if moneyAfterSell != 73000 {
+		t.Fatalf("money after sell = %d, want 73000", moneyAfterSell)
+	}
+
+	// 4. Query KeyItem lineup for 0x20001 (131073), buy it, verify KeyItem wire order (1=serial, 2=cat, 3=rowID).
+	var qKey worldcore.ProtoWriter
+	qKey.Varint(2, 131073)
+	qKey.Varint(3, 0)
+	qKey.Varint(4, 50)
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetPlayerShopLineupForKeyItem, Payload: []byte(qKey)})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetPlayerShopLineupForKeyItem err=%d/%d", ec, sub)
+	}
+	kFields, _ := worldcore.ParseProto(raw)
+	if len(kFields) != 1 {
+		t.Fatalf("expected 1 key item entry, got %d", len(kFields))
+	}
+	var buyKey worldcore.ProtoWriter
+	buyKey.Varint(2, 20001)
+	buyKey.Varint(3, 1)
+	buyKey.Varint(4, 5000)
+	if _, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpBuyPlayerShopKeyItem, Payload: []byte(buyKey)}); ec != 0 || sub != 0 {
+		t.Fatalf("OpBuyPlayerShopKeyItem err=%d/%d", ec, sub)
+	}
+	// Owned key item must no longer appear in lineup.
+	raw, _, _ = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetPlayerShopLineupForKeyItem, Payload: []byte(qKey)})
+	if len(raw) != 0 {
+		t.Fatalf("expected purchased key item excluded from lineup, got %d bytes", len(raw))
+	}
+	// KeyItem inventory list must encode Serial at F1, Category at F2, ParamRowID at F3.
+	raw, ec, sub = srv.dispatchRPC(gs, GameMessage{MsgType: OpGetPlayerKeyItemList})
+	if ec != 0 || sub != 0 {
+		t.Fatalf("OpGetPlayerKeyItemList err=%d/%d", ec, sub)
+	}
+	invFields, _ := worldcore.ParseProto(raw)
+	if len(invFields) != 1 {
+		t.Fatalf("expected 1 owned key item, got %d", len(invFields))
+	}
+	var ki KeyItem
+	if err := worldcore.UnmarshalProto(invFields[0].Bytes, &ki); err != nil {
+		t.Fatalf("unmarshal KeyItem: %v", err)
+	}
+	if ki.Serial == 0 || ki.Category != 131073 || ki.KeyID != 5 {
+		t.Fatalf("unexpected KeyItem wire fields: %+v", ki)
 	}
 }

@@ -79,22 +79,22 @@ func (s *Server) teamToProtoLocked(t *TeamRecord) TeamInfo {
 		MemberCount:  uint32(len(t.Members)),
 		PasswordHint: nonNilStringBytes(t.PasswordHint),
 		EmblemUGC:    t.EmblemUGC,
-		Members:      members,
+		CreatedAt:    created,
 		ColorMain:    unpackColorARGB32(t.ColorMain),
-		ColorSub:     unpackColorARGB32(t.ColorSub),
+		UpdatedAt:    updated,
 		Recruiting:   t.Recruiting,
+		ExtraDate:    updated,
+		AreaID:       t.AreaID,
+		Tag:          nonNilStringBytes(t.Tag),
+		Flags:        0,
+		Members:      members,
+		TerrCount:    0,
 		RankInfo: TeamRankInfo{
 			Rank:   t.TeamLevel,
 			Points: t.TeamPoints,
 			Wins:   t.Wins,
 			Losses: t.Losses,
 		},
-		AreaID:     t.AreaID,
-		Tag:        nonNilStringBytes(t.Tag),
-		Flags:      0,
-		CreatedAt:  created,
-		TerrCount:  0,
-		UpdatedAt:  updated,
 		SeasonWins: t.Wins,
 	}
 }
@@ -197,12 +197,12 @@ func (s *Server) handleGetTeamInfo(gs *gameSession) ([]byte, uint32, uint32) {
 	defer s.mu.Unlock()
 	p := s.playersByID[gs.playerID]
 	if p == nil || p.TeamID == 0 {
-		return nil, 0, 0
+		return nil, 1, 1
 	}
 	t, ok := s.teams[p.TeamID]
 	if !ok {
 		p.TeamID = 0
-		return nil, 0, 0
+		return nil, 1, 1
 	}
 	var w worldcore.ProtoWriter
 	w.Bytes(1, marshalPB(s.teamToProtoLocked(t)))
