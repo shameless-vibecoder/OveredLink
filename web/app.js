@@ -534,6 +534,31 @@ function drawHexPath(c, cx, cy, rx, ry) {
   }
   c.closePath();
 }
+function strokeDiffuseHex(c, cx, cy, rx, ry, rgb, isSel, compact) {
+  const glowRgb = isSel ? '255,255,255' : rgb;
+  c.save();
+  c.lineJoin = 'round';
+  // Outer diffuse feather
+  drawHexPath(c, cx, cy, rx, ry);
+  c.shadowColor = `rgba(${glowRgb},${isSel ? 0.65 : 0.45})`;
+  c.shadowBlur = compact ? 7 : 12;
+  c.strokeStyle = `rgba(${glowRgb},${isSel ? 0.22 : 0.12})`;
+  c.lineWidth = compact ? 4.5 : 7;
+  c.stroke();
+
+  // Mid soft halo edge
+  c.shadowBlur = compact ? 4 : 6;
+  c.strokeStyle = `rgba(${glowRgb},${isSel ? 0.42 : 0.24})`;
+  c.lineWidth = compact ? 2.2 : 3.2;
+  c.stroke();
+
+  // Soft translucent core line (never a harsh razor outline)
+  c.shadowBlur = 0;
+  c.strokeStyle = `rgba(${glowRgb},${isSel ? 0.78 : 0.46})`;
+  c.lineWidth = compact ? 0.9 : 1.1;
+  c.stroke();
+  c.restore();
+}
 function drawBossMarker(c, x, y, now) {
   const pulse = reduced ? 0.35 : ((now * 0.0011) % 1);
   c.save();
@@ -587,40 +612,79 @@ function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
   c.arc(x, y, dotR * 1.9, 0, Math.PI * 2);
   c.fill();
 
-  // Crisp, restrained light flares ONLY when title is explicitly known (white = ACV, red = ACVD)
+  // Diffuse soft light flares ONLY when title is explicitly known (white = ACV, red = ACVD)
   if (title === 'acv' || title === 'acvd') {
-    const flareRgb = title === 'acvd' ? '255,45,60' : '255,255,255';
-    c.strokeStyle = `rgb(${flareRgb})`;
-    c.lineWidth = 1.25;
-    c.beginPath();
-    c.arc(x, y, dotR + 1.4, 0, Math.PI * 2);
-    c.stroke();
-    const fH = (dotR * 2.7 + 5) * twinkle;
-    const fV = (dotR * 2.1 + 3) * twinkle;
+    const flareRgb = title === 'acvd' ? '255,48,64' : '255,255,255';
+    const fH = (dotR * 3.2 + 6) * twinkle;
+    const fV = (dotR * 2.2 + 4) * twinkle;
     c.save();
-    const hg = c.createLinearGradient(x - fH, y, x + fH, y);
-    hg.addColorStop(0, `rgba(${flareRgb},0)`);
-    hg.addColorStop(0.32, `rgba(${flareRgb},0.95)`);
-    hg.addColorStop(0.5, `rgba(${flareRgb},0.92)`);
-    hg.addColorStop(0.68, `rgba(${flareRgb},0.95)`);
-    hg.addColorStop(1, `rgba(${flareRgb},0)`);
-    c.strokeStyle = hg;
-    c.lineWidth = 2;
+    // Soft diffuse flare bloom around the dot
+    const fGlow = c.createRadialGradient(x, y, dotR * 0.4, x, y, dotR * 2.8);
+    fGlow.addColorStop(0, `rgba(${flareRgb},0.36)`);
+    fGlow.addColorStop(0.5, `rgba(${flareRgb},0.12)`);
+    fGlow.addColorStop(1, `rgba(${flareRgb},0)`);
+    c.fillStyle = fGlow;
+    c.beginPath();
+    c.arc(x, y, dotR * 2.8, 0, Math.PI * 2);
+    c.fill();
+
+    // Diffuse feathered horizontal flare (wide soft pass + smooth tapered core pass)
+    const hgOuter = c.createLinearGradient(x - fH, y, x + fH, y);
+    hgOuter.addColorStop(0, `rgba(${flareRgb},0)`);
+    hgOuter.addColorStop(0.28, `rgba(${flareRgb},0.10)`);
+    hgOuter.addColorStop(0.5, `rgba(${flareRgb},0.34)`);
+    hgOuter.addColorStop(0.72, `rgba(${flareRgb},0.10)`);
+    hgOuter.addColorStop(1, `rgba(${flareRgb},0)`);
+    c.shadowColor = `rgba(${flareRgb},0.45)`;
+    c.shadowBlur = 7;
+    c.strokeStyle = hgOuter;
+    c.lineWidth = 5.5;
     c.beginPath();
     c.moveTo(x - fH, y);
     c.lineTo(x + fH, y);
     c.stroke();
 
-    const vg = c.createLinearGradient(x, y - fV, x, y + fV);
-    vg.addColorStop(0, `rgba(${flareRgb},0)`);
-    vg.addColorStop(0.30, `rgba(${flareRgb},1)`);
-    vg.addColorStop(0.70, `rgba(${flareRgb},1)`);
-    vg.addColorStop(1, `rgba(${flareRgb},0)`);
-    c.strokeStyle = vg;
-    c.lineWidth = 1.6;
+    const hgCore = c.createLinearGradient(x - fH * 0.85, y, x + fH * 0.85, y);
+    hgCore.addColorStop(0, `rgba(${flareRgb},0)`);
+    hgCore.addColorStop(0.35, `rgba(${flareRgb},0.26)`);
+    hgCore.addColorStop(0.5, `rgba(${flareRgb},0.78)`);
+    hgCore.addColorStop(0.65, `rgba(${flareRgb},0.26)`);
+    hgCore.addColorStop(1, `rgba(${flareRgb},0)`);
+    c.shadowBlur = 3;
+    c.strokeStyle = hgCore;
+    c.lineWidth = 2.0;
+    c.beginPath();
+    c.moveTo(x - fH * 0.85, y);
+    c.lineTo(x + fH * 0.85, y);
+    c.stroke();
+
+    // Diffuse feathered vertical flare
+    const vgOuter = c.createLinearGradient(x, y - fV, x, y + fV);
+    vgOuter.addColorStop(0, `rgba(${flareRgb},0)`);
+    vgOuter.addColorStop(0.30, `rgba(${flareRgb},0.10)`);
+    vgOuter.addColorStop(0.5, `rgba(${flareRgb},0.30)`);
+    vgOuter.addColorStop(0.70, `rgba(${flareRgb},0.10)`);
+    vgOuter.addColorStop(1, `rgba(${flareRgb},0)`);
+    c.shadowBlur = 6;
+    c.strokeStyle = vgOuter;
+    c.lineWidth = 4.5;
     c.beginPath();
     c.moveTo(x, y - fV);
     c.lineTo(x, y + fV);
+    c.stroke();
+
+    const vgCore = c.createLinearGradient(x, y - fV * 0.85, x, y + fV * 0.85);
+    vgCore.addColorStop(0, `rgba(${flareRgb},0)`);
+    vgCore.addColorStop(0.35, `rgba(${flareRgb},0.22)`);
+    vgCore.addColorStop(0.5, `rgba(${flareRgb},0.70)`);
+    vgCore.addColorStop(0.65, `rgba(${flareRgb},0.22)`);
+    vgCore.addColorStop(1, `rgba(${flareRgb},0)`);
+    c.shadowBlur = 2;
+    c.strokeStyle = vgCore;
+    c.lineWidth = 1.6;
+    c.beginPath();
+    c.moveTo(x, y - fV * 0.85);
+    c.lineTo(x, y + fV * 0.85);
     c.stroke();
     c.restore();
   }
@@ -1011,13 +1075,11 @@ function drawFrame(now) {
       }
 
       drawHexPath(ctx, fx, fy, hexRx, hexRy);
-      ctx.fillStyle = '#060b11cc';
+      ctx.fillStyle = '#060b11aa';
       ctx.fill();
-      ctx.fillStyle = `rgba(${pal.rgb},${isSel ? 0.42 : 0.19})`;
+      ctx.fillStyle = `rgba(${pal.rgb},${isSel ? 0.36 : 0.16})`;
       ctx.fill();
-      ctx.strokeStyle = isSel ? '#ffffff' : `rgba(${pal.rgb},0.78)`;
-      ctx.lineWidth = isSel ? 1.9 : 1.2;
-      ctx.stroke();
+      strokeDiffuseHex(ctx, fx, fy, hexRx, hexRy, pal.rgb, isSel, false);
 
       // Heavier tactical label (11px bold code + faction abbr) & power bar
       ctx.font = 'bold 11px ui-monospace, monospace';
@@ -1113,11 +1175,9 @@ function drawFrame(now) {
       const colRgb = area.contested ? '255,90,54' : (isFp ? '84,212,247' : (claimed > 0 ? '255,138,42' : '108,150,170'));
 
       drawHexPath(ctx, sx, sy, nodeR, nodeR * 0.88);
-      ctx.fillStyle = `rgba(${colRgb},${isSel ? 0.38 : 0.18})`;
+      ctx.fillStyle = `rgba(${colRgb},${isSel ? 0.34 : 0.15})`;
       ctx.fill();
-      ctx.strokeStyle = isSel ? '#ffffff' : colHex;
-      ctx.lineWidth = isSel ? 1.9 : 1.2;
-      ctx.stroke();
+      strokeDiffuseHex(ctx, sx, sy, nodeR, nodeR * 0.88, colRgb, isSel, true);
 
       ctx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
       ctx.font = 'bold 10px ui-monospace, monospace';
