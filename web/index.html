@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="OVERED.LINK — Dedicated Armored Core V multiplayer network. Crossplay OveredV &amp; RPCS3, persistent World Mode, and zero-account Independent lobbies.">
+<meta name="description" content="OVERED.LINK — Dedicated Armored Core V and Verdict Day multiplayer network. Crossplay OveredV &amp; RPCS3, persistent World Mode, and zero-account Independent lobbies.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23080d12'/%3E%3Cpath d='M12 12 L32 54 L52 12' fill='none' stroke='%23ff8a2a' stroke-width='7' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E">
-<title>OVERED.LINK // ARMORED CORE V NETWORK</title>
+<title>OVERED.LINK // ARMORED CORE V &amp; VERDICT DAY NETWORK</title>
 <style>
   :root{
     --bg:#06090d;
@@ -20,8 +20,8 @@
     --line-sub:#16232e;
     --spec:rgba(165,212,240,.08);
     --fg:#e6eff4;
-    --muted:#8fa5b5;
-    --dim:#738b9c;
+    --muted:#acc1d1;
+    --dim:#92aabb;
     --or:#ff8a2a;
     --or-hi:#ffa657;
     --or-deep:#b84c0c;
@@ -38,7 +38,9 @@
   body{
     min-height:100vh;
     background:
-      radial-gradient(ellipse 90% 60% at 50% 0%,rgba(28,54,74,.20),transparent 65%),
+      linear-gradient(90deg,#192a3528 1px,transparent 1px) center / 56px 56px,
+      linear-gradient(#192a3528 1px,transparent 1px) center / 56px 56px,
+      radial-gradient(ellipse 90% 65% at 50% 0%,#182a39,transparent 80%),
       var(--bg);
     color:var(--fg);
     font:14px/1.45 var(--sans);
@@ -69,7 +71,7 @@
     justify-content:space-between;
     gap:12px;
     flex-wrap:wrap;
-    padding:7px 13px;
+    padding:11px 14px;
     border:1px solid var(--line);
     background:linear-gradient(180deg,#121c26 0%,#0b1219 52%,#080d13 53%,#0a1016 100%);
     box-shadow:inset 0 1px 0 var(--spec);
@@ -84,12 +86,20 @@
     min-width:0;
   }
   .brand-mark{
-    width:18px;
-    height:16px;
+    width:28px;
+    height:24px;
     flex-shrink:0;
     display:block;
   }
+  .brand-bar::after,.net-guide h2::after{
+    content:"";
+    background:repeating-linear-gradient(-60deg,#647a8a66 0 3px,transparent 3px 7px);
+    height:10px;
+    flex:1;
+  }
+  .brand-meta{order:1;flex-wrap:wrap}
   .brand-title{
+    font-size:17px;
     color:var(--fg);
     font-weight:700;
     letter-spacing:.14em;
@@ -195,7 +205,7 @@
     display:flex;
     flex-direction:column;
     min-width:0;
-    height:clamp(490px,67vh,600px);
+    height:clamp(536px,calc(100vh - 224px),638px);
   }
 
   /* Folder Tab Strip */
@@ -206,18 +216,19 @@
     z-index:2;
   }
   .folder-tabs.left-tabs{
-    gap:0;
+    display:grid;
+    grid-template-columns:1fr 1fr 1.58fr;
   }
   .folder-tabs.right-tabs{
     display:grid;
-    grid-template-columns:0.86fr 1.38fr 0.96fr;
+    grid-template-columns:0.8fr 1.4fr 1fr;
   }
 
   .ftab{
     appearance:none;
     position:relative;
-    height:34px;
-    padding:0 16px;
+    height:39px;
+    padding:0 10px;
     background:linear-gradient(180deg,#0c131a 0%,#070c11 100%);
     border:1.5px solid var(--line);
     border-bottom:1.5px solid var(--line);
@@ -236,7 +247,7 @@
     min-width:0;
   }
   .folder-tabs.left-tabs .ftab{
-    min-width:122px;
+    min-width:0;
   }
   .folder-tabs.right-tabs .ftab{
     padding:0 10px;
@@ -250,7 +261,7 @@
     border-color:var(--line-hi);
   }
   .ftab.active{
-    height:38px;
+    height:42px;
     background:linear-gradient(180deg,#15212d 0%,var(--panel) 62%);
     color:var(--fg);
     border-color:var(--line-hi);
@@ -312,11 +323,11 @@
     height:100%;
     display:block;
   }
+  .radar-tools{
+    display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
+    gap:6px;padding:9px 12px;border-bottom:1px solid var(--line);background:#0b131b;
+  }
   .map-hud-top{
-    position:absolute;
-    top:10px;
-    right:12px;
-    z-index:3;
     display:flex;
     align-items:center;
     gap:8px;
@@ -330,10 +341,6 @@
   }
   .map-hud-top b{color:var(--fg);font-weight:700}
   .map-layers{
-    position:absolute;
-    top:10px;
-    left:12px;
-    z-index:4;
     display:flex;
     align-items:center;
     gap:4px;
@@ -341,7 +348,7 @@
   }
   .layer-btn{
     appearance:none;
-    padding:4px 8px;
+    padding:7px 9px;
     background:rgba(6,10,15,.86);
     border:1px solid #243b49;
     color:#8da6b5;
@@ -350,6 +357,8 @@
     cursor:pointer;
     transition:border-color .12s, color .12s, background .12s;
   }
+  .layer-btn::before{content:"";display:inline-block;width:5px;height:5px;margin-right:6px;border:1px solid currentColor}
+  .layer-btn.active::before{background:var(--or);border-color:var(--or)}
   .layer-btn:hover{border-color:#4e8199;color:#e6eff4}
   .layer-btn.active{
     background:rgba(255,138,42,.15);
@@ -358,7 +367,7 @@
   }
   .map-hint{
     position:absolute;
-    bottom:8px;
+    top:8px;
     right:10px;
     z-index:3;
     padding:3px 7px;
@@ -374,7 +383,7 @@
     z-index:6;
     display:none;
     min-width:225px;
-    max-width:305px;
+    max-width:min(315px,100% - 16px);max-height:calc(100% - 16px);overflow:auto;overflow-wrap:anywhere;
     padding:10px 12px;
     background:rgba(7,12,18,.96);
     border:1px solid #3c6b82;
@@ -419,7 +428,7 @@
   .map-tt-close:hover{border-color:#ff8a2a;color:#fff}
   .map-tt-title{font-size:13px;font-weight:700;color:#fff;margin-bottom:4px}
   .map-tt-row{display:flex;justify-content:space-between;gap:10px;color:#9bb5c4;font-size:11px;margin-top:2px}
-  .map-tt-row b{color:#f0f6fa;font-weight:700}
+  .map-tt-row b{text-align:right;color:#f0f6fa;font-weight:700}
   .map-tt-boss{
     margin-top:6px;
     padding:4px 7px;
@@ -431,6 +440,7 @@
   }
   .map-tt-blocks{display:flex;gap:4px;margin-top:6px}
   .map-tt-blk{
+    min-width:0;
     flex:1;
     padding:3px 4px;
     border:1px solid var(--line-sub);
@@ -461,20 +471,7 @@
   }
   .map-tt-cta:hover{background:rgba(255,138,42,.28);color:#fff}
   .map-tt-pinhint{font-size:9.5px;color:#7f9aa9;letter-spacing:.04em}
-  .lg-btn{
-    appearance:none;
-    background:transparent;
-    border:0;
-    padding:0;
-    color:inherit;
-    font:inherit;
-    cursor:pointer;
-    display:inline-flex;
-    align-items:center;
-  }
-  .lg-btn:hover{color:#e6eff4}
-  .lg-btn.off{opacity:.38;text-decoration:line-through}
-  .lg-flare-w,.lg-flare-r,.lg-boss,.lg-fac{
+  .lg-flare-w,.lg-flare-r,.lg-boss{
     display:inline-block;
     margin-right:4px;
     vertical-align:middle;
@@ -484,7 +481,6 @@
   .lg-flare-w{color:#ffffff;text-shadow:0 0 4px rgba(255,255,255,.85)}
   .lg-flare-r{color:#ff4d4d;text-shadow:0 0 4px rgba(255,60,60,.85)}
   .lg-boss{color:#ffd24d;font-size:10px;letter-spacing:-.04em}
-  .lg-fac{width:7px;height:7px;border-radius:1px}
   .mobile-city-drawer{
     display:none;
     background:#070d14;
@@ -502,6 +498,9 @@
     justify-content:space-between;
     align-items:center;
   }
+  .mobile-city-drawer summary::after{content:"+";margin-left:6px}
+  .mobile-city-drawer[open] summary::after{content:"−"}
+  #mobile-city-count{margin-left:auto}
   .mobile-city-drawer summary::-webkit-details-marker{display:none}
   .mobile-city-grid{
     display:grid;
@@ -520,29 +519,21 @@
     cursor:pointer;
   }
   .mobile-city-btn b{color:#ff8a2a}
-  @media (max-width:540px){
-    .mobile-city-drawer{display:block}
-    .map-hint{display:none}
-    .layer-btn[data-layer="city"]{display:none}
-    .map-layers{top:8px;left:8px;gap:3px}
-    .layer-btn{padding:3px 6px;font-size:9px}
-    .map-hud-top{top:8px;right:8px;padding:3px 6px;font-size:9px;gap:5px}
-  }
   .map-hud-bot{
     position:relative;
     z-index:3;
     flex-shrink:0;
     display:flex;
-    align-items:center;
-    justify-content:space-between;
-    gap:12px;
-    flex-wrap:wrap;
-    padding:7px 12px;
+    flex-direction:column;
+    gap:9px;
+    padding:10px 12px;
     background:#070c12;
     border-top:1px solid var(--line-sub);
     font:10.5px/1.25 var(--mono);
   }
   .legend{
+    justify-content:space-between;
+    font-size:11px;
     display:flex;
     align-items:center;
     gap:12px;
@@ -559,16 +550,14 @@
   }
   .lg-or{background:var(--or);box-shadow:0 0 6px var(--or)}
   .lg-cy{background:var(--cy);box-shadow:0 0 6px var(--cy)}
-  .lg-ring{border:1.5px solid var(--cy);background:transparent}
-  .lg-cross{color:var(--err);font-weight:700;margin-right:4px}
+  .legend span{white-space:nowrap}
+  .legend span:nth-last-child(-n+3) i{border-radius:0}
   .sectors-readout{
-    color:var(--dim);
-    text-align:right;
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-    max-width:52%;
+    color:var(--muted);
+    border-top:1px solid var(--line-sub);padding-top:7px;
+    overflow:auto;white-space:nowrap;scrollbar-width:none;
   }
+  .sectors-readout::-webkit-scrollbar{display:none}
 
   /* === LEFT PANEL: TAB 2 — WORLD WAR (CONQUEST + OPS) === */
   .pane-scroll{
@@ -582,6 +571,14 @@
     scrollbar-width:thin;
     scrollbar-color:#243542 transparent;
   }
+  .pane-scroll>*{flex-shrink:0}
+  .war-tabs .mini-tab{font-size:15px;text-align:left;padding:12px 14px}
+  .war-tabs span{font-size:12px;letter-spacing:.04em;color:var(--fg);margin-left:10px}
+  .war-tabs .active{box-shadow:inset 3px 0 var(--or)}
+  .war-tabs [data-war="acvd"].active{background:var(--cy-bg);color:var(--cy);box-shadow:inset 3px 0 var(--cy)}
+  .sector-grid>.quiet{grid-column:1/-1}
+  .sector-card.selected{outline:2px solid var(--fg)}
+  .sector-card .boss-label{color:#ffd24d;font:11px/1.3 var(--mono)}
   .terr-meta{
     display:grid;
     grid-template-columns:repeat(3,minmax(0,1fr));
@@ -621,11 +618,11 @@
   .fp-tag{display:inline-block;padding:1px 5px;font:700 8.5px/1.25 var(--mono);letter-spacing:.09em;color:#051018;background:var(--cy);text-transform:uppercase;vertical-align:middle}
   .fp-tag.finale{background:var(--or);color:#120800;margin-left:6px}
   .sector-fp{display:flex;align-items:center;margin-top:1px}
-  .sector-hd{display:flex;justify-content:space-between;align-items:baseline;gap:6px;min-width:0}
+  .sector-hd{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px;min-width:0}
   .sector-code{font:700 10px/1 var(--mono);letter-spacing:.08em;color:var(--cy);white-space:nowrap}
   .sector-cnt{font:10px/1 var(--mono);color:var(--dim);white-space:nowrap}
-  .sector-name{font-size:12px;font-weight:700;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .sector-owner{font:10.5px/1.2 var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sector-name{font-size:12px;font-weight:700;color:var(--fg)}
+  .sector-owner{font:11px/1.25 var(--mono);color:var(--muted)}
   .sector-owner.or{color:var(--or)}
   .blk-pips{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;margin-top:auto;padding-top:3px}
   .blk-pip{height:6px;background:#13212c;border:1px solid #213544;position:relative;overflow:hidden}
@@ -663,9 +660,9 @@
     min-width:0;
   }
   .boss-row:first-child{border-top:none;padding-top:0}
-  .boss-name{color:var(--fg);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .boss-name{color:var(--fg);font-weight:600;overflow-wrap:anywhere;min-width:0}
   .boss-name.upcoming{color:var(--dim);font-weight:400}
-  .boss-time{color:var(--dim);font-size:10.5px;white-space:nowrap;flex-shrink:0}
+  .boss-time{color:var(--muted);font-size:10.5px;text-align:right;max-width:48%;flex-shrink:0}
   .boss-surge-hdr{
     display:flex;
     justify-content:space-between;
@@ -696,21 +693,12 @@
   .headline-item b{color:var(--fg);font-weight:600}
 
   /* === LEFT PANEL: TAB 3 — LOBBIES & LEADERBOARDS === */
-  .lobbies-split{
-    flex:1;
-    min-height:0;
-    display:grid;
-    grid-template-columns:1.25fr 1fr;
-    gap:14px;
-  }
-  .lobbies-split.single{
-    grid-template-columns:1fr;
-    align-content:start;
-  }
-  .sub-col.compact{
-    padding-top:8px;
-    border-top:1px solid var(--line-sub);
-  }
+  .lobbies-split{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  #lb-board-label{font:700 12px/1.35 var(--mono);color:var(--or-hi)}
+  .score-head{display:flex;justify-content:space-between;color:var(--dim);font:11px var(--mono)}
+  .lobby-tabs.mini-tabs{grid-template-columns:repeat(3,1fr)}
+  .sub-col>.quiet{min-height:3em}
+  [hidden]{display:none!important}
   .sub-col{
     display:flex;
     flex-direction:column;
@@ -718,7 +706,7 @@
     min-width:0;
   }
   .sub-hd{
-    display:flex;
+    display:flex;flex-wrap:wrap;
     align-items:center;
     justify-content:space-between;
     gap:8px;
@@ -753,7 +741,7 @@
   }
   .r-tag.live{color:var(--err);border-color:rgba(255,92,87,.5);background:rgba(255,92,87,.09)}
 
-  /* === RIGHT PANEL: TAB 1 — PILOT (WIREFRAME LOGIN & PROFILE) === */
+  /* Pilot login and profile */
   .pilot-pane{
     flex:1;
     min-height:0;
@@ -766,27 +754,36 @@
   }
   .pilot-center{
     width:100%;
-    max-width:340px;
-    margin:auto;
+    margin:0 auto;
     display:flex;
     flex-direction:column;
   }
 
-  /* Iconic V / OVERED Crest (exact wireframe centerpiece) */
+  .pilot-pane{gap:20px}
+  .pilot-pane>*{flex:none}
   .crest-wrap{
-    display:flex;
-    flex-direction:column;
-    align-items:center;
-    justify-content:center;
-    margin:6px 0 30px;
-    user-select:none;
+    display:flex;align-items:center;gap:16px;
+    background:linear-gradient(110deg,#26344099,transparent),repeating-linear-gradient(-60deg,transparent 0 5px,#87afca09 5px 6px);
+    padding:18px 12px;border-block:1px solid var(--line);margin-bottom:8px;
   }
-  .crest-svg{
-    width:168px;
-    height:112px;
-    display:block;
-    overflow:visible;
+  .crest-svg{width:62px;flex:none}
+  .crest-wrap h1{font:800 clamp(16px,1.4vw,21px)/1.2 var(--sans);letter-spacing:.08em}
+  .crest-wrap p{font-size:12px;color:var(--muted);margin-top:5px}
+  .net-guide{display:grid;gap:9px;grid-template-rows:auto 1fr 1fr;flex:1 0 auto}
+  .net-guide h2{display:flex;gap:12px;align-items:center;font:700 11px var(--mono);letter-spacing:.14em;color:var(--muted)}
+  .net-guide button{
+    --accent:var(--or);position:relative;cursor:pointer;
+    background:linear-gradient(100deg,#17212b,#0b1219);
+    border:1px solid var(--line);border-left:3px solid var(--accent);
+    padding:12px 28px 12px 12px;text-align:left;color:var(--muted);font-size:12px;
   }
+  .net-guide button:last-child{--accent:var(--cy)}
+  .net-guide button:hover{border-color:var(--accent)}
+  .net-guide button::after{content:"›";position:absolute;right:10px;top:calc(50% - 16px);color:var(--accent);font-size:22px}
+  .net-guide b{display:block;color:var(--accent);font:700 12px/1.4 var(--mono);letter-spacing:.1em;margin-bottom:4px}
+  .net-guide small{color:var(--muted);margin-left:6px;font-size:10px;letter-spacing:.04em}
+  .inline-link{border:0;background:none;cursor:pointer;color:var(--cy);text-decoration:underline}
+  .pane-scroll{overflow-wrap:anywhere}
 
   /* Wireframe Horizontal [ LABEL ] [ INPUT ] Rows */
   .auth-subpane{display:none;flex-direction:column;gap:12px}
@@ -808,7 +805,7 @@
     font:600 10.5px/1 var(--mono);
     letter-spacing:.07em;
     color:var(--muted);
-    text-transform:lowercase;
+    text-transform:uppercase;
     user-select:none;
   }
   .wf-inp-wrap{
@@ -820,7 +817,7 @@
   .wf-inp{
     width:100%;
     min-width:0;
-    height:34px;
+    height:39px;
     padding:6px 10px;
     background:#05090e;
     border:1.5px solid var(--line);
@@ -954,8 +951,7 @@
     flex-direction:column;
     gap:14px;
     width:100%;
-    max-width:348px;
-    margin:auto;
+    margin:0 auto;
   }
   .pf-hero{
     display:flex;
@@ -1031,7 +1027,7 @@
     flex-shrink:0;
   }
   .mini-tab{
-    padding:7px 8px;
+    padding:10px 8px;
     border:none;
     background:transparent;
     color:var(--muted);
@@ -1041,6 +1037,13 @@
   }
   .mini-tab + .mini-tab{border-left:1px solid var(--line)}
   .mini-tab.active{background:var(--or-bg);color:var(--or-hi)}
+  .mini-tab:is([data-lb-title="acvd"],[data-setup="acvd"],[data-room="acvd"]).active{background:var(--cy-bg);color:var(--cy)}
+  .mini-tab:hover{color:white}
+  .setup-files{display:grid;gap:9px}
+  .setup-files .dl-row{padding:8px;border:1px solid var(--line-hi);background:#0d1821}
+  .setup-files .btn-sm{flex:auto;min-height:34px}
+  .setup-files .mini-tabs{margin-top:2px}
+  .setup-files .sub-hd{color:var(--fg)}
   .connect-pane{display:none;flex-direction:column;gap:9px}
   .connect-pane.active{display:flex}
   .step-list{
@@ -1090,7 +1093,7 @@
     background:var(--bg-deep);
     font:11px/1.2 var(--mono);
   }
-  .addr-l{display:flex;align-items:center;gap:6px;min-width:0}
+  .addr-l{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
   .addr-tag{
     font-size:9px;
     font-weight:700;
@@ -1101,7 +1104,7 @@
     flex-shrink:0;
   }
   .addr-tag.cy{color:var(--cy)}
-  .addr-row code{color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .addr-row code{color:var(--fg);font:11px var(--mono);overflow-wrap:anywhere}
   .copy-btn{
     padding:3px 7px;
     border:1px solid var(--line);
@@ -1244,18 +1247,13 @@
     color:var(--muted);
   }
 
-  /* === BOTTOM ROW — 3 CENTERED COMPACT STATUS BOXES (WIREFRAME) === */
+  /* Network and campaign shortcuts */
   .bottom-boxes{
-    display:flex;
-    justify-content:center;
-    align-items:stretch;
-    gap:18px;
-    flex-wrap:wrap;
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;
   }
   .status-box{
     appearance:none;
-    flex:0 1 256px;
-    min-width:210px;
+    min-width:0;
     padding:12px 15px;
     background:linear-gradient(180deg,#121c26 0%,#0a1016 52%,#080d12 53%,#0b1218 100%);
     box-shadow:inset 0 1px 0 var(--spec);
@@ -1282,6 +1280,7 @@
     box-shadow:inset 0 2px 0 var(--cy);
   }
   .sb-top{
+    flex-wrap:wrap;
     display:flex;
     align-items:center;
     justify-content:space-between;
@@ -1297,7 +1296,7 @@
     gap:7px;
   }
   .sb-tag{
-    font-size:9.5px;
+    font-size:10px;
     font-weight:600;
     letter-spacing:.08em;
     color:var(--dim);
@@ -1305,9 +1304,6 @@
   .sb-val{
     font:600 12.5px/1.2 var(--mono);
     color:var(--muted);
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis;
   }
   .sb-val.or{color:var(--or)}
   .sb-val.cy{color:var(--cy)}
@@ -1536,37 +1532,85 @@
     text-transform:uppercase;
   }
 
-  /* === RESPONSIVE === */
-  @media (max-width: 1020px){
-    .shell{padding:16px 14px 16px;gap:14px}
-    .console-grid{grid-template-columns:1fr;gap:16px}
-    .folder-panel{height:auto}
-    .folder-panel.left-panel .folder-body{min-height:360px}
-    .folder-panel.right-panel .folder-body{min-height:430px}
-    .map-stage{min-height:315px}
-    .sector-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-    .world-grid{grid-template-columns:1fr}
-    .lobbies-split{grid-template-columns:1fr}
-    .status-box{flex:1 1 200px}
+  /* Stacked panels grow with their contents, including the City drawer. */
+  @media (max-width:1150px), (max-height:820px){
+    .pilot-pane{padding:14px;gap:14px}
+    .crest-wrap{padding:10px;gap:12px;margin-bottom:2px}
+    .crest-svg{width:48px}
+    .net-guide button{padding:8px 22px 8px 10px}
+    .folder-tabs .ftab{font-size:10.5px;letter-spacing:.06em}
+    .status-box{padding:11px}
+    .legend{gap:8px}
+    .folder-tabs.right-tabs .ftab{padding:0 4px}
   }
-  @media (max-width: 540px){
-    .brand-bar{padding:6px 10px}
-    .brand-sub{display:none}
-    .folder-tabs.left-tabs{
-      display:grid;
-      grid-template-columns:repeat(3,1fr);
-    }
-    .folder-tabs.left-tabs .ftab{min-width:0;padding:0 6px;font-size:10px}
-    .folder-tabs.right-tabs .ftab{padding:0 6px;font-size:10px;letter-spacing:.06em}
-    .pilot-pane{padding:16px 14px}
+  @media (max-width:1020px){
+    .shell{padding:14px;gap:14px}
+    .console-grid{grid-template-columns:minmax(0,1fr);gap:16px}
+    .folder-panel{height:auto}
+    .folder-body,.fpanel-pane,.pane-scroll,.pilot-pane{flex:auto}
+    .map-stage{flex:none;height:clamp(238px,54vw,500px)}
+    .bottom-boxes{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+  @media (min-width:751px) and (max-width:1020px){
+    .pilot-pane{display:grid;grid-template-columns:1.15fr 1fr;align-items:center;gap:24px}
+  }
+  @media (max-width:750px){
+    .sector-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .world-grid,.lobbies-split{grid-template-columns:1fr}
+    .war-tabs span{display:block;margin:5px 0 0}
+    .legend{justify-content:flex-start;gap:8px 12px}
+    .brand-sub,#net-meta,.map-hint{display:none}
+    .folder-tabs.left-tabs .ftab{font-size:10px;letter-spacing:.04em}
+    #ltab-lobbies-n{display:none}
+    .layer-btn{letter-spacing:.04em;padding:7px 6px}
+    .map-hud-top{padding:5px}
+  }
+  @media (max-width:540px){
+    .shell{padding:10px;gap:10px}
+    .brand-bar{padding:10px;gap:8px}
+    .brand-meta{font-size:9px;letter-spacing:.04em}
+    .brand-meta>span:last-child{display:none}
+    .brand-title{font-size:14px}
+    .brand-mark{width:21px}
+    .folder-tabs.left-tabs{grid-template-columns:.8fr 1fr 1.35fr}
+    .folder-tabs.left-tabs .ftab,.folder-tabs.right-tabs .ftab{padding:0 3px;font-size:10px;letter-spacing:.04em;gap:4px}
+    #ltab-lobbies{white-space:normal;line-height:1.3}
     .wf-row{grid-template-columns:78px minmax(0,1fr)}
     .wf-inp{font-size:16px}
-    .map-stage{min-height:245px}
-    .sectors-readout{max-width:100%;text-align:left}
-    .terr-meta{grid-template-columns:1fr}
-    .mode-grid{grid-template-columns:1fr}
-    .bottom-boxes{flex-direction:column;gap:10px}
-    .status-box{min-width:0;width:100%}
+    .mobile-city-drawer{display:block}
+    .mobile-city-drawer summary{padding:12px;letter-spacing:.04em}
+    .mobile-city-btn span{display:block;color:#ffd24d}
+    .layer-btn[data-layer="city"]{display:none}
+    .radar-tools{padding:6px;gap:4px}
+    .layer-btn{padding:9px 6px;font-size:9px}
+    .map-hud-top{padding:4px;border:0;font-size:9px;gap:4px}
+    .legend{display:grid;grid-template-columns:auto auto auto auto;justify-content:space-between;font-size:10px;gap:9px 4px}
+    .map-hud-bot{padding:9px}
+    .terr-meta,.mode-grid{grid-template-columns:1fr}
+    .terr-pill{flex-direction:row;align-items:center;justify-content:space-between;gap:10px}
+    .terr-v{text-align:right}
+    .pane-scroll{padding:12px}
+    .bottom-boxes{gap:8px}
+    .sb-tag{font-size:9px}
+    .sb-val{font-size:11px}
+    .sb-top{flex-direction:column;align-items:start;gap:5px}
+    .map-tt-close{padding:6px 9px}
+  }
+  @media (max-width:380px){
+    .brand-bar::after,.layer-btn::before{display:none}
+    .brand-title{font-size:12px}
+    .brand-pill{padding:2px;letter-spacing:0}
+    .brand-left{gap:4px}
+    .legend{font-size:9px}
+    .btn-wf{padding:0 5px;font-size:10px}
+    .pilot-pane{padding:11px}
+    .wf-inp{font-size:14px}
+    .folder-tabs.right-tabs .ftab{font-size:9px}
+    .net-guide small{margin-left:2px}
+    .mobile-city-drawer summary{font-size:10px;padding:12px 8px}
+    .war-tabs .mini-tab{padding:10px}
+    .war-tabs span{font-size:10px}
+    .ftab-badge{font-size:9px}
   }
 </style>
 </head>
@@ -1578,11 +1622,11 @@
         <path d="M3 2 L14 22 L25 2" fill="none" stroke="#ff8a2a" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter"/>
       </svg>
       <span class="brand-title">OVERED.LINK</span>
-      <span class="brand-sub"><em>//</em>ARMORED CORE V &amp; VERDICT DAY NETWORK</span>
+      <span class="brand-sub"><em>//</em>ARMORED CORE V &amp; VERDICT DAY</span>
     </div>
     <div class="brand-meta">
       <span class="brand-pill">ACV 01.03 · ACVD 01.02</span>
-      <span>OVEREDV &amp; RPCS3 CROSSPLAY</span>
+      <span>OVEREDV × RPCS3</span>
     </div>
   </header>
 
@@ -1625,65 +1669,72 @@
           WORLD WAR
         </button>
         <button id="ltab-lobbies" class="ftab cy-accent" type="button" role="tab" aria-selected="false" aria-controls="lpane-lobbies" data-ltab="lobbies" tabindex="-1">
-          LOBBIES <span class="ftab-badge" id="ltab-lobbies-n"></span>
+          <span>LOBBIES &amp; LEADERBOARDS</span> <span class="ftab-badge" id="ltab-lobbies-n"></span>
         </button>
       </div>
 
       <div class="folder-body">
         <!-- Left Pane 1: Global Radar Map -->
         <div id="lpane-pilots" class="fpanel-pane active" role="tabpanel" aria-labelledby="ltab-pilots">
-          <div class="map-stage" id="map-stage">
-            <canvas id="map" width="1280" height="640" aria-label="Verdict War and Armored Core V tactical radar map"></canvas>
+          <div class="radar-tools">
             <div class="map-layers" role="group" aria-label="Map layer toggles">
               <button type="button" class="layer-btn active" data-layer="pilots" aria-pressed="true">PILOTS</button>
-              <button type="button" class="layer-btn active" data-layer="fronts" aria-pressed="true">FRONTS</button>
+              <button type="button" class="layer-btn active" data-layer="fronts" aria-pressed="true">ACVD FRONTS</button>
               <button type="button" class="layer-btn active" data-layer="bosses" aria-pressed="true">BOSSES</button>
-              <button type="button" class="layer-btn active" data-layer="city" aria-pressed="true">CITY</button>
+              <button type="button" class="layer-btn active" data-layer="city" aria-pressed="true">ACV CITY</button>
             </div>
             <div class="map-hud-top">
               <span id="dot" class="dot"></span>
               <b id="status">CONNECTING...</b>
               <span id="net-meta">SYNCING</span>
             </div>
-            <div class="map-hint">HOVER OR CLICK ZONE TO INSPECT</div>
+          </div>
+          <div class="map-stage" id="map-stage">
+            <canvas id="map" width="1280" height="640" aria-label="Pilot locations, ACVD Verdict War fronts and ACV City sectors. Select a marker for details."></canvas>
+            <div class="map-hint">SELECT MARKER FOR DETAILS</div>
             <div id="map-tooltip" class="map-tooltip" role="dialog" aria-hidden="true"></div>
           </div>
           <details id="mobile-city-drawer" class="mobile-city-drawer">
             <summary>
               <span>THE CITY // ACV CONQUEST</span>
-              <span id="mobile-city-count">0/24 ▾</span>
+              <span id="mobile-city-count">—</span>
             </summary>
             <div id="mobile-city-grid" class="mobile-city-grid"></div>
           </details>
           <div class="map-hud-bot">
             <div class="legend">
-              <button type="button" class="lg-btn" data-layer="pilots"><i class="lg-or"></i>OVERED</button>
-              <button type="button" class="lg-btn" data-layer="pilots"><i class="lg-cy"></i>INDEP</button>
-              <button type="button" class="lg-btn" data-layer="pilots"><span class="lg-flare-w">✦</span>ACV</button>
-              <button type="button" class="lg-btn" data-layer="pilots"><span class="lg-flare-r">✦</span>ACVD</button>
-              <button type="button" class="lg-btn" data-layer="bosses"><span class="lg-boss">[◆]</span>BOSS</button>
-              <button type="button" class="lg-btn" data-layer="fronts"><span class="lg-fac" style="background:#ff5a36"></span>SIR</button>
-              <button type="button" class="lg-btn" data-layer="fronts"><span class="lg-fac" style="background:#38b6ff"></span>VEN</button>
-              <button type="button" class="lg-btn" data-layer="fronts"><span class="lg-fac" style="background:#4cd97b"></span>EVG</button>
+              <span><i class="lg-or"></i>Overed</span>
+              <span><i class="lg-cy"></i>Independent</span>
+              <span><b class="lg-flare-w">✦</b>ACV</span>
+              <span><b class="lg-flare-r">✦</b>ACVD</span>
+              <span><b class="lg-boss">[◆]</b>Boss</span>
+              <span><i style="background:#ff5a36"></i>Sirius</span>
+              <span><i style="background:#38b6ff"></i>Venide</span>
+              <span><i style="background:#4cd97b"></i>Evergreen</span>
             </div>
-            <div id="regions" class="sectors-readout">Checking sectors...</div>
+            <div id="regions" class="sectors-readout" tabindex="0">Checking pilot locations…</div>
           </div>
         </div>
 
         <!-- Left Pane 2: World War (Conquest Map + Season/Boss/Teams) -->
         <div id="lpane-world" class="fpanel-pane" role="tabpanel" aria-labelledby="ltab-world">
           <div class="pane-scroll">
+            <div class="mini-tabs war-tabs" role="group" aria-label="World War game">
+              <button type="button" class="mini-tab" data-war="acv">ACV <span>The City · Conquest</span></button>
+              <button type="button" class="mini-tab" data-war="acvd">ACVD <span>Verdict War</span></button>
+            </div>
+            <div id="war-guide" class="quiet"></div>
             <div class="terr-meta">
               <div class="terr-pill">
                 <span class="terr-k">Season</span>
                 <span class="terr-v or" id="tm-season">Checking...</span>
               </div>
               <div class="terr-pill">
-                <span class="terr-k">Territories</span>
+                <span class="terr-k" id="tm-control">Claimed blocks</span>
                 <span class="terr-v cy" id="tm-counts">0 / 24</span>
               </div>
               <div class="terr-pill">
-                <span class="terr-k">Active Boss</span>
+                <span class="terr-k">Active bosses</span>
                 <span class="terr-v" id="tm-boss">—</span>
               </div>
             </div>
@@ -1700,7 +1751,7 @@
                 <div id="w-boss-list" class="quiet">Checking schedule...</div>
               </div>
               <div class="w-box">
-                <h3>Top Teams</h3>
+                <h3 id="teams-title">Top teams</h3>
                 <div id="w-team-list" class="quiet">Checking roster...</div>
               </div>
             </div>
@@ -1714,22 +1765,28 @@
           <div class="pane-scroll">
             <div id="lobbies-split" class="lobbies-split">
               <div class="sub-col">
-                <div class="sub-hd">
-                  Independent Lobbies
-                  <span id="ops-meta">0 LOBBIES</span>
+                <div class="sub-hd">Independent lobbies <span id="ops-meta"></span></div>
+                <p class="quiet">Join Free Battle in OveredV without an account. Overed crossplay rooms appear in-game only.</p>
+                <div class="mini-tabs lobby-tabs" role="group" aria-label="Filter Independent lobbies">
+                  <button class="mini-tab active" type="button" data-room="all" aria-pressed="true">ALL</button>
+                  <button class="mini-tab" type="button" data-room="acv" aria-pressed="false">ACV</button>
+                  <button class="mini-tab" type="button" data-room="acvd" aria-pressed="false">ACVD</button>
                 </div>
-                <div id="rooms" class="rooms">
-                  <div class="quiet">Loading lobbies...</div>
-                </div>
+                <div id="rooms" class="rooms"><div class="quiet">Loading lobbies…</div></div>
               </div>
               <div id="lb-col" class="sub-col">
-                <div class="sub-hd">
-                  <span>OVERED Leaderboards · <span id="lb-board-label">ACV BOARD 1</span></span>
-                  <span>
-                    <button class="mini-tab active" type="button" data-lb-title="acv" aria-pressed="true">ACV</button>
-                    <button class="mini-tab" type="button" data-lb-title="acvd" aria-pressed="false">ACVD</button>
-                  </span>
+                <div class="sub-hd">Leaderboards <span id="lb-source">Overed · RPCN</span></div>
+                <p class="quiet">Pilot scores by game. World Mode team standings appear under World War.</p>
+                <div class="mini-tabs" role="group" aria-label="Leaderboard game">
+                  <button class="mini-tab" type="button" data-lb-title="acv">ACV</button>
+                  <button class="mini-tab" type="button" data-lb-title="acvd">ACVD</button>
                 </div>
+                <div id="vd-boards" class="mini-tabs" role="group" aria-label="ACVD leaderboard">
+                  <button class="mini-tab" type="button" data-board="2">Hardcore</button>
+                  <button class="mini-tab" type="button" data-board="1">AC5 Total</button>
+                </div>
+                <b id="lb-board-label" aria-live="polite"></b>
+                <div class="score-head"><span>Rank / Pilot</span><span>Score ↓</span></div>
                 <div id="lb-list" class="rooms">
                   <div class="quiet">Loading rankings...</div>
                 </div>
@@ -1744,7 +1801,7 @@
     <div class="folder-panel right-panel" id="account-card">
       <div class="folder-tabs right-tabs" role="tablist" aria-label="Pilot and Connection">
         <button id="rtab-pilot" class="ftab active" type="button" role="tab" aria-selected="true" aria-controls="rpane-pilot" data-rtab="pilot">
-          PILOT
+          PILOT ID
         </button>
         <button id="rtab-connect" class="ftab" type="button" role="tab" aria-selected="false" aria-controls="rpane-connect" data-rtab="connect" tabindex="-1">
           HOW TO CONNECT
@@ -1760,24 +1817,25 @@
           <div class="pilot-pane">
 
             <div id="view-loading" class="pilot-center" style="align-items:center;text-align:center;gap:10px">
-              <div class="quiet">Checking pilot session...</div>
+              <div class="quiet">Checking Overed account…</div>
             </div>
 
             <div id="view-offline" class="pilot-center" style="display:none;text-align:center;gap:10px">
-              <div class="quiet">Account portal is disabled on this standalone node. Independent mode needs no account.</div>
+              <div class="quiet">Accounts are disabled on this server. Choose Independent in OveredV to join Free Battle.</div>
             </div>
 
             <!-- Signed-out Auth View -->
             <div id="view-auth" class="pilot-center" style="display:none">
-              <!-- Subpane 1: Sign In (Exact Wireframe Match) -->
+              <!-- Sign in -->
               <form id="pane-login" class="auth-subpane active" autocomplete="on">
-                <div class="crest-wrap" aria-label="OVERED V">
-                  <svg class="crest-svg" viewBox="0 0 180 116" role="img" aria-label="OVERED V crest">
-                    <path d="M44 10 L90 104 L136 10" fill="none" stroke="#ff8a2a" stroke-width="4.5" stroke-linecap="square" stroke-linejoin="miter"/>
-                    <path d="M51 10 L90 90 L129 10" fill="none" stroke="rgba(255,138,42,0.22)" stroke-width="1.5"/>
-                    <rect x="24" y="44" width="132" height="28" fill="#0a1016" fill-opacity="0.96"/>
-                    <text x="90" y="67" text-anchor="middle" fill="#eef5f9" font-family="'JetBrains Mono',ui-monospace,monospace" font-size="25" font-weight="700" letter-spacing="6">OVERED</text>
+                <div class="crest-wrap">
+                  <svg class="crest-svg" viewBox="0 0 88 76" aria-hidden="true">
+                    <path fill="#ff902e" d="M0 3h12l32 56L76 3h12L44 76Z"/>
+                    <path fill="#b3c7d4" d="M19 3h50L44 46Z"/>
+                    <path fill="#101923" d="M27 8h34L44 36Z"/>
+                    <path fill="#ff902e" d="M35 13h18l-9 15Z"/>
                   </svg>
+                  <div><h1>PILOT SIGN IN</h1><p>One Overed account for ACV &amp; ACVD</p></div>
                 </div>
 
                 <div class="wf-row">
@@ -1809,8 +1867,8 @@
                 </div>
 
                 <div class="wf-sublinks">
-                  <button id="btn-go-recover" class="btn-link-subtle" type="button">recover account</button>
-                  <button id="btn-toggle-tok" class="btn-link-subtle" type="button">first-time code?</button>
+                  <button id="btn-go-recover" class="btn-link-subtle" type="button">Reset password</button>
+                  <button id="btn-toggle-tok" class="btn-link-subtle" type="button">Enter email code</button>
                 </div>
               </form>
 
@@ -1843,7 +1901,7 @@
                   </div>
                 </div>
 
-                <div class="form-hint">3–16 chars, starts with a letter. A verification code is emailed to activate your account on OveredV &amp; RPCS3.</div>
+                <div class="form-hint">Use 3–16 letters, digits, underscores or hyphens. Start with a letter. We’ll email a code to activate your ACV and ACVD account.</div>
 
                 <button class="btn-wf primary" type="submit" data-label="CREATE ACCOUNT" data-busy="CREATING...">CREATE ACCOUNT</button>
               </form>
@@ -1910,8 +1968,12 @@
 
               <div class="pf-stats">
                 <div class="pf-stat">
-                  <span>World Team</span>
+                  <span>ACV team</span>
                   <b id="pf-team">No team</b>
+                </div>
+                <div class="pf-stat">
+                  <span>ACVD team</span>
+                  <b id="pf-team-vd">—</b>
                 </div>
                 <div class="pf-stat">
                   <span>Friends</span>
@@ -1925,92 +1987,113 @@
 
               <div class="pf-actions">
                 <button id="btn-open-modal" class="btn-wf primary full" type="button">FRIENDS &amp; SETTINGS</button>
-                <button id="btn-copy-link" class="btn-wf" type="button">FRIEND LINK</button>
+                <button id="btn-copy-link" class="btn-wf" type="button">COPY FRIEND LINK</button>
                 <button id="btn-logout-quick" class="btn-wf" type="button">SIGN OUT</button>
               </div>
               <div id="pf-card-msg" class="msg" role="status" aria-live="polite"></div>
             </div>
 
+            <div class="net-guide">
+              <h2>NETWORK MODES</h2>
+              <button type="button" data-guide="overedv">
+                <b>OVERED <small>ACCOUNT REQUIRED</small></b>
+                <span>World Mode, friends and crossplay between OveredV and RPCS3.</span>
+              </button>
+              <button type="button" data-guide="independent">
+                <b>INDEPENDENT <small>NO ACCOUNT</small></b>
+                <span>Unranked Free Battle on OveredV. No World Mode progress.</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <!-- Right Pane 2: HOW TO CONNECT -->
         <div id="rpane-connect" class="fpanel-pane" role="tabpanel" aria-labelledby="rtab-connect">
           <div class="pane-scroll">
-            <div class="mini-tabs" role="tablist" aria-label="Client Platform">
-              <button class="mini-tab active" type="button" role="tab" aria-selected="true" data-conn="overedv">OVEREDV CLIENT</button>
-              <button class="mini-tab" type="button" role="tab" aria-selected="false" data-conn="rpcs3">RPCS3 EMULATOR</button>
+            <div class="mini-tabs" role="group" aria-label="Setup game">
+              <button class="mini-tab" type="button" data-setup="acv">ACV · 01.03</button>
+              <button class="mini-tab" type="button" data-setup="acvd">ACVD · 01.02</button>
+            </div>
+            <div class="mini-tabs" role="group" aria-label="Client platform">
+              <button class="mini-tab active" type="button" aria-pressed="true" data-conn="overedv">OVEREDV CLIENT</button>
+              <button class="mini-tab" type="button" aria-pressed="false" data-conn="rpcs3">RPCS3 EMULATOR</button>
             </div>
 
             <div id="conn-overedv" class="connect-pane active">
               <ol class="step-list">
-                <li>Download <b>OveredV</b> (Download tab). On first launch, the Setup Wizard validates your <b>Armored Core V</b> (<code>BLUS30516</code>, auto-updates to <code>01.03</code>) and/or <b>Armored Core: Verdict Day</b> (<code>BLUS31194</code>, auto-updates to <code>01.02</code>) PS3 dump.</li>
-                <li>In the OveredV Hub, sign in with your <b>overed.link</b> callsign to launch <b>PLAY WORLD MODE</b> (Armored Core V persistent 1-save progression, Teams, Conquest &amp; RPCS3 crossplay) or <b>FREE BATTLE / CO-OP (OVERED)</b> (ACV &amp; ACVD custom rooms, Hardcore leaderboards &amp; Friends), or pick <b>INDEPENDENT</b> (no account needed, IP-masked Free Battle lobbies).</li>
-                <li>All server addresses and World keys are pre-configured — no patches or disc edits required.</li>
+                <li>Install <button class="inline-link" type="button" data-go="download">OveredV</button>. The setup wizard checks your PS3 dump and installs the update for <b data-game="acv">Armored Core V (BLUS30516)</b><b data-game="acvd">Verdict Day (BLUS31194)</b>.</li>
+                <li>Choose the game in the Hub. For <b>Overed</b>, sign in with your OveredLink callsign. Choose <b>PLAY WORLD MODE</b> for <b data-game="acv">The City and team Conquest</b><b data-game="acvd">Verdict War and faction fronts</b> or <b>FREE BATTLE / CO-OP (OVERED)</b> for custom rooms.</li>
+                <li id="indep-step">For guest play, choose <b>INDEPENDENT</b>. Free Battle uses separate, unranked lobbies. No sign-in required.</li>
               </ol>
+              <div class="quiet">OveredV configures these servers automatically. No manual patches or keys required.</div>
 
               <div class="addr-list">
                 <div class="addr-row">
                   <span class="addr-l"><span class="addr-tag">OVERED</span><code>v.overed.link:31313</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
                 </div>
-                <div class="addr-row">
+                <div class="addr-row" data-game="acvd">
+                  <span class="addr-l"><span class="addr-tag">ACVD WORLD</span><code>vd.overed.link:50011</code></span>
+                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011">COPY</button>
+                </div>
+                <div class="addr-row" data-game="acv">
                   <span class="addr-l"><span class="addr-tag">ACV WORLD</span><code>v.overed.link:50017</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
                 </div>
                 <div class="addr-row">
-                  <span class="addr-l"><span class="addr-tag cy">INDEP.</span><code>v.overed.link:36100</code></span>
+                  <span class="addr-l"><span class="addr-tag cy">INDEPENDENT</span><code>v.overed.link:36100</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button>
                 </div>
               </div>
             </div>
 
             <div id="conn-rpcs3" class="connect-pane">
-              <div class="rpcn-warn">
-                <b>Warning — 1 World Mode Save per OveredLink Account:</b> Sharing one account across two saves or two PCs with different <code>GPROG.DAT</code> files causes ACV to display &quot;Found save data on server&quot; and overwrite mismatched local progress. Back up every <code>dev_hdd0/home/00000001/savedata/BLUS30516*</code> folder (whole folder, e.g. <code>BLUS30516GAMEDAT0C8/</code>) before joining World Mode, copy the whole folder when moving machines, or register a separate account for a second pilot.
+              <div class="rpcn-warn" data-game="acv">
+                <b>ACV — 1 World Mode Save per OveredLink Account</b><br> Sharing one account across two saves or two PCs with different <code>GPROG.DAT</code> files causes ACV to display &quot;Found save data on server&quot; and overwrite mismatched local progress. Back up every <code>dev_hdd0/home/00000001/savedata/BLUS30516*</code> folder (whole folder, e.g. <code>BLUS30516GAMEDAT0C8/</code>) before joining World Mode, copy the whole folder when moving machines, or register a separate account for a second pilot.
               </div>
               <div class="rpcn-note">
-                <b>Separate Keys per Game (ACV vs ACVD):</b> Armored Core V (<code>v.overed.link:50017</code>, <code>BLUS30516 01.03</code>) and Armored Core: Verdict Day (<code>vd.overed.link:50011</code>, <code>BLUS31194 01.02</code>) use <b>distinct</b> RSA-2048 keys and RPCS3 patches. Always install the matching game&apos;s <code>PATCH .YML</code> and <code>PUBLICKEY.PEM</code> — never copy ACV&apos;s key into ACVD or vice versa.
+                <b>Overed crossplay</b> uses its own RPCN server. Independent lobbies require OveredV.
               </div>
               <ol class="step-list">
-                <li><b>Create Pilot Account:</b> Register a callsign in the <b>PILOT</b> tab here first (separate from main public <code>np.rpcs3.net</code>; shared across ACV &amp; ACVD).</li>
-                <li><b>Add OveredLink RPCN Host:</b> Open RPCS3 → <b>Configuration → RPCN</b> (or <b>Manage → Network Services → RPCN</b>) → <b>Account</b> → <b>Hosts → Add</b>. Enter <code>v.overed.link:31313</code> (or <code>vd.overed.link:31313</code>) in the single <b>Host</b> field (host + port together), select it, and enter your <b>overed.link</b> callsign, password &amp; email token.</li>
-                <li><b>Per-Game Network Config (ACV &amp; ACVD):</b> Right-click <b>Armored Core V</b> (<code>BLUS30516 01.03</code> / <code>BLES01440</code> / <code>BLJS10150</code>) or <b>Armored Core: Verdict Day</b> (<code>BLUS31194 01.02</code> / <code>BLES01898</code> / <code>BLJM61014</code> / PSN digital) → <b>Create / Change Custom Configuration → Network</b>: set Network Status <b>Connected</b>, PSN Status <b>RPCN</b>, enable <b>UPnP</b>, DNS <code>8.8.8.8</code>, leave <b>IP/Hosts switches</b> empty, and click <b>Save custom configuration</b>. <i>(Enables Free Battle, Co-op, Friends, Hardcore leaderboards &amp; OveredV crossplay.)</i></li>
-                <li><b>World Mode Setup (Optional, requires loose / unpacked game files):</b>
-                  Download the matching game&apos;s files below. Drag &amp; drop <code>PATCH .YML</code> onto <b>Manage → Game Patches</b> → <b>Import</b> → check the OveredLink World Mode patch → <b>Save</b>. Then back up your original <code>PS3_GAME/USRDIR/system/publickey.pem</code> in that game&apos;s folder and replace it with the matching <code>PUBLICKEY.PEM</code> below. <i>(No <code>sys_ps3_network.properties</code> edit needed.)</i></li>
+                <li>Register under <button class="inline-link" type="button" data-go="pilot">Pilot ID</button>. Your Overed login works for both games and is separate from public RPCN.</li>
+                <li>In RPCS3 open <b>Configuration → RPCN</b> or <b>Manage → Network Services → RPCN</b>. Under <b>Account → Hosts → Add</b>, enter <code>v.overed.link:31313</code>. Select that host and sign in with your callsign, password and email code.</li>
+                <li>Right-click <b data-game="acv">Armored Core V (BLUS30516 / BLES01440 / BLJS10150)</b><b data-game="acvd">Verdict Day (BLUS31194 / BLES01898 / BLJM61014 / PSN)</b>. Open <b>Create / Change Custom Configuration → Network</b>. Set Network Status to <b>Connected</b>, PSN Status to <b>RPCN</b> and DNS to <code>8.8.8.8</code>. Enable <b>UPnP</b>, leave IP/Hosts switches empty and save.</li>
               </ol>
+              <div class="rpcn-note">RPCS3 uses direct P2P UDP 3658. If matches fail, check UPnP or port forwarding. Double NAT or carrier-grade NAT may prevent direct connections. OveredV supports relay play.</div>
+              <div id="setup-files" class="setup-files">
+                <h3 class="sub-hd">Optional · World Mode files</h3>
+                <div class="mini-tabs" role="group" aria-label="RPCS3 patch and key game">
+                  <button class="mini-tab" type="button" data-setup="acv">ACV · The City</button>
+                  <button class="mini-tab" type="button" data-setup="acvd">ACVD · Verdict War</button>
+                </div>
+                <div class="quiet">Use unpacked game files. Import the selected game’s YML in <b>Manage → Game Patches</b>, enable the OveredLink patch and save. Back up <code>PS3_GAME/USRDIR/system/publickey.pem</code> and replace it with the key below. ACV and ACVD require different keys and patches.</div>
+                <div class="dl-row" data-game="acv">
+                  <a id="dl-rpcs3-patch" class="btn-sm" href="/api/world/rpcs3-patch?title=acv" download="overedlink_acv_world_patch.yml">ACV PATCH .YML</a>
+                  <a id="dl-rpcs3-pubkey" class="btn-sm" href="/api/world/pubkey?title=acv" download="publickey.pem">ACV PUBLIC KEY</a>
+                </div>
+                <div class="dl-row" data-game="acvd">
+                  <a id="dl-rpcs3-patch-acvd" class="btn-sm" href="/api/world/rpcs3-patch?title=acvd" download="overedlink_acvd_world_patch.yml">ACVD PATCH .YML</a>
+                  <a id="dl-rpcs3-pubkey-acvd" class="btn-sm" href="/api/world/pubkey?title=acvd" download="publickey.pem">ACVD PUBLIC KEY</a>
+                </div>
 
-              <div class="rpcn-note">
-                <b>RPCS3 NAT &amp; UPnP Limitation:</b> Stock RPCS3 only uses direct P2P UDP (<code>3658/udp</code>) with no built-in relay fallback (unlike OveredV's automatic relay). Make sure <b>UPnP</b> is enabled in the game&apos;s custom Network config above. If your router lacks UPnP or sits behind double-NAT / ISP CGNAT, RPCS3 cannot hole-punch to other restricted-NAT peers (same as official <code>np.rpcs3.net</code>) — connecting requires working UPnP, UDP <code>3658</code> port forwarding, or playing via <b>OveredV</b>.
               </div>
-
-              <div class="dl-row">
-                <a id="dl-rpcs3-patch" class="btn-sm" href="/api/world/rpcs3-patch?title=acv" download="overedlink_acv_world_patch.yml">ACV PATCH .YML</a>
-                <a id="dl-rpcs3-pubkey" class="btn-sm" href="/api/world/pubkey?title=acv" download="publickey.pem">ACV PUBLICKEY</a>
-              </div>
-              <div class="dl-row" style="margin-top:6px">
-                <a id="dl-rpcs3-patch-acvd" class="btn-sm" href="/api/world/rpcs3-patch?title=acvd" download="overedlink_acvd_world_patch.yml">ACVD PATCH .YML</a>
-                <a id="dl-rpcs3-pubkey-acvd" class="btn-sm" href="/api/world/pubkey?title=acvd" download="publickey.pem">ACVD PUBLICKEY</a>
-              </div>
-
               <div class="addr-list">
                 <div class="addr-row">
                   <span class="addr-l"><span class="addr-tag">RPCN</span><code>v.overed.link:31313</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
                 </div>
-                <div class="addr-row">
-                  <span class="addr-l"><span class="addr-tag">ACV</span><code>v.overed.link:50017</code></span>
+                <div class="addr-row" data-game="acv">
+                  <span class="addr-l"><span class="addr-tag">ACV WORLD</span><code>v.overed.link:50017</code></span>
                   <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
                 </div>
-                <div class="addr-row">
-                  <span class="addr-l"><span class="addr-tag">ACVD</span><code>vd.overed.link:50011</code></span>
+                <div class="addr-row" data-game="acvd">
+                  <span class="addr-l"><span class="addr-tag">ACVD WORLD</span><code>vd.overed.link:50011</code></span>
                   <button class="copy-btn" type="button" data-copy="vd.overed.link:50011">COPY</button>
                 </div>
               </div>
-            </div>
-
-            <div class="rpcn-note">
-              <b>Armored Core-Only RPCN Server:</b> <code>v.overed.link:31313</code> runs isolated from main <code>np.rpcs3.net</code> and only serves Armored Core titles (other PS3 games' matchmaking &amp; trophy sync are blocked — switch your RPCS3 RPCN host back to <code>np.rpcs3.net</code> for non-AC games). Independent mode (<code>:36100</code>) is OveredV-only.
+              <div class="rpcn-note">
+                Switch RPCS3 back to <code>np.rpcs3.net</code> for other games. OveredLink serves Armored Core only.
+              </div>
             </div>
           </div>
         </div>
@@ -2018,6 +2101,7 @@
         <!-- Right Pane 3: DOWNLOAD & INFO -->
         <div id="rpane-download" class="fpanel-pane" role="tabpanel" aria-labelledby="rtab-download">
           <div class="pane-scroll">
+            <h3 class="sub-hd">OveredV client <span>ACV + ACVD</span></h3>
             <a id="dl-hero" class="dl-hero" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener">
               DOWNLOAD OVEREDV (<span id="dl-ver">v0.9.2-beta</span>)
             </a>
@@ -2027,10 +2111,11 @@
               <a class="dl-link" href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">SELF-HOST SERVER</a>
             </div>
 
+            <button class="btn-wf" type="button" data-guide="rpcs3">RPCS3 · Game patches &amp; keys →</button>
             <div class="mode-grid">
               <div class="mode-box or">
                 <b>OVERED</b>
-                <p id="mode-world-desc">Account required. OveredV &amp; RPCS3 crossplay, World Mode (60-day seasons, 5 bosses, v01.03 Shop), Friends &amp; Ranked.</p>
+                <p id="mode-world-desc">Sign in for crossplay, friends and World Mode in ACV and ACVD.</p>
               </div>
               <div class="mode-box cy">
                 <b>INDEPENDENT</b>
@@ -2046,16 +2131,16 @@
             </div>
 
             <details class="faq">
-              <summary>How do World Mode seasons &amp; bosses rotate?</summary>
+              <summary>How do the two wars differ?</summary>
               <div id="faq-season-summary" class="faq-body">
-                Seasons run 60 days by default and automatically roll over at 00:00Z with Conquest winners archived to the Hall of Fame. Each week highlights one Flashpoint Sector plus one featured Extra Mission boss (Mon–Fri), with all 5 retail World Bosses unlocked Sat–Sun UTC and during the 4-day Season Finale.
+                ACV teams fight for 24 blocks across eight sectors in The City. ACVD teams fight for three factions across seven Verdict War fronts. Each game has its own season and boss schedule. Select a game in World War to see the current rotation.
               </div>
             </details>
 
             <details class="faq">
               <summary>Why a dedicated RPCN server?</summary>
               <div class="faq-body">
-                OveredLink runs the open-source RPCN stack on its own isolated host so OveredV and RPCS3 pilots share World Mode teams, conquest seasons, and web friend links without touching the main public RPCN database. OveredV automatically uses IP-masked relay routing; RPCS3 uses direct P2P UDP 3658.
+                OveredLink runs the open-source RPCN stack on its own isolated host so OveredV and RPCS3 pilots share World Mode teams, conquest seasons, and web friend links without touching the main public RPCN database. OveredV automatically uses IP-masked relay routing. RPCS3 uses direct P2P UDP 3658.
               </div>
             </details>
           </div>
@@ -2065,30 +2150,22 @@
 
   </section>
 
-  <!-- BOTTOM ROW: 3 Centered Compact Rectangular Status Boxes (Exact Wireframe Match) -->
-  <section class="bottom-boxes" aria-label="Network Services">
+  <section class="bottom-boxes" aria-label="Network status and shortcuts">
     <button class="status-box active" type="button" data-jump-ltab="pilots">
-      <div class="sb-top">
-        <span class="sb-title"><span id="dot-overed" class="dot"></span>OVERED</span>
-        <span class="sb-tag">CROSSPLAY</span>
-      </div>
-      <div id="rpcn-summary" class="sb-val or">Checking...</div>
+      <span class="sb-top"><span class="sb-title"><span id="dot-overed" class="dot"></span>OVERED</span><span class="sb-tag">PILOT MAP ↗</span></span>
+      <span id="rpcn-summary" class="sb-val or">Checking…</span>
     </button>
-
-    <button class="status-box" type="button" data-jump-ltab="world">
-      <div class="sb-top">
-        <span class="sb-title"><span id="dot-world" class="dot"></span>WORLD MODE</span>
-        <span class="sb-tag">CONQUEST</span>
-      </div>
-      <div id="world-summary" class="sb-val dim">Checking...</div>
+    <button class="status-box" type="button" data-jump-ltab="world" data-jump-game="acv">
+      <span class="sb-top"><span class="sb-title"><span id="dot-world" class="dot"></span>ACV</span><span class="sb-tag">THE CITY ↗</span></span>
+      <span id="world-summary" class="sb-val or">Checking…</span>
     </button>
-
+    <button class="status-box" type="button" data-jump-ltab="world" data-jump-game="acvd">
+      <span class="sb-top"><span class="sb-title"><span id="dot-vd" class="dot"></span>ACVD</span><span class="sb-tag">VERDICT WAR ↗</span></span>
+      <span id="vd-summary" class="sb-val or">Checking…</span>
+    </button>
     <button class="status-box cy" type="button" data-jump-ltab="lobbies">
-      <div class="sb-top">
-        <span class="sb-title"><span id="dot-indep" class="dot"></span>INDEPENDENT</span>
-        <span class="sb-tag">NO ACCT</span>
-      </div>
-      <div id="psnr-summary" class="sb-val cy">Checking...</div>
+      <span class="sb-top"><span class="sb-title"><span id="dot-indep" class="dot"></span>INDEPENDENT</span><span class="sb-tag">LOBBIES ↗</span></span>
+      <span id="psnr-summary" class="sb-val cy">Checking…</span>
     </button>
   </section>
 
@@ -2165,7 +2242,7 @@
         <details class="danger-zone">
           <summary>Delete Account</summary>
           <form id="form-delete" style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-            <div class="quiet">Permanently deletes your OVERED login &amp; friends list on this RPCN server. Note: existing World Mode pilot/team records on the World server remain archived and are not automatically wiped. Enter your password to confirm.</div>
+            <div class="quiet">Permanently deletes your OVERED login &amp; friends list on this RPCN server. Existing World Mode pilot/team records on the World server remain archived. Enter your password to confirm.</div>
             <input id="del-pass" class="wf-inp" type="password" autocomplete="current-password" placeholder="Current password" required>
             <button class="btn-danger" type="submit" data-label="DELETE ACCOUNT PERMANENTLY" data-busy="DELETING...">DELETE ACCOUNT PERMANENTLY</button>
           </form>

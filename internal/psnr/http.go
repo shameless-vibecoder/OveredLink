@@ -240,6 +240,8 @@ type regionStatus struct {
 	IndependentPilots int `json:"independent_pilots"`
 	ACVPilots         int `json:"acv_pilots,omitempty"`
 	ACVDPilots        int `json:"acvd_pilots,omitempty"`
+	OveredACVPilots   int `json:"overed_acv_pilots,omitempty"`
+	OveredACVDPilots  int `json:"overed_acvd_pilots,omitempty"`
 	OpenRooms         int `json:"open_rooms"`
 	InMatch           int `json:"in_match"`
 }
@@ -474,7 +476,12 @@ func isACVDTitleString(title string) bool {
 	if low == "" {
 		return false
 	}
-	return strings.Contains(low, "31194") ||
+	return low == "vd" ||
+		strings.Contains(low, "31194") ||
+		strings.Contains(low, "npwr04749") ||
+		strings.Contains(low, "npub31245") ||
+		strings.Contains(low, "npeb01440") ||
+		strings.Contains(low, "npjb00370") ||
 		strings.Contains(low, "01898") ||
 		strings.Contains(low, "61014") ||
 		strings.Contains(low, "04591") ||
@@ -484,7 +491,34 @@ func isACVDTitleString(title string) bool {
 
 func (s *Server) snapshotMap() mapStatus {
 	overedPeers := s.fetchRPCNPeers()
+	// RPCN reports addresses only. Use recent relay registrations for game
+	// counts only when the address totals agree. Never add relay users twice.
+	type titleCounts struct{ peers, acv, acvd int }
+	counts := make(map[netip.Addr]*titleCounts)
+	for _, ip := range overedPeers {
+		addr, _ := netip.AddrFromSlice(ip)
+		key := addr.Unmap()
+		if counts[key] == nil {
+			counts[key] = &titleCounts{}
+		}
+		counts[key].peers++
+	}
 	s.mu.Lock()
+	if s.ovrl != nil && len(counts) > 0 {
+		for _, ses := range s.ovrl.sessions {
+			if ses.udp == nil || time.Since(ses.lastSeen) > 2*ovrlSweepInterval {
+				continue
+			}
+			if c := counts[ses.udp.AddrPort().Addr().Unmap()]; c != nil {
+				switch ses.comID {
+				case "NPWR03050_00":
+					c.acv++
+				case "NPWR04749_00":
+					c.acvd++
+				}
+			}
+		}
+	}
 	mp := mapStatus{UpdatedUnix: time.Now().Unix(), UnrankedPilots: len(s.users), IndependentPilots: len(s.users), OveredPilots: len(overedPeers), TotalPilots: len(s.users) + len(overedPeers), Regions: make([]regionStatus, 0)}
 	regions := make(map[location]*regionStatus)
 	matches := make(map[uint32]bool)
@@ -495,10 +529,13 @@ func (s *Server) snapshotMap() mapStatus {
 		regions[c.region].Pilots++
 		regions[c.region].UnrankedPilots++
 		regions[c.region].IndependentPilots++
-		if isACVDTitleString(c.title) {
-			regions[c.region].ACVDPilots++
-		} else {
+		switch strings.ToUpper(strings.TrimSpace(c.title)) {
+		case "NPWR03050_00", "BLUS30516", "BLES01440", "BLJS10150", "ACV", "V":
 			regions[c.region].ACVPilots++
+		default:
+			if isACVDTitleString(c.title) {
+				regions[c.region].ACVDPilots++
+			}
 		}
 	}
 	for _, r := range s.rooms {
@@ -524,13 +561,20 @@ func (s *Server) snapshotMap() mapStatus {
 	mp.InMatch = len(matches)
 	s.mu.Unlock()
 
-	for _, ip := range overedPeers {
-		loc := s.locate(ip)
+	for addr, c := range counts {
+		loc := s.locate(addr.AsSlice())
 		if regions[loc] == nil {
 			regions[loc] = &regionStatus{location: loc}
 		}
-		regions[loc].Pilots++
-		regions[loc].OveredPilots++
+		reg := regions[loc]
+		reg.Pilots += c.peers
+		reg.OveredPilots += c.peers
+		if c.acv+c.acvd == c.peers {
+			reg.OveredACVPilots += c.acv
+			reg.OveredACVDPilots += c.acvd
+			reg.ACVPilots += c.acv
+			reg.ACVDPilots += c.acvd
+		}
 	}
 	for _, v := range regions {
 		mp.Regions = append(mp.Regions, *v)

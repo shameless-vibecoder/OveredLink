@@ -15,10 +15,10 @@ const M_MIN = millerY(-57);
 let cssW = 780, cssH = 460, dpr = 1;
 let mapX0 = 0, mapY0 = 0, mapW = 780, mapH = 460;
 let data = { regions: [] };
-let worldData = { enabled: false };
-let worldSyncedOnce = false;
-let worldLastSyncAt = null;
-let territoriesData = null;
+const homeTitle = location.hostname.toLowerCase().startsWith('vd.') ? 'acvd' : 'acv';
+let warTitle = homeTitle;
+let selectedArea = null;
+let worldsLoaded = false;
 let acvWorldData = null;
 let acvTerrData = null;
 let vdWorldData = null;
@@ -27,13 +27,17 @@ let mapHitTargets = [];
 let hoveredTarget = null;
 let pinnedTarget = null;
 let pointerPos = null;
+const mobileMap = matchMedia('(max-width: 540px)');
 const mapLayers = { pilots: true, fronts: true, bosses: true, city: true };
 let currentAcct = null;
 let portalEnabled = true;
 let lastSyncAt = null;
+let mapAvailable = false;
 let activeLeftTab = 'pilots';
 let pendingFriendInvite = null;
 let refreshing = false;
+let snapshotId = 0;
+let pilotLayout = null;
 let rafId = 0;
 
 function isValidPilot(name) {
@@ -90,6 +94,10 @@ const leftTabOrder = ['pilots', 'world', 'lobbies'];
 function selectLeftTab(name, focusTab) {
   if (!leftTabOrder.includes(name)) return;
   activeLeftTab = name;
+  if (name !== 'pilots') {
+    pinnedTarget = hoveredTarget = pointerPos = null;
+    renderMapTooltip(null, false);
+  }
   document.querySelectorAll('.folder-tabs.left-tabs .ftab').forEach(btn => {
     const on = btn.dataset.ltab === name;
     btn.classList.toggle('active', on);
@@ -102,7 +110,7 @@ function selectLeftTab(name, focusTab) {
     if (pane) pane.classList.toggle('active', t === name);
   });
   document.querySelectorAll('.status-box[data-jump-ltab]').forEach(box => {
-    box.classList.toggle('active', box.dataset.jumpLtab === name);
+    box.classList.toggle('active', box.dataset.jumpLtab === name && (!box.dataset.jumpGame || box.dataset.jumpGame === warTitle));
   });
   if (name === 'pilots') {
     requestAnimationFrame(() => { renderBase(); ensureDrawLoop(); });
@@ -123,7 +131,13 @@ document.querySelectorAll('.folder-tabs.left-tabs .ftab').forEach(btn => {
 });
 document.querySelectorAll('.status-box[data-jump-ltab]').forEach(box => {
   box.addEventListener('click', () => {
-    selectLeftTab(box.dataset.jumpLtab, false);
+    const {jumpGame, jumpLtab} = box.dataset;
+    if (jumpGame) selectWar(jumpGame);
+    else {
+      if (jumpLtab === 'lobbies') setRoomFilter('all');
+      selectLeftTab(jumpLtab, false);
+    }
+    $('ltab-' + jumpLtab).focus({preventScroll: true});
     if (window.innerWidth <= 1020) {
       const lp = document.querySelector('.left-panel');
       if (lp && lp.scrollIntoView) {
@@ -161,19 +175,40 @@ document.querySelectorAll('.folder-tabs.right-tabs .ftab').forEach(btn => {
   });
 });
 
-/* --- How-to-Connect Tabs (OVEREDV / RPCS3) --- */
-document.querySelectorAll('.mini-tab').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const target = btn.dataset.conn;
-    document.querySelectorAll('.mini-tab').forEach(b => {
-      const on = b.dataset.conn === target;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-selected', on ? 'true' : 'false');
-    });
-    document.querySelectorAll('.connect-pane').forEach(p => {
-      p.classList.toggle('active', p.id === 'conn-' + target);
-    });
+// Keep each control group independent across both panels.
+function markChoice(key, value) {
+  document.querySelectorAll('[data-' + key + ']').forEach(btn => {
+    const on = btn.getAttribute('data-' + key) === value;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
   });
+}
+function bindChoice(key, handler) {
+  document.querySelectorAll('[data-' + key + ']').forEach(btn => {
+    btn.addEventListener('click', () => handler(btn.getAttribute('data-' + key)));
+  });
+}
+function selectSetup(game) {
+  markChoice('setup', game);
+  document.querySelectorAll('[data-game]').forEach(el => { el.hidden = el.dataset.game !== game; });
+}
+function selectClient(client) {
+  markChoice('conn', client);
+  document.querySelectorAll('.connect-pane').forEach(p => {
+    p.classList.toggle('active', p.id === 'conn-' + client);
+  });
+}
+bindChoice('setup', selectSetup);
+bindChoice('conn', selectClient);
+selectSetup(homeTitle);
+bindChoice('go', name => selectRightTab(name, true));
+bindChoice('guide', guide => {
+  selectRightTab('connect', true);
+  selectClient(guide === 'rpcs3' ? 'rpcs3' : 'overedv');
+  const pane = $('rpane-connect').querySelector('.pane-scroll');
+  pane.scrollTop = 0;
+  if (guide === 'independent') $('indep-step').scrollIntoView({block: 'nearest'});
+  if (guide === 'rpcs3') $('setup-files').scrollIntoView({block: 'nearest'});
 });
 
 /* Diagnostics contain only explicit aggregate fields, never raw responses or UA. */
@@ -332,6 +367,11 @@ function renderBase() {
   const rect = stage ? stage.getBoundingClientRect() : null;
   const rectW = Math.max(240, Math.round((rect && rect.width) || 780));
   const rectH = Math.max(210, Math.round((rect && rect.height) || 460));
+  if (rectW !== cssW || rectH !== cssH) {
+    pinnedTarget = hoveredTarget = pointerPos = null;
+    renderMapTooltip(null, false);
+  }
+  pilotLayout = null;
   cssW = rectW;
   cssH = rectH;
   dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -384,7 +424,11 @@ function renderBase() {
   bctx.setLineDash([]);
 
   // Pacific-centered landmass rendering (3 periodic copies prevent any seam streaks)
-  bctx.fillStyle = '#0f202a';
+  const steel = bctx.createLinearGradient(0, mapY0, 0, mapY0 + mapH);
+  steel.addColorStop(0, '#203744');
+  steel.addColorStop(0.5, '#122933');
+  steel.addColorStop(1, '#10212d');
+  bctx.fillStyle = steel;
   bctx.strokeStyle = '#3b7d8f';
   bctx.lineWidth = 1.1;
   bctx.lineJoin = 'round';
@@ -406,6 +450,9 @@ function renderBase() {
     }
   }
 
+  // Fine scan lines over the cached terrain, outside the animation loop.
+  bctx.fillStyle = 'rgba(4,9,14,.2)';
+  for (let y = 0; y < cssH; y += 4) bctx.fillRect(0, y, cssW, 1);
   if (cssW >= 480) {
     bctx.fillStyle = '#567f94';
     bctx.font = '10px ui-monospace, monospace';
@@ -426,9 +473,9 @@ function renderBase() {
 }
 renderBase();
 if (typeof ResizeObserver !== 'undefined' && stage) {
-  new ResizeObserver(() => renderBase()).observe(stage);
+  new ResizeObserver(() => { renderBase(); ensureDrawLoop(); }).observe(stage);
 } else {
-  window.addEventListener('resize', renderBase);
+  window.addEventListener('resize', () => { renderBase(); ensureDrawLoop(); });
 }
 
 const VD_FRONT_DEFAULTS = [
@@ -462,24 +509,16 @@ function syncLayerControls() {
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
-  document.querySelectorAll('.lg-btn[data-layer]').forEach(btn => {
-    const on = !!mapLayers[btn.dataset.layer];
-    btn.classList.toggle('off', !on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
 }
-document.querySelectorAll('.layer-btn[data-layer], .lg-btn[data-layer]').forEach(btn => {
+document.querySelectorAll('.layer-btn[data-layer]').forEach(btn => {
   btn.addEventListener('click', () => {
     const k = btn.dataset.layer;
-    if (!(k in mapLayers)) return;
     mapLayers[k] = !mapLayers[k];
+    pilotLayout = null;
     syncLayerControls();
-    if (pinnedTarget && ((pinnedTarget.kind === 'vd' && !mapLayers.fronts) ||
-        (pinnedTarget.kind === 'acv' && !mapLayers.city) ||
-        (pinnedTarget.kind === 'pilot' && !mapLayers.pilots))) {
-      pinnedTarget = null;
-      renderMapTooltip(null, false);
-    }
+    pinnedTarget = hoveredTarget = null;
+    renderMapTooltip(null, false);
+    renderMobileCityDrawer();
     if (reduced) drawFrame(performance.now());
   });
 });
@@ -538,7 +577,7 @@ function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
   const haloRgb = isOvered ? '255,138,42' : '59,200,255';
   const twinkle = reduced ? 1 : (0.94 + 0.06 * Math.sin(now * 0.004 + x * 0.13 + y * 0.07));
 
-  // Restrained radial glow (~50% tighter than before)
+  // Network color remains visible around the white or red game flare.
   const halo = c.createRadialGradient(x, y, 0.5, x, y, dotR * 1.9);
   halo.addColorStop(0, `rgba(${haloRgb},0.55)`);
   halo.addColorStop(0.55, `rgba(${haloRgb},0.14)`);
@@ -550,18 +589,23 @@ function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
 
   // Crisp, restrained light flares ONLY when title is explicitly known (white = ACV, red = ACVD)
   if (title === 'acv' || title === 'acvd') {
-    const flareRgb = title === 'acvd' ? '255,68,68' : '255,255,255';
-    const fH = (dotR * 2.2 + 4.5) * twinkle;
-    const fV = (dotR * 1.25 + 2.5) * twinkle;
+    const flareRgb = title === 'acvd' ? '255,45,60' : '255,255,255';
+    c.strokeStyle = `rgb(${flareRgb})`;
+    c.lineWidth = 1.25;
+    c.beginPath();
+    c.arc(x, y, dotR + 1.4, 0, Math.PI * 2);
+    c.stroke();
+    const fH = (dotR * 2.7 + 5) * twinkle;
+    const fV = (dotR * 2.1 + 3) * twinkle;
     c.save();
     const hg = c.createLinearGradient(x - fH, y, x + fH, y);
     hg.addColorStop(0, `rgba(${flareRgb},0)`);
-    hg.addColorStop(0.38, `rgba(${flareRgb},0.35)`);
+    hg.addColorStop(0.32, `rgba(${flareRgb},0.95)`);
     hg.addColorStop(0.5, `rgba(${flareRgb},0.92)`);
-    hg.addColorStop(0.62, `rgba(${flareRgb},0.35)`);
+    hg.addColorStop(0.68, `rgba(${flareRgb},0.95)`);
     hg.addColorStop(1, `rgba(${flareRgb},0)`);
     c.strokeStyle = hg;
-    c.lineWidth = Math.max(1.2, dotR * 0.28);
+    c.lineWidth = 2;
     c.beginPath();
     c.moveTo(x - fH, y);
     c.lineTo(x + fH, y);
@@ -569,10 +613,11 @@ function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
 
     const vg = c.createLinearGradient(x, y - fV, x, y + fV);
     vg.addColorStop(0, `rgba(${flareRgb},0)`);
-    vg.addColorStop(0.5, `rgba(${flareRgb},0.82)`);
+    vg.addColorStop(0.30, `rgba(${flareRgb},1)`);
+    vg.addColorStop(0.70, `rgba(${flareRgb},1)`);
     vg.addColorStop(1, `rgba(${flareRgb},0)`);
     c.strokeStyle = vg;
-    c.lineWidth = Math.max(1.0, dotR * 0.20);
+    c.lineWidth = 1.6;
     c.beginPath();
     c.moveTo(x, y - fV);
     c.lineTo(x, y + fV);
@@ -592,53 +637,64 @@ function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
   c.fill();
 }
 
+// Map v3 title totals include both networks. Older servers only identify
+// Independent games. Split before clustering to preserve mixed locations.
+function pilotGroups(r) {
+  const overed = r.overed_pilots || 0;
+  const indep = r.independent_pilots ?? r.unranked_pilots ?? 0;
+  const v = r.acv_pilots || 0, vd = r.acvd_pilots || 0;
+  const ov = r.overed_acv_pilots ?? (indep ? 0 : v);
+  const ovd = r.overed_acvd_pilots ?? (indep ? 0 : vd);
+  const groups = [];
+  for (const [mode, n, acv, acvd] of [['overed', overed, ov, ovd], ['independent', indep, v - ov, vd - ovd]]) {
+    if (!n) continue;
+    if (acv < 0 || acvd < 0 || acv + acvd > n) {
+      groups.push({mode, title: null, count: n});
+      continue;
+    }
+    if (acv) groups.push({mode, title: 'acv', count: acv});
+    if (acvd) groups.push({mode, title: 'acvd', count: acvd});
+    if (n > acv + acvd) groups.push({mode, title: null, count: n - acv - acvd});
+  }
+  return groups;
+}
+
 function clusterRegions(regions) {
   const out = [];
-  const mergeDist = 26;
   for (const r of regions) {
-    const [rx, ry] = xy(r.lon, r.lat);
-    let bucket = null;
-    for (const b of out) {
-      if (Math.hypot(rx - b.x, ry - b.y) <= mergeDist) { bucket = b; break; }
+    const [x, y] = xy(r.lon, r.lat);
+    let c = out.find(b => Math.hypot(x - b.x, y - b.y) <= 30);
+    if (!c) {
+      c = {x, y, pilots: 0, groups: [], names: [], open_rooms: 0, in_match: 0};
+      out.push(c);
     }
-    const overed = r.overed_pilots || 0;
-    const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-    if (!bucket) {
-      out.push({
-        x: rx, y: ry, wSum: Math.max(1, r.pilots || 1),
-        pilots: r.pilots || 0,
-        overed_pilots: overed,
-        independent_pilots: indep,
-        acv_pilots: r.acv_pilots || 0,
-        acvd_pilots: r.acvd_pilots || 0,
-        open_rooms: r.open_rooms || 0,
-        in_match: r.in_match || 0,
-        names: [r.region || 'Active Sector']
-      });
-    } else {
-      const w = Math.max(1, r.pilots || 1);
-      bucket.x = (bucket.x * bucket.wSum + rx * w) / (bucket.wSum + w);
-      bucket.y = (bucket.y * bucket.wSum + ry * w) / (bucket.wSum + w);
-      bucket.wSum += w;
-      bucket.pilots += (r.pilots || 0);
-      bucket.overed_pilots += overed;
-      bucket.independent_pilots += indep;
-      bucket.acv_pilots += (r.acv_pilots || 0);
-      bucket.acvd_pilots += (r.acvd_pilots || 0);
-      bucket.open_rooms += (r.open_rooms || 0);
-      bucket.in_match += (r.in_match || 0);
-      if (r.region && !bucket.names.includes(r.region)) bucket.names.push(r.region);
+    const n = r.pilots || 1;
+    c.x = (c.x * c.pilots + x * n) / (c.pilots + n);
+    c.y = (c.y * c.pilots + y * n) / (c.pilots + n);
+    c.pilots += n;
+    c.open_rooms += r.open_rooms || 0;
+    c.in_match += r.in_match || 0;
+    if (!c.names.includes(r.region)) c.names.push(r.region);
+    for (const g of pilotGroups(r)) {
+      const same = c.groups.find(b => b.mode === g.mode && b.title === g.title);
+      if (same) same.count += g.count;
+      else c.groups.push(g);
     }
   }
   return out;
 }
 
+function bossesFor(world, areaId) {
+  if (!world?.enabled || world.publish_bosses === false) return [];
+  return (world.active_bosses || []).filter(b => b.active !== false && b.area_id === areaId);
+}
+
 function getCityInsetRect() {
-  const [pcx, pcy] = xy(-142, -18);
-  const w = Math.max(186, Math.min(284, Math.round(mapW * 0.29)));
-  const h = Math.max(118, Math.min(176, Math.round(mapH * 0.40)));
+  const [pcx, pcy] = xy(-157, -22);
+  const w = Math.max(154, Math.min(254, Math.round(mapW * 0.265)));
+  const h = Math.max(116, Math.min(164, Math.round(mapH * 0.38)));
   const x = Math.max(mapX0 + 8, Math.min(cssW - w - 10, Math.round(pcx - w * 0.48)));
-  const y = Math.max(mapY0 + 36, Math.min(cssH - h - 28, Math.round(pcy - h * 0.50)));
+  const y = Math.max(mapY0 + 36, Math.min(cssH - h - 14, Math.round(pcy - h * 0.50)));
   return { x, y, w, h };
 }
 
@@ -648,7 +704,8 @@ function renderMobileCityDrawer() {
   if (!grid) return;
   const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
   const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
-  if (cntEl) cntEl.textContent = `${acvClaimed}/${acvTotal} ▾`;
+  cntEl.textContent = acvTerrData?.enabled ? `${acvClaimed}/${acvTotal} blocks` : '—';
+  const focusIndex = Array.from(grid.children).indexOf(document.activeElement);
   const byId = new Map();
   if (acvTerrData && Array.isArray(acvTerrData.areas)) {
     for (const a of acvTerrData.areas) byId.set(a.id, a);
@@ -661,17 +718,21 @@ function renderMobileCityDrawer() {
     btn.type = 'button';
     btn.className = 'mobile-city-btn';
     const b = document.createElement('b');
-    b.textContent = `${def.short} ${area.claimed_blocks || 0}/${area.total_blocks || 3}`;
+    b.textContent = byId.has(def.id) ? `${def.short} · ${area.claimed_blocks || 0}/${area.total_blocks || 3} blocks` : def.short;
     const sp = document.createElement('div');
     sp.textContent = area.name;
     btn.append(b, sp);
-    btn.addEventListener('click', () => {
-      if (acvWorldData) renderWorldOps(acvWorldData, acvTerrData);
-      if (acvTerrData) renderConquestMap(acvTerrData);
-      selectLeftTab('world', true);
-    });
+    if (mapLayers.bosses) {
+      for (const boss of bossesFor(acvWorldData, def.id)) {
+        const badge = document.createElement('span');
+        badge.textContent = '◆ ' + boss.name;
+        btn.append(badge);
+      }
+    }
+    btn.addEventListener('click', () => selectWar('acv', def.id));
     grid.append(btn);
   }
+  if (focusIndex >= 0) grid.children[focusIndex]?.focus({preventScroll: true});
 }
 
 function renderMapTooltip(hit, isPinned) {
@@ -723,77 +784,71 @@ function renderMapTooltip(hit, isPinned) {
 
   if (hit.kind === 'vd') {
     const a = hit.area;
-    const pal = vdFactionPalette(a.controlling_faction || a.defaultFaction || 0);
+    const pal = vdFactionPalette(a.controlling_faction ?? 0);
     code.textContent = `${a.code || ('FRONT-0' + a.id)} · ACVD VERDICT WAR`;
     badge.textContent = pal.abbr;
     badge.style.color = pal.hex;
     hd.append(code, rightWrap);
     title.textContent = a.name || `Front ${a.id}`;
     tt.append(hd, title);
-    addRow('Faction', a.faction_name || pal.name, pal.hex);
-    addRow('Frontline Power', `${a.power != null ? a.power : 0} / 2000`, pal.hex);
-    addRow('Bases / Cities', String(a.cities || 8));
+    if (!hit.live) addRow('Front status', 'Unavailable');
+    else {
+      addRow('Faction', a.faction_name || pal.name, pal.hex);
+      addRow('Frontline power', `${a.power ?? '—'} / 2000`, pal.hex);
+      if (a.frontline_base) addRow('Frontline base', `${a.frontline_base} / 8`);
+      if (a.base_ap != null) addRow('Base AP', `${a.base_ap} / 1000`);
+    }
     if (vdWorldData && vdWorldData.season && vdWorldData.season.number) {
       addRow('Season', `S${vdWorldData.season.number}${vdWorldData.regulation_version ? ' · Reg v' + vdWorldData.regulation_version : ''}`);
-    }
-    if (hit.bosses && hit.bosses.length) {
-      for (const b of hit.bosses) {
-        const bx = document.createElement('div');
-        bx.className = 'map-tt-boss';
-        const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
-        bx.textContent = `[◆] BOSS: ${b.name}${cd}`;
-        tt.append(bx);
-      }
     }
   } else if (hit.kind === 'acv') {
     const a = hit.area;
     code.textContent = `${a.code || ('SEC-0' + a.id)} · THE CITY (ACV)`;
-    badge.textContent = hit.isFlashpoint ? 'FLASHPOINT' : (a.contested ? 'CONTESTED' : (a.claimed_blocks > 0 ? 'CLAIMED' : 'OPEN'));
+    badge.textContent = !hit.live ? 'NO DATA' : hit.isFlashpoint ? 'FLASHPOINT' : (a.contested ? 'CONTESTED' : (a.claimed_blocks > 0 ? 'CLAIMED' : 'OPEN'));
     badge.style.color = hit.isFlashpoint ? '#54d4f7' : (a.contested ? '#ff5a36' : (a.claimed_blocks > 0 ? '#ff8a2a' : '#8aa2b2'));
     hd.append(code, rightWrap);
     title.textContent = a.name || `Sector ${a.id}`;
     tt.append(hd, title);
-    addRow('Claimed Blocks', `${a.claimed_blocks || 0} / ${a.total_blocks || 3}`, '#ff8a2a');
-    addRow('Control', a.leader_team ? (a.leader_team + (a.leader_tag ? ` [${a.leader_tag}]` : '')) : 'Unclaimed');
+    if (hit.live) addRow('Claimed blocks', `${a.claimed_blocks || 0} / ${a.total_blocks || 3}`, '#ff8a2a');
+    if (hit.live) addRow('Leading team', a.leader_team ? (a.leader_team + (a.leader_tag ? ` [${a.leader_tag}]` : '')) : (a.claimed_blocks ? 'No leader' : 'Unclaimed'));
     const blocks = Array.isArray(a.blocks) ? a.blocks : [];
     if (blocks.length) {
       const brow = document.createElement('div');
       brow.className = 'map-tt-blocks';
       for (const blk of blocks) {
         const bc = document.createElement('div');
-        bc.className = 'map-tt-blk' + (blk.owner_team ? ' owned' : '');
-        bc.textContent = blk.owner_team ? `${blk.owner_tag || blk.owner_team.slice(0, 6)} ${blk.durability || 0}%` : 'FREE';
+        bc.className = 'map-tt-blk' + (blk.owner_team_id ? ' owned' : '');
+        bc.textContent = blk.owner_team_id ? `${blk.owner_team_tag || blk.owner_team_name || 'Held'} ${Math.round((blk.durability || 0) / 10)}%` : 'FREE';
         brow.append(bc);
       }
       tt.append(brow);
     }
-    if (hit.bosses && hit.bosses.length) {
-      for (const b of hit.bosses) {
-        const bx = document.createElement('div');
-        bx.className = 'map-tt-boss';
-        const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
-        bx.textContent = `[◆] BOSS: ${b.name}${cd}`;
-        tt.append(bx);
-      }
-    }
   } else if (hit.kind === 'pilot') {
     const r = hit.region;
-    code.textContent = 'LIVE RADAR CONTACT';
+    code.textContent = !mapAvailable ? 'LAST KNOWN LOCATION' : 'PILOT LOCATION';
     badge.textContent = `${r.pilots || 0} PILOT${(r.pilots || 0) === 1 ? '' : 'S'}`;
     badge.style.color = '#ff8a2a';
     hd.append(code, rightWrap);
-    title.textContent = r.names ? r.names.join(' + ') : (r.region || 'Active Sector');
+    title.textContent = r.names.join(' + ') || 'Region unknown';
     tt.append(hd, title);
-    addRow('Overed (Orange)', String(r.overed_pilots || 0), '#ff8a2a');
-    addRow('Independent (Blue)', String(r.independent_pilots || 0), '#3bc8ff');
-    if ((r.acv_pilots || 0) > 0 || (r.acvd_pilots || 0) > 0) {
-      addRow('ACV (White) / ACVD (Red)', `${r.acv_pilots || 0} / ${r.acvd_pilots || 0}`);
+    for (const g of r.groups) {
+      const overed = g.mode === 'overed';
+      const game = g.title ? g.title.toUpperCase() : 'Game unknown';
+      addRow(`${overed ? 'Overed' : 'Independent'} · ${game}`, String(g.count), overed ? '#ff8a2a' : '#3bc8ff');
     }
-    if (r.open_rooms) addRow('Open Lobbies', String(r.open_rooms), '#54d4f7');
-    if (r.in_match) addRow('Active Sorties', String(r.in_match), '#ff5a36');
+    if (r.groups.some(g => !g.title)) addRow('No flare', 'Game not reported');
+    if (r.open_rooms) addRow('Independent lobbies', String(r.open_rooms), '#54d4f7');
+    if (r.in_match) addRow('Independent pilots in matches', String(r.in_match), '#ff5a36');
   }
 
-  // Footer action row (click-to-pin hint or VIEW IN WORLD WAR CTA)
+  for (const b of hit.bosses || []) {
+    const bx = document.createElement('div');
+    bx.className = 'map-tt-boss';
+    const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
+    bx.textContent = `[◆] ${b.name}${cd}`;
+    tt.append(bx);
+  }
+
   if (hit.kind === 'vd' || hit.kind === 'acv') {
     const act = document.createElement('div');
     act.className = 'map-tt-actions';
@@ -801,19 +856,9 @@ function renderMapTooltip(hit, isPinned) {
       const cta = document.createElement('button');
       cta.type = 'button';
       cta.className = 'map-tt-cta';
-      cta.textContent = 'VIEW IN WORLD WAR →';
-      cta.addEventListener('click', () => {
-        if (hit.kind === 'vd' && vdWorldData) {
-          renderWorldOps(vdWorldData, vdTerrData);
-          if (vdTerrData) renderConquestMap(vdTerrData);
-        } else if (hit.kind === 'acv' && acvWorldData) {
-          renderWorldOps(acvWorldData, acvTerrData);
-          if (acvTerrData) renderConquestMap(acvTerrData);
-        }
-        pinnedTarget = null;
-        renderMapTooltip(null, false);
-        selectLeftTab('world', true);
-      });
+      const game = hit.kind === 'vd' ? 'acvd' : 'acv';
+      cta.textContent = `VIEW ${game.toUpperCase()} WORLD WAR →`;
+      cta.addEventListener('click', () => selectWar(game, hit.id));
       act.append(cta);
     } else {
       const ph = document.createElement('span');
@@ -838,18 +883,15 @@ function renderMapTooltip(hit, isPinned) {
 }
 
 function findHitTarget(x, y) {
-  for (const t of mapHitTargets) {
-    if (t.kind === 'acv' && Math.hypot(x - t.x, y - t.y) <= t.r) return t;
+  for (const hit of mapHitTargets) {
+    if (hit.boss && Math.hypot(x - hit.boss.x, y - hit.boss.y) <= 11) return hit;
   }
-  for (const t of mapHitTargets) {
-    if (t.kind === 'pilot' && Math.hypot(x - t.x, y - t.y) <= t.r) return t;
-  }
-  for (const t of mapHitTargets) {
-    if (t.kind === 'vd') {
-      const dx = (x - t.x) / (t.rx || t.r);
-      const dy = (y - t.y) / (t.ry || t.r);
-      if (dx * dx + dy * dy <= 1.0) return t;
-    }
+  // Pilots are drawn last. Include the count in their touch target.
+  for (let i = mapHitTargets.length - 1; i >= 0; i--) {
+    const t = mapHitTargets[i];
+    if (t.kind === 'pilot') {
+      if (Math.abs(x - t.x) <= t.rx && Math.abs(y - t.y) <= t.ry) return t;
+    } else if (!t.markerOnly && Math.hypot((x - t.x) / (t.rx || t.r), (y - t.y) / (t.ry || t.r)) <= 1) return t;
   }
   return null;
 }
@@ -870,6 +912,7 @@ function updateHoverFromPointer() {
   }
   const found = findHitTarget(pointerPos.x, pointerPos.y);
   hoveredTarget = found;
+  if (found) hoveredTarget.snapshot = snapshotId;
   if (canvas) canvas.style.cursor = found ? 'pointer' : 'default';
   renderMapTooltip(found, false);
 }
@@ -887,6 +930,7 @@ if (canvas) {
     const hit = findHitTarget(pt.x, pt.y);
     if (hit) {
       pinnedTarget = hit;
+      pinnedTarget.snapshot = snapshotId;
       hoveredTarget = hit;
       renderMapTooltip(hit, true);
     } else {
@@ -914,6 +958,12 @@ document.addEventListener('keydown', e => {
 });
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+mobileMap.addEventListener?.('change', () => {
+  pilotLayout = null;
+  pinnedTarget = hoveredTarget = pointerPos = null;
+  renderMapTooltip(null, false);
+  ensureDrawLoop();
+});
 function drawFrame(now) {
   if (activeLeftTab !== 'pilots') return;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -938,30 +988,32 @@ function drawFrame(now) {
   if (vdTerrData && Array.isArray(vdTerrData.areas)) {
     for (const a of vdTerrData.areas) vdAreasById.set(a.id, a);
   }
-  const vdBosses = (vdWorldData && vdWorldData.publish_bosses !== false && Array.isArray(vdWorldData.active_bosses))
-    ? vdWorldData.active_bosses : [];
-  const vdBossByArea = new Map();
-  for (const b of vdBosses) {
-    const aid = b.area_id || 1;
-    if (!vdBossByArea.has(aid)) vdBossByArea.set(aid, []);
-    vdBossByArea.get(aid).push(b);
-  }
+  const hexRx = Math.max(19, Math.min(48, mapW * 0.052));
+  const hexRy = Math.max(16, Math.min(34, mapH * 0.083));
 
-  const hexRx = Math.max(26, Math.min(48, mapW * 0.048));
-  const hexRy = Math.max(19, Math.min(34, mapH * 0.074));
-
-  if (mapLayers.fronts) {
+  if (mapLayers.fronts || mapLayers.bosses) {
     for (const def of VD_FRONT_DEFAULTS) {
       const live = vdAreasById.get(def.id) || {};
       const area = Object.assign({}, def, live);
       const [fx, fy] = xy(def.lon, def.lat);
-      const fid = area.controlling_faction != null ? area.controlling_faction : def.defaultFaction;
+      const fid = area.controlling_faction ?? 0;
       const pal = vdFactionPalette(fid);
       const isSel = !!(activeSel && activeSel.kind === 'vd' && activeSel.id === def.id);
-      const bosses = vdBossByArea.get(def.id) || [];
+      const bosses = mapLayers.bosses ? bossesFor(vdWorldData, def.id) : [];
+      const target = {kind: 'vd', id: def.id, x: fx, y: fy, rx: hexRx + 3, ry: hexRy + 3,
+        live: vdAreasById.has(def.id), area, bosses};
+      if (!mapLayers.fronts) {
+        if (bosses.length) {
+          drawBossMarker(ctx, fx, fy, now);
+          mapHitTargets.push({...target, markerOnly: true, boss: {x: fx, y: fy}});
+        }
+        continue;
+      }
 
       drawHexPath(ctx, fx, fy, hexRx, hexRy);
-      ctx.fillStyle = `rgba(${pal.rgb},${isSel ? 0.30 : 0.14})`;
+      ctx.fillStyle = '#060b11cc';
+      ctx.fill();
+      ctx.fillStyle = `rgba(${pal.rgb},${isSel ? 0.42 : 0.19})`;
       ctx.fill();
       ctx.strokeStyle = isSel ? '#ffffff' : `rgba(${pal.rgb},0.78)`;
       ctx.lineWidth = isSel ? 1.9 : 1.2;
@@ -971,7 +1023,7 @@ function drawFrame(now) {
       ctx.font = 'bold 11px ui-monospace, monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
-      ctx.fillText(def.short, fx, fy - 2);
+      ctx.fillText(mapW < 540 ? 'F' + def.id : def.short, fx, fy - 2);
       ctx.font = 'bold 9.5px ui-monospace, monospace';
       ctx.fillStyle = pal.hex;
       ctx.fillText(pal.abbr, fx, fy + 9);
@@ -981,36 +1033,21 @@ function drawFrame(now) {
       ctx.fillStyle = 'rgba(6,10,15,0.82)';
       ctx.fillRect(fx - bw / 2, fy + 13, bw, 3.5);
       ctx.fillStyle = pal.hex;
-      ctx.fillRect(fx - bw / 2, fy + 13, Math.max(2, bw * pwrFrac), 3.5);
+      ctx.fillRect(fx - bw / 2, fy + 13, bw * pwrFrac, 3.5);
       ctx.textAlign = 'left';
 
-      if (mapLayers.bosses && bosses.length) {
-        drawBossMarker(ctx, fx + hexRx * 0.70, fy - hexRy * 0.56, now);
+      if (bosses.length) {
+        target.boss = {x: fx + Math.max(19, hexRx * 0.8), y: fy - hexRy * 0.76};
+        drawBossMarker(ctx, target.boss.x, target.boss.y, now);
       }
-
-      mapHitTargets.push({
-        kind: 'vd',
-        id: def.id,
-        x: fx,
-        y: fy,
-        rx: hexRx + 5,
-        ry: hexRy + 5,
-        area,
-        bosses
-      });
-    }
-  } else if (mapLayers.bosses) {
-    for (const def of VD_FRONT_DEFAULTS) {
-      const bosses = vdBossByArea.get(def.id) || [];
-      if (!bosses.length) continue;
-      const [fx, fy] = xy(def.lon, def.lat);
-      drawBossMarker(ctx, fx, fy, now);
+      mapHitTargets.push(target);
     }
   }
 
   // 2. Overlay Inlaid "THE CITY // ACV" Tactical Map in the Pacific Ocean (hidden on <=540px mobile where drawer takes over)
-  if (mapLayers.city && cssW > 540) {
-    const cb = getCityInsetRect();
+  const inset = mapLayers.city && !mobileMap.matches ? getCityInsetRect() : null;
+  if (inset) {
+    const cb = inset;
     ctx.save();
     ctx.fillStyle = 'rgba(5,10,16,0.92)';
     ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
@@ -1050,7 +1087,7 @@ function drawFrame(now) {
     const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
     ctx.fillStyle = '#c4d8e2';
     ctx.textAlign = 'right';
-    ctx.fillText(`${acvClaimed}/${acvTotal}`, cb.x + cb.w - 8, cb.y + 13);
+    ctx.fillText(acvTerrData?.enabled ? `${acvClaimed}/${acvTotal}` : '—', cb.x + cb.w - 8, cb.y + 13);
     ctx.textAlign = 'left';
 
     const acvAreasById = new Map();
@@ -1058,15 +1095,6 @@ function drawFrame(now) {
       for (const a of acvTerrData.areas) acvAreasById.set(a.id, a);
     }
     const acvFp = acvWorldData && acvWorldData.flashpoint ? acvWorldData.flashpoint : null;
-    const acvBosses = (acvWorldData && acvWorldData.publish_bosses !== false && Array.isArray(acvWorldData.active_bosses))
-      ? acvWorldData.active_bosses : [];
-    const acvBossByArea = new Map();
-    for (const b of acvBosses) {
-      const aid = b.area_id || (acvFp && acvFp.area_id) || 1;
-      if (!acvBossByArea.has(aid)) acvBossByArea.set(aid, []);
-      acvBossByArea.get(aid).push(b);
-    }
-
     const innerTop = cb.y + 20;
     const innerH = cb.h - 24;
     const nodeR = Math.max(12, Math.min(16, cb.w * 0.060));
@@ -1079,7 +1107,7 @@ function drawFrame(now) {
       const isFp = !!(acvFp && !acvFp.finale_active && acvFp.area_id === def.id);
       const isSel = !!(activeSel && activeSel.kind === 'acv' && activeSel.id === def.id);
       const claimed = area.claimed_blocks || 0;
-      const bosses = acvBossByArea.get(def.id) || [];
+      const bosses = mapLayers.bosses ? bossesFor(acvWorldData, def.id) : [];
 
       const colHex = area.contested ? '#ff5a36' : (isFp ? '#54d4f7' : (claimed > 0 ? '#ff8a2a' : '#6c96aa'));
       const colRgb = area.contested ? '255,90,54' : (isFp ? '84,212,247' : (claimed > 0 ? '255,138,42' : '108,150,170'));
@@ -1102,12 +1130,11 @@ function drawFrame(now) {
         ctx.fillRect(sx - 8 + p * 6, sy + nodeR * 0.96, 4.2, 3);
       }
 
-      if (mapLayers.bosses && bosses.length) {
-        drawBossMarker(ctx, sx + nodeR * 0.82, sy - nodeR * 0.72, now);
-      }
+      const boss = bosses.length ? {x: sx + nodeR, y: sy - nodeR * 0.92} : null;
+      if (boss) drawBossMarker(ctx, boss.x, boss.y, now);
 
       mapHitTargets.push({
-        kind: 'acv',
+        kind: 'acv', boss, live: acvAreasById.has(def.id),
         id: def.id,
         x: sx,
         y: sy,
@@ -1120,55 +1147,85 @@ function drawFrame(now) {
     ctx.restore();
   }
 
-  // 3. Clustered Pilots — Restrained Flares (White=ACV, Red=ACVD, only when known) + Numeric Count Badge
+  // Offset clustered markers just enough to keep front labels and bosses readable.
   if (mapLayers.pilots) {
-    const clusters = clusterRegions(Array.isArray(data.regions) ? data.regions : []);
-    for (const c of clusters) {
-      const total = c.pilots || 0;
-      const dotR = 3.4 + Math.min(3.6, Math.sqrt(Math.max(1, total)) * 0.85);
-      const hasV = (c.acv_pilots || 0) > 0;
-      const hasVD = (c.acvd_pilots || 0) > 0;
-      const mode = c.overed_pilots >= c.independent_pilots ? 'overed' : 'independent';
-
-      if (c.overed_pilots > 0 && c.independent_pilots > 0) {
-        drawPilotFlareDot(ctx, c.x - 5, c.y - 1.5, dotR, 'overed', hasVD ? 'acvd' : (hasV ? 'acv' : null), now);
-        drawPilotFlareDot(ctx, c.x + 5, c.y + 1.5, dotR, 'independent', hasV ? 'acv' : (hasVD ? 'acvd' : null), now);
-      } else if (hasV && hasVD) {
-        drawPilotFlareDot(ctx, c.x - 4.5, c.y - 1.5, dotR, mode, 'acv', now);
-        drawPilotFlareDot(ctx, c.x + 4.5, c.y + 1.5, dotR, mode, 'acvd', now);
-      } else {
-        drawPilotFlareDot(ctx, c.x, c.y, dotR, mode, hasVD ? 'acvd' : (hasV ? 'acv' : null), now);
+    // Placement only changes with viewport, feeds or visibility. Reuse it
+    // during the animated sweep, including the matching pointer targets.
+    if (!pilotLayout) {
+      pilotLayout = [];
+      for (const c of clusterRegions(data.regions || [])) {
+        if (!c.groups.length) continue;
+        const contact = placeCluster(c, inset);
+        pilotLayout.push(contact);
+        mapHitTargets.push(contact);
       }
-
-      // Numeric pilot count badge so clustered/high-pop regions stay readable
-      if (total > 1) {
-        const lbl = String(total);
-        ctx.font = 'bold 10px ui-monospace, monospace';
-        const tw = ctx.measureText(lbl).width;
-        const bx = c.x + dotR + 5;
-        const by = c.y - 7;
-        ctx.fillStyle = 'rgba(6,10,15,0.88)';
-        ctx.fillRect(bx - 3, by - 2, tw + 6, 13);
-        ctx.strokeStyle = c.overed_pilots > 0 ? 'rgba(255,138,42,0.65)' : 'rgba(59,200,255,0.65)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx - 3, by - 2, tw + 6, 13);
-        ctx.fillStyle = '#f2f8fb';
-        ctx.fillText(lbl, bx, by + 8);
-      }
-
-      mapHitTargets.push({
-        kind: 'pilot',
-        id: c.names.join('+'),
-        x: c.x,
-        y: c.y,
-        r: Math.max(13, dotR + 9),
-        region: c
-      });
+    } else {
+      mapHitTargets.push(...pilotLayout);
+    }
+    for (const contact of pilotLayout) drawCluster(contact, now);
+  }
+  if (pinnedTarget && pinnedTarget.snapshot !== snapshotId) {
+    const old = pinnedTarget;
+    pinnedTarget = mapHitTargets.find(t => t.kind === old.kind && t.id === old.id) || null;
+    if (pinnedTarget) pinnedTarget.snapshot = snapshotId;
+    renderMapTooltip(pinnedTarget, true);
+  }
+  if (pointerPos && !pinnedTarget && hoveredTarget && hoveredTarget.snapshot !== snapshotId) {
+    updateHoverFromPointer();
+  }
+}
+function placeCluster(c, inset) {
+  const cols = Math.min(2, c.groups.length);
+  const rows = Math.ceil(c.groups.length / 2);
+  const label = c.pilots > 1 ? String(c.pilots) : '';
+  const badge = label ? 8 + label.length * 7 : 0;
+  const rx = cols * 10 + badge / 2 + 3, ry = rows * 9 + 3;
+  let x = c.x, y = c.y;
+  // Search outward from the actual region. Cap the search for dense maps.
+  let best = Infinity;
+  for (let i = 0; i <= 48; i++) {
+    const radius = Math.sqrt(i) * 12;
+    const px = Math.max(rx, Math.min(cssW - rx, c.x + Math.cos(i * 2.4) * radius));
+    const py = Math.max(ry, Math.min(cssH - ry, c.y + Math.sin(i * 2.4) * radius));
+    let score = Math.hypot(px - c.x, py - c.y);
+    if (score >= best) continue;
+    if (inset && px + rx > inset.x && px - rx < inset.x + inset.w &&
+        py + ry > inset.y && py - ry < inset.y + inset.h) score += 90;
+    for (const t of mapHitTargets) {
+      const contact = t.kind === 'pilot';
+      if (Math.abs(px - t.x) < rx + (contact ? t.rx : 13) &&
+          Math.abs(py - t.y) < ry + (contact ? t.ry : 11)) score += contact ? 60 : 48;
+      if (t.boss && Math.abs(px - t.boss.x) < rx + 9 && Math.abs(py - t.boss.y) < ry + 8) score += 60;
+    }
+    if (score < best) {
+      x = px; y = py; best = score;
+      if (score <= radius) break;
     }
   }
+  return {kind: 'pilot', id: c.names.slice().sort().join('+'), x, y, rx, ry, region: c, cols, rows, badge, label};
+}
 
-  if (pointerPos && !pinnedTarget) {
-    updateHoverFromPointer();
+function drawCluster({region: c, x, y, rx, cols, rows, badge, label}, now) {
+  if (Math.hypot(c.x - x, c.y - y) > 8) {
+    ctx.strokeStyle = '#c3e5f390';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(x, y); ctx.stroke();
+    ctx.strokeRect(c.x - 2, c.y - 2, 4, 4);
+  }
+  c.groups.forEach((g, i) => {
+    const dx = (i % 2 - (cols - 1) / 2) * 21 - badge / 2;
+    const dy = (Math.floor(i / 2) - (rows - 1) / 2) * 18;
+    drawPilotFlareDot(ctx, x + dx, y + dy, 4.6 + Math.min(1.5, g.count / 4), g.mode, g.title, now);
+  });
+  if (label) {
+    const bx = x + rx - badge - 2;
+    ctx.fillStyle = '#060b11';
+    ctx.fillRect(bx, y - 8, badge, 16);
+    ctx.strokeStyle = '#7b9baa';
+    ctx.strokeRect(bx, y - 8, badge, 16);
+    ctx.font = 'bold 11px ui-monospace, monospace';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, bx + 4, y + 4);
   }
 }
 function stopDrawLoop() {
@@ -1227,7 +1284,7 @@ function setTokenFieldVisible(show) {
   const box = $('tok-wrap');
   if (box) box.style.display = show ? 'grid' : 'none';
   const tog = $('btn-toggle-tok');
-  if (tog) tog.textContent = show ? 'hide code field' : 'first-time code?';
+  if (tog) tog.textContent = show ? 'Hide email code' : 'Enter email code';
 }
 
 function selectTab(name) {
@@ -1270,7 +1327,7 @@ function updateInviteBanner() {
   $('inv-pilot').textContent = pendingFriendInvite.pilot;
   const parts = [];
   if (pendingFriendInvite.team_name) {
-    parts.push(`TEAM: ${pendingFriendInvite.team_name}${pendingFriendInvite.team_tag ? ' [' + pendingFriendInvite.team_tag + ']' : ''}`);
+    parts.push(`${homeTitle.toUpperCase()} TEAM: ${pendingFriendInvite.team_name}${pendingFriendInvite.team_tag ? ' [' + pendingFriendInvite.team_tag + ']' : ''}`);
   }
   if (pendingFriendInvite.online) parts.push('ONLINE NOW');
   $('inv-sub').textContent = parts.length ? '· ' + parts.join(' · ') : '· OVERED PILOT';
@@ -1337,27 +1394,26 @@ async function checkInviteParam() {
     const res = await fetch('/api/pilot?name=' + encodeURIComponent(target), { cache: 'no-store', signal: AbortSignal.timeout(6000) });
     if (res.ok) {
       const info = await res.json();
-      if (info && info.pilot) {
-        pendingFriendInvite = info;
+      if (info && pendingFriendInvite?.pilot === target) {
+        pendingFriendInvite = { ...info, pilot: target };
         updateInviteBanner();
       }
     }
   } catch {}
 }
 
-async function fetchOwnWorldCard(username) {
+async function fetchOwnWorldCard(username, game) {
+  const team = $(game === 'acvd' ? 'pf-team-vd' : 'pf-team');
+  team.textContent = 'Checking…';
   try {
-    const res = await fetch('/api/pilot?name=' + encodeURIComponent(username), { cache: 'no-store', signal: AbortSignal.timeout(6000) });
-    if (!res.ok) return;
-    const info = await res.json();
-    if (info && info.team_name) {
-      $('pf-team').textContent = info.team_name + (info.team_tag ? ` [${info.team_tag}]` : '');
-      $('pf-emblem-tag').textContent = info.team_tag ? `TEAM ${info.team_tag}` : 'WORLD TEAM';
-    } else {
-      $('pf-team').textContent = 'No team';
-      $('pf-emblem-tag').textContent = 'PILOT CREST';
-    }
-  } catch {}
+    const info = await fetchJSON('/api/pilot?name=' + encodeURIComponent(username) + '&title=' + game);
+    if (currentAcct?.username !== username) return;
+    team.textContent = info?.team_name
+      ? info.team_name + (info.team_tag ? ` [${info.team_tag}]` : '')
+      : 'No team';
+  } catch {
+    if (currentAcct?.username === username) team.textContent = 'Unavailable';
+  }
 }
 
 function renderAccount(acct, enabled) {
@@ -1477,13 +1533,14 @@ function renderAccount(acct, enabled) {
     rq.append(row);
   }
 
-  fetchOwnWorldCard(acct.username);
+  fetchOwnWorldCard(acct.username, 'acv');
+  fetchOwnWorldCard(acct.username, 'acvd');
   updateInviteBanner();
 }
 
 $('btn-copy-link').addEventListener('click', () => {
   if (!currentAcct) return;
-  copyText(shareUrlFor(currentAcct.username), $('btn-copy-link'), 'FRIEND LINK');
+  copyText(shareUrlFor(currentAcct.username), $('btn-copy-link'), 'COPY FRIEND LINK');
 });
 $('btn-modal-copy-link').addEventListener('click', () => {
   if (!currentAcct) return;
@@ -1531,7 +1588,7 @@ async function loadSession() {
     renderAccount(j.authenticated ? j.account : null, j.enabled !== false);
   } catch {
     renderAccount(null, true);
-    showMsg('auth-msg', 'Could not verify existing session. You can still sign in below.', false);
+    showMsg('auth-msg', 'Session check failed. You can still sign in.', false);
   }
 }
 
@@ -1731,8 +1788,35 @@ function fmtCountdown(endUnix) {
   return `${Math.max(1, m)}m left`;
 }
 
-function renderConquestMap(t) {
-  territoriesData = t || null;
+function selectWar(game, areaId = null) {
+  warTitle = game;
+  selectedArea = areaId;
+  selectLeftTab('world', false);
+  renderWar();
+  $('lpane-world').querySelector('.pane-scroll').scrollTop = 0;
+  if (areaId != null) {
+    $('ltab-world').focus();
+    $('sector-grid').querySelector('.selected')?.scrollIntoView({block: 'nearest'});
+  }
+}
+bindChoice('war', selectWar);
+markChoice('war', warTitle);
+
+function renderWar() {
+  const vd = warTitle === 'acvd';
+  const world = vd ? vdWorldData : acvWorldData;
+  const terr = vd ? vdTerrData : acvTerrData;
+  markChoice('war', warTitle);
+  $('tm-control').textContent = vd ? 'Fronts held' : 'Claimed blocks';
+  $('teams-title').textContent = vd ? 'ACVD teams · points' : 'ACV teams · blocks';
+  $('war-guide').textContent = vd
+    ? 'Armored Core: Verdict Day · Three factions fight for seven fronts. Bars show frontline power out of 2,000.'
+    : 'Armored Core V · Teams claim 24 blocks across eight sectors. Each bar shows one block’s durability.';
+  renderWorldOps(world);
+  renderConquestMap(terr, world);
+}
+
+function renderConquestMap(t, worldData) {
   const grid = $('sector-grid');
   const feed = $('headline-feed');
   if (!grid || !feed) return;
@@ -1740,38 +1824,48 @@ function renderConquestMap(t) {
   feed.replaceChildren();
 
   if (!t || t.enabled === false || !Array.isArray(t.areas) || !t.areas.length) {
-    $('tm-counts').textContent = worldData && worldData.enabled
-      ? `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`
-      : 'Standby';
     const q = document.createElement('div');
     q.className = 'quiet';
-    q.textContent = worldData && worldData.enabled
-      ? 'Conquest Territory data initializing — deploy in World Mode (OveredV or RPCS3) to claim blocks.'
-      : 'World Mode is in standby on this node. Switch back to PILOTS for the live global radar.';
+    if (worldData?.enabled) $('tm-counts').textContent = 'Unavailable';
+    q.textContent = !worldsLoaded ? 'Loading territories…' : worldData?.enabled === false
+      ? `${warTitle.toUpperCase()} World Mode is disabled on this server.`
+      : `${warTitle.toUpperCase()} territory data is unavailable.`;
     grid.append(q);
     return;
   }
 
-  if (t.title === 'acvd') {
+  function appendSector(card, area) {
+    card.classList.toggle('selected', selectedArea === area.id);
+    for (const boss of bossesFor(worldData, area.id)) {
+      const label = document.createElement('span');
+      label.className = 'boss-label';
+      label.textContent = '◆ ' + boss.name;
+      card.append(label);
+    }
+    grid.append(card);
+  }
+
+  if (warTitle === 'acvd') {
     const sN = t.sirius_areas || 0;
     const vN = t.venide_areas || 0;
     const eN = t.evergreen_areas || 0;
     $('tm-counts').textContent = `Sirius ${sN} · Venide ${vN} · Evergreen ${eN}`;
-    const factionStyle = id => id === 1 ? '#54d4f7' : (id === 2 ? '#ff8a2a' : (id === 3 ? '#4ee088' : '#7a8f9e'));
+    const factionStyle = id => vdFactionPalette(id).hex;
     for (const area of t.areas) {
       const card = document.createElement('div');
-      card.className = 'sector-card claimed';
+      card.className = 'sector-card';
+      card.style.borderColor = factionStyle(area.controlling_faction);
       const hd = document.createElement('div'); hd.className = 'sector-hd';
       const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `FRONT-0${area.id}`;
       const pwr = Math.max(0, Math.min(2000, area.power || 0));
-      const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${Math.round((pwr / 2000) * 100)}%`;
+      const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${pwr} power`;
       hd.append(code, cnt);
 
       const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = area.name || `Front ${area.id}`;
       const own = document.createElement('div');
       own.className = 'sector-owner';
       own.style.color = factionStyle(area.controlling_faction);
-      own.textContent = area.faction_name || 'Unaligned';
+      own.textContent = area.faction_name || vdFactionPalette(area.controlling_faction).name;
 
       const pips = document.createElement('div'); pips.className = 'blk-pips';
       const pip = document.createElement('div'); pip.className = 'blk-pip';
@@ -1779,17 +1873,17 @@ function renderConquestMap(t) {
       pip.title = `${area.name}: ${area.faction_name || 'Unaligned'} (Power ${pwr}/2000)`;
       const fill = document.createElement('div');
       fill.className = 'blk-pip-fill';
-      fill.style.width = `${Math.max(10, Math.round((pwr / 2000) * 100))}%`;
+      fill.style.width = `${Math.round((pwr / 2000) * 100)}%`;
       fill.style.background = factionStyle(area.controlling_faction);
       pip.append(fill);
       pips.append(pip);
 
       card.append(hd, nm, own, pips);
-      grid.append(card);
+      appendSector(card, area);
     }
     const empty = document.createElement('div'); empty.className = 'quiet';
-    const regVer = worldData && worldData.regulation_version ? ` · Reg v${worldData.regulation_version}` : '';
-    empty.textContent = `Verdict War 3-Faction Fronts (Sirius / Venide / Evergreen Family)${regVer}. Deploy on OveredV or RPCS3 to shift front control.`;
+    const regVer = worldData?.regulation_version ? ` · Regulation v${worldData.regulation_version}` : '';
+    empty.textContent = worldData?.enabled ? `Special Sorties · ${worldData.boss_catalog_count || 8} bosses in rotation${regVer}` : 'Verdict War schedule unavailable.';
     feed.append(empty);
     return;
   }
@@ -1818,7 +1912,7 @@ function renderConquestMap(t) {
     own.className = 'sector-owner' + (area.leader_team ? ' or' : '');
     own.textContent = area.leader_team
       ? (area.leader_team + (area.leader_tag ? ` [${area.leader_tag}]` : ''))
-      : 'Unclaimed sector';
+      : (area.claimed_blocks ? 'No clear leader' : 'Unclaimed sector');
 
     const pips = document.createElement('div'); pips.className = 'blk-pips';
     const blocks = Array.isArray(area.blocks) ? area.blocks : [];
@@ -1831,11 +1925,12 @@ function renderConquestMap(t) {
       if (isClaimed) {
         const fill = document.createElement('div');
         fill.className = 'blk-pip-fill';
-        fill.style.width = `${Math.max(12, durPct)}%`;
+        fill.style.width = `${durPct}%`;
         pip.append(fill);
       }
       pips.append(pip);
     }
+    if (area.contested) cnt.textContent += ' · Contested';
     if (isFlashpoint) {
       const fpRow = document.createElement('div'); fpRow.className = 'sector-fp';
       const badge = document.createElement('span'); badge.className = 'fp-tag'; badge.textContent = 'FLASHPOINT';
@@ -1844,7 +1939,7 @@ function renderConquestMap(t) {
     } else {
       card.append(hd, nm, own, pips);
     }
-    grid.append(card);
+    appendSector(card, area);
   }
 
   const headlines = Array.isArray(t.headlines) ? t.headlines.slice(0, 3) : [];
@@ -1873,59 +1968,26 @@ function fmtUTCStamp(unixSec) {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`;
 }
 
-function renderWorldOps(w, terr) {
-  worldData = w || { enabled: false };
-  const activeTerr = terr || territoriesData;
+function renderWorldOps(worldData) {
   const sBox = $('w-season-info');
   const bBox = $('w-boss-list');
   const tBox = $('w-team-list');
-  if (!worldData.enabled) {
-    $('dot-world').className = 'dot';
-    $('world-summary').textContent = 'Standby';
-    $('world-summary').className = 'sb-val dim';
-    $('tm-season').textContent = 'Standby';
-    $('tm-counts').textContent = 'Standby';
-    $('tm-boss').textContent = 'Standby';
-    sBox.textContent = 'ACVSV World Mode is in standby on this node.';
-    bBox.textContent = 'Boss rotation activates when World Mode is enabled.';
-    tBox.textContent = 'No teams registered on this node.';
+  if (!worldData?.enabled) {
+    const state = !worldsLoaded ? 'Loading…' : worldData ? 'Disabled' : 'Unavailable';
+    for (const id of ['tm-season', 'tm-counts', 'tm-boss', 'w-season-info', 'w-boss-list', 'w-team-list']) {
+      $(id).textContent = state;
+    }
     return;
   }
 
   const seas = worldData.season || {};
   const fp = worldData.flashpoint || null;
-  const seasonDays = worldData.season_days || 60;
   const bossCatalogCount = worldData.boss_catalog_count || 5;
   const weekendSurgeOn = worldData.all_boss_weekend !== false;
   const publishBosses = worldData.publish_bosses !== false;
 
-  const modeDesc = $('mode-world-desc');
-  if (modeDesc) {
-    modeDesc.textContent = `Account required. OveredV & RPCS3 crossplay, World Mode (${seasonDays}-day seasons, ${bossCatalogCount} bosses, v01.03 Shop), Friends & Ranked.`;
-  }
-  const faqSummary = $('faq-season-summary');
-  if (faqSummary) {
-    const wkNote = weekendSurgeOn
-      ? `, with all ${bossCatalogCount} retail World Bosses unlocked Sat–Sun UTC and during the 4-day Season Finale.`
-      : `, with all ${bossCatalogCount} retail World Bosses unlocked during the 4-day Season Finale.`;
-    faqSummary.textContent = `Seasons run ${seasonDays} days and automatically roll over at 00:00Z with Conquest winners archived to the Hall of Fame. Each week highlights one Flashpoint Sector plus one featured Extra Mission boss (Mon–Fri)${wkNote}`;
-  }
-
   const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${fp && fp.finale_active ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
-  $('dot-world').className = 'dot or';
-  if (worldData.title === 'acvd' && activeTerr && activeTerr.enabled !== false) {
-    $('world-summary').textContent = `VD S${seas.number || 1} · S${activeTerr.sirius_areas || 0}/V${activeTerr.venide_areas || 0}/E${activeTerr.evergreen_areas || 0} · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
-  } else if (activeTerr && activeTerr.enabled !== false && activeTerr.total_blocks) {
-    $('world-summary').textContent = `S${seas.number || 1} · ${activeTerr.claimed_blocks || 0}/${activeTerr.total_blocks} blocks · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
-  } else {
-    $('world-summary').textContent = `S${seas.number || 1} · ${worldData.online_pilots || 0} live · ${worldData.teams || 0} team${(worldData.teams || 0) === 1 ? '' : 's'}`;
-  }
-  $('world-summary').className = 'sb-val or';
   $('tm-season').textContent = seasLabel;
-  if (!activeTerr || !activeTerr.enabled) {
-    $('tm-counts').textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams`;
-  }
-
   sBox.replaceChildren();
   const s1 = document.createElement('div');
   s1.style.fontWeight = '700'; s1.style.color = '#ff8a2a';
@@ -1955,7 +2017,7 @@ function renderWorldOps(w, terr) {
   const s4 = document.createElement('div'); s4.className = 'quiet'; s4.style.marginTop = '4px';
   const mercN = worldData.active_mercenaries || 0;
   const sessN = worldData.active_sessions || 0;
-  s4.textContent = `${worldData.registered_pilots || 0} pilots · ${worldData.teams || 0} teams · ${mercN} merc${mercN === 1 ? '' : 's'} · ${sessN} sess`;
+  s4.textContent = `${worldData.registered_pilots || 0} registered pilots · ${worldData.teams || 0} teams · ${mercN} mercenaries · ${sessN} sessions`;
   sBox.append(s4);
   if (Array.isArray(worldData.hall_of_fame) && worldData.hall_of_fame.length) {
     const last = worldData.hall_of_fame[worldData.hall_of_fame.length - 1];
@@ -1964,17 +2026,17 @@ function renderWorldOps(w, terr) {
     sBox.append(h);
   }
 
-  const active = Array.isArray(worldData.active_bosses) ? worldData.active_bosses : [];
+  const active = (worldData.active_bosses || []).filter(b => b.active !== false || !publishBosses);
   const upcoming = Array.isArray(worldData.upcoming_bosses) ? worldData.upcoming_bosses : [];
   const bMode = worldData.boss_schedule_mode || '';
   if (!publishBosses) {
-    $('tm-boss').textContent = 'Paused (not live)';
+    $('tm-boss').textContent = 'Paused';
   } else if (bMode === 'finale') {
     $('tm-boss').textContent = `FINALE — ALL ${active.length} BOSSES`;
   } else if (bMode === 'weekend_surge') {
     $('tm-boss').textContent = `WEEKEND SURGE (${active.length})`;
   } else if (active.length > 1) {
-    $('tm-boss').textContent = `ALL BOSSES (${active.length})`;
+    $('tm-boss').textContent = `${active.length} active`;
   } else if (active[0]) {
     $('tm-boss').textContent = active[0].area_name ? `${active[0].name} · ${active[0].area_name}` : active[0].name;
   } else {
@@ -1986,7 +2048,7 @@ function renderWorldOps(w, terr) {
     pauseNote.className = 'quiet';
     pauseNote.style.color = '#f5b841';
     pauseNote.style.marginBottom = '4px';
-    pauseNote.textContent = 'In-game World Bosses (RPC 1131) are currently paused by the operator. Schedule preview:';
+    pauseNote.textContent = 'Boss missions are paused. Scheduled encounters appear below.';
     bBox.append(pauseNote);
   }
   const sharedTimer = active.length > 1 && active.every(b => b.end_unix && b.end_unix === active[0].end_unix);
@@ -1998,7 +2060,7 @@ function renderWorldOps(w, terr) {
     } else {
       lbl.textContent = bMode === 'finale' ? `FINALE · ALL ${active.length} ACTIVE`
         : bMode === 'weekend_surge' ? `WEEKEND SURGE · ALL ${active.length}`
-        : `ALL ${active.length} BOSSES ACTIVE`;
+        : `${active.length} BOSSES ACTIVE`;
     }
     const tm = document.createElement('span'); tm.className = publishBosses ? 'r-tag live' : 'r-tag';
     tm.textContent = publishBosses ? fmtCountdown(active[0].end_unix) : 'PAUSED';
@@ -2025,7 +2087,7 @@ function renderWorldOps(w, terr) {
   for (const b of upcoming) {
     const row = document.createElement('div'); row.className = 'boss-row';
     const n = document.createElement('span'); n.className = 'boss-name upcoming';
-    const nextPrefix = (bMode === 'weekly' || bMode === 'weekend_surge') ? 'Next Mon: ' : 'Next: ';
+    const nextPrefix = (bMode === 'weekly' || bMode === 'weekend_surge') ? 'Next Monday · ' : 'Next · ';
     const fullNext = nextPrefix + b.name + (b.area_name ? ` (${b.area_name})` : '');
     n.textContent = fullNext;
     n.title = fullNext;
@@ -2033,7 +2095,7 @@ function renderWorldOps(w, terr) {
     tm.textContent = 'in ' + fmtCountdown(b.start_unix).replace(' left', '');
     row.append(n, tm); bBox.append(row);
   }
-  if (publishBosses && bMode === 'weekly' && active.length === 1) {
+  if (warTitle === 'acv' && publishBosses && bMode === 'weekly' && active.length === 1) {
     const hint = document.createElement('div'); hint.className = 'quiet'; hint.style.marginTop = '4px';
     hint.textContent = weekendSurgeOn
       ? `Mon-Fri featured boss · All ${bossCatalogCount} unlock Sat-Sun 00:00Z`
@@ -2047,67 +2109,51 @@ function renderWorldOps(w, terr) {
   const teams = Array.isArray(worldData.top_teams) ? worldData.top_teams : [];
   tBox.replaceChildren();
   if (!teams.length) {
-    tBox.textContent = 'No teams registered yet.';
+    tBox.textContent = 'No team standings available.';
   } else {
     for (const tm of teams) {
       const row = document.createElement('div'); row.className = 'boss-row';
       const n = document.createElement('span'); n.className = 'boss-name';
       n.textContent = tm.name + (tm.tag ? ` [${tm.tag}]` : '');
       const c = document.createElement('span'); c.className = 'boss-time';
-      const blkTxt = tm.blocks ? `${tm.blocks} blk${tm.blocks === 1 ? '' : 's'} · ` : '';
-      c.textContent = `${blkTxt}${tm.members} member${tm.members === 1 ? '' : 's'}`;
+      c.textContent = warTitle === 'acvd'
+        ? `${tm.points || 0} pts · ${tm.wins || 0} wins`
+        : `${tm.blocks || 0} blocks · ${tm.wins || 0} wins`;
       row.append(n, c); tBox.append(row);
     }
   }
 }
 
-let activeLbTitle = (location.hostname || '').toLowerCase().startsWith('vd.') ? 'acvd' : 'acv';
-function activeLbURL() {
-  return activeLbTitle === 'acvd' ? '/api/leaderboards?title=acvd&board=2' : '/api/leaderboards?title=acv&board=1';
-}
-function syncLbTabs() {
-  document.querySelectorAll('[data-lb-title]').forEach(btn => {
-    const on = btn.dataset.lbTitle === activeLbTitle;
-    btn.classList.toggle('active', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
-}
-document.querySelectorAll('[data-lb-title]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const next = btn.dataset.lbTitle === 'acvd' ? 'acvd' : 'acv';
-    if (next === activeLbTitle) return;
-    activeLbTitle = next;
-    syncLbTabs();
-    fetchJSON(activeLbURL()).then(renderLeaderboards).catch(() => {});
-  });
-});
-syncLbTabs();
-
-function renderLeaderboards(lb) {
+let activeLbTitle = homeTitle;
+let vdBoard = '2';
+let lbRequest = 0;
+async function refreshLeaderboard(clear = false) {
+  const request = ++lbRequest;
+  const vd = activeLbTitle === 'acvd';
+  const board = vd ? vdBoard : '1';
+  const label = vd ? (board === '2' ? 'ACVD · Hardcore' : 'ACVD · AC5 Total') : 'ACV · Pilot scores';
   const el = $('lb-list');
-  const split = $('lobbies-split');
-  const lbCol = $('lb-col');
-  const boardLbl = $('lb-board-label');
-  if (boardLbl) {
-    boardLbl.textContent = activeLbTitle === 'acvd' ? 'ACVD HARDCORE (B2)' : 'ACV BOARD 1';
+  markChoice('lb-title', activeLbTitle);
+  markChoice('board', board);
+  $('vd-boards').hidden = !vd;
+  $('lb-board-label').textContent = `${label} · Board ${board}`;
+  if (clear) {
+    $('lb-source').textContent = '';
+    el.textContent = 'Loading scores…';
   }
+  let lb;
+  try {
+    lb = await fetchJSON(`/api/leaderboards?title=${activeLbTitle}&board=${board}`);
+  } catch {}
+  if (request !== lbRequest) return;
+  $('lb-source').textContent = !lb?.enabled ? '' : lb.source === 'psnr' ? 'Local server' : 'Overed · RPCN';
   el.replaceChildren();
-  if (!lb || !lb.enabled) {
-    if (split) split.classList.add('single');
-    if (lbCol) lbCol.classList.add('compact');
+  const entries = lb?.entries || [];
+  if (!lb?.enabled || !entries.length) {
     const d = document.createElement('div'); d.className = 'quiet';
-    d.textContent = 'Independent relay does not track rankings. Ranked ACV & ACVD Hardcore scores are hosted live on OveredLink (dedicated RPCN server).';
-    el.append(d);
-    return;
-  }
-  if (split) split.classList.remove('single');
-  if (lbCol) lbCol.classList.remove('compact');
-  const entries = Array.isArray(lb.entries) ? lb.entries : [];
-  if (!entries.length) {
-    const d = document.createElement('div'); d.className = 'quiet';
-    d.textContent = activeLbTitle === 'acvd'
-      ? 'No ACVD Hardcore leaderboard scores recorded yet.'
-      : 'No ACV leaderboard scores recorded yet.';
+    d.textContent = !lb ? 'Could not load scores. Retrying automatically.'
+      : !lb.enabled ? 'Rankings are disabled on this server. Independent lobbies are unranked.'
+      : `No scores reported for ${label}.`;
     el.append(d);
     return;
   }
@@ -2123,7 +2169,75 @@ function renderLeaderboards(lb) {
   }
 }
 
-/* --- Live Telemetry Refresh (independent Promise.allSettled per feed) --- */
+bindChoice('lb-title', title => {
+  activeLbTitle = title;
+  refreshLeaderboard(true);
+});
+bindChoice('board', board => {
+  vdBoard = board;
+  refreshLeaderboard(true);
+});
+
+let roomFilter = 'all';
+let roomStats = null;
+function setRoomFilter(filter) {
+  roomFilter = filter;
+  markChoice('room', filter);
+  renderRooms();
+}
+bindChoice('room', setRoomFilter);
+function roomGame(title) {
+  if (/04749|31194|01898|61014|04591|NPUB31245|NPEB01440|NPJB00370|acvd|verdict|^vd$/i.test(title)) return 'acvd';
+  if (/03050|30516|BLES01440|10150|^acv$|^v$/i.test(title)) return 'acv';
+  return '';
+}
+function renderRooms() {
+  if (!roomStats) return;
+  const rooms = (roomStats.rooms || []).filter(r => roomFilter === 'all' || roomGame(r.title) === roomFilter);
+  const list = $('rooms');
+  list.replaceChildren();
+  let open = 0;
+  let matches = 0;
+  for (const r of rooms) {
+    const row = document.createElement('div'); row.className = 'room';
+    const left = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = `${roomGame(r.title).toUpperCase() || 'Unknown game'} · Room #${r.id}`;
+    const sm = document.createElement('small');
+    sm.textContent = `Host ${r.owner || '—'} · ${r.players}/${r.max_players} pilots`;
+    left.append(b, sm);
+    const tag = document.createElement('span');
+    const live = (r.flags & 0x40000001) !== 0;
+    const full = r.players >= r.max_players;
+    if (live) matches++;
+    else if (!full) open++;
+    tag.className = 'r-tag' + (live ? ' live' : '');
+    tag.textContent = live ? 'IN MATCH' : full ? 'FULL' : 'OPEN';
+    row.append(left, tag);
+    list.append(row);
+  }
+  $('ops-meta').textContent = `${open} open · ${matches} in match`;
+  if (!rooms.length) {
+    const msg = document.createElement('div'); msg.className = 'quiet';
+    msg.textContent = `No ${roomFilter === 'all' ? '' : roomFilter.toUpperCase() + ' '}Independent rooms right now.`;
+    list.append(msg);
+  }
+}
+
+function updateWarCard(game, world, terr) {
+  const vd = game === 'acvd';
+  const dot = $(vd ? 'dot-vd' : 'dot-world');
+  const summary = $(vd ? 'vd-summary' : 'world-summary');
+  dot.className = !world ? 'dot err' : world.enabled ? 'dot or' : 'dot';
+  if (!world?.enabled) {
+    summary.textContent = world ? 'Disabled' : 'Unavailable';
+    return;
+  }
+  const control = !terr?.enabled ? 'Territories unavailable' : vd
+    ? `${world.teams || 0} teams` : `${terr.claimed_blocks || 0}/${terr.total_blocks || 24} blocks`;
+  summary.textContent = `Season ${world.season?.number || '—'} · ${control}`;
+}
+
 async function fetchJSON(url) {
   const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw Error(`HTTP ${res.status}`);
@@ -2134,22 +2248,27 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
-    const [rMap, rStats, rWorld, rBoards, rTerr, rAcvW, rAcvT, rVdW, rVdT] = await Promise.allSettled([
+    refreshLeaderboard();
+    const [rMap, rStats, rAcvW, rAcvT, rVdW, rVdT] = await Promise.allSettled([
       fetchJSON('/api/map?v=3'),
       fetchJSON('/api/stats'),
-      fetchJSON('/api/world/status'),
-      fetchJSON(activeLbURL()),
-      fetchJSON('/api/world/territories'),
       fetchJSON('/api/world/status?title=acv'),
       fetchJSON('/api/world/territories?title=acv'),
       fetchJSON('/api/world/status?title=acvd'),
       fetchJSON('/api/world/territories?title=acvd')
     ]);
-
-    if (rAcvW.status === 'fulfilled') acvWorldData = rAcvW.value || null;
-    if (rAcvT.status === 'fulfilled') acvTerrData = rAcvT.value || null;
-    if (rVdW.status === 'fulfilled') vdWorldData = rVdW.value || null;
-    if (rVdT.status === 'fulfilled') vdTerrData = rVdT.value || null;
+    snapshotId++;
+    pilotLayout = null;
+    worldsLoaded = true;
+    acvWorldData = rAcvW.value || null;
+    vdWorldData = rVdW.value || null;
+    acvTerrData = acvWorldData?.conquest || rAcvT.value || null;
+    vdTerrData = vdWorldData?.conquest || rVdT.value || null;
+    const rWorld = warTitle === 'acvd' ? rVdW : rAcvW;
+    if (acvWorldData || vdWorldData) renderAnnouncement(acvWorldData?.announcement || vdWorldData?.announcement);
+    updateWarCard('acv', acvWorldData, acvTerrData);
+    updateWarCard('acvd', vdWorldData, vdTerrData);
+    renderWar();
     renderMobileCityDrawer();
 
     diagnosticTelemetry = {
@@ -2164,132 +2283,55 @@ async function refresh() {
       telemetryLost: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !lastSyncAt
     };
 
-    if (rWorld.status === 'fulfilled') {
-      worldSyncedOnce = true;
-      worldLastSyncAt = new Date();
-      const wVal = rWorld.value || { enabled: false };
-      renderAnnouncement(wVal.announcement || null);
-      const terrVal = wVal.conquest
-        ? wVal.conquest
-        : (rTerr.status === 'fulfilled' ? rTerr.value : territoriesData);
-      renderWorldOps(wVal, terrVal);
-      renderConquestMap(terrVal);
-    } else if (worldSyncedOnce) {
-      if (rTerr.status === 'fulfilled') {
-        renderConquestMap(rTerr.value);
-      }
-      $('dot-world').className = 'dot warn';
-      const ts = worldLastSyncAt
-        ? worldLastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : '';
-      const sumEl = $('world-summary');
-      if (sumEl && !sumEl.textContent.includes('STALE')) {
-        sumEl.textContent = `${sumEl.textContent} · STALE`;
-      }
-      const tmEl = $('tm-season');
-      if (tmEl && !tmEl.textContent.includes('STALE')) {
-        tmEl.textContent = ts ? `${tmEl.textContent} · STALE (${ts})` : `${tmEl.textContent} · STALE`;
-      }
+    const m = rMap.value;
+    mapAvailable = !!m;
+    const s = rStats.value;
+    const rpcnN = s?.rpcn?.online ? s.rpcn.online_pilots : (m?.overed_pilots || 0);
+    const indepN = s?.online_pilots ?? m?.independent_pilots ?? m?.unranked_pilots ?? 0;
+    const total = s ? rpcnN + indepN : m?.total_pilots ?? (rpcnN + indepN);
+    $('ltab-pilots-n').textContent = total > 0 ? String(total) : '';
+    $('ltab-lobbies-n').textContent = s?.open_rooms ? `${s.open_rooms} OPEN` : '';
+    roomStats = s || null;
+    if (s) {
+      $('dot-overed').className = s.rpcn ? (s.rpcn.online ? 'dot on' : 'dot err') : 'dot warn';
+      $('dot-indep').className = 'dot cy';
+      $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
+      $('rpcn-summary').textContent = s.rpcn ? (s.rpcn.online ? `${rpcnN} online · Crossplay` : 'Offline') : 'Not configured';
+      $('psnr-summary').textContent = `${indepN} online · ${s.open_rooms || 0} open`;
+      $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase();
+      $('mode').textContent = s.relay_only ? ' · IP-MASKED RELAY' : '';
+      renderRooms();
     } else {
-      if (rTerr.status === 'fulfilled') {
-        renderConquestMap(rTerr.value);
-      } else {
-        renderConquestMap(null);
-      }
-      $('dot-world').className = 'dot err';
-      $('world-summary').textContent = 'Unavailable';
-      $('world-summary').className = 'sb-val dim';
-      $('tm-season').textContent = 'Unavailable';
-      $('tm-counts').textContent = 'Unavailable';
-      $('tm-boss').textContent = 'Unavailable';
-      $('w-season-info').textContent = 'Unable to reach World Mode telemetry feed.';
-      $('w-boss-list').textContent = 'Unable to load boss rotation right now.';
-      $('w-team-list').textContent = 'Unable to load team roster right now.';
+      $('dot-overed').className = $('dot-indep').className = 'dot warn';
+      $('rpcn-summary').textContent = $('psnr-summary').textContent = 'Status unavailable';
+      $('uptime-meta').textContent = '—';
+      $('ops-meta').textContent = '';
+      $('rooms').textContent = 'Lobby list unavailable. Retrying automatically.';
     }
 
-    if (rBoards.status === 'fulfilled') {
-      renderLeaderboards(rBoards.value);
-    }
-
-    if (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') {
-      if (lastSyncAt) {
-        $('dot').className = 'dot warn';
-        const ts = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        $('status').textContent = 'STALE';
-        $('net-meta').textContent = 'LAST ' + ts;
-      } else {
-        $('dot').className = 'dot err';
-        $('dot-overed').className = 'dot err';
-        if (!worldSyncedOnce) $('dot-world').className = 'dot err';
-        $('dot-indep').className = 'dot err';
-        $('status').textContent = 'OFFLINE';
-        $('net-meta').textContent = 'UNREACHABLE';
-        $('rpcn-summary').textContent = 'Unavailable';
-        $('psnr-summary').textContent = 'Unavailable';
-        $('regions').textContent = 'Unable to reach telemetry feed.';
-        $('rooms').replaceChildren();
-        const e = document.createElement('div'); e.className = 'quiet';
-        e.textContent = 'Unable to load lobbies right now.';
-        $('rooms').append(e);
-      }
+    if (!m) {
+      $('dot').className = lastSyncAt ? 'dot warn' : 'dot err';
+      $('status').textContent = lastSyncAt ? 'STALE MAP' : 'MAP OFFLINE';
+      $('net-meta').textContent = lastSyncAt ? 'LAST ' + lastSyncAt.toLocaleTimeString() : '';
+      if (!lastSyncAt) $('regions').textContent = 'Pilot locations unavailable.';
+      ensureDrawLoop();
       return;
     }
-
-    const m = rMap.value;
-    const s = rStats.value;
-
     data = m;
     lastSyncAt = new Date();
-    const rpcnOnline = s.rpcn && s.rpcn.online;
-    const rpcnN = rpcnOnline ? s.rpcn.online_pilots : (m.overed_pilots || 0);
-    const indepN = s.online_pilots || 0;
-    const total = rpcnN + indepN;
-
     $('dot').className = 'dot on';
-    $('dot-overed').className = s.rpcn ? (rpcnOnline ? 'dot on' : 'dot err') : 'dot warn';
-    $('dot-indep').className = 'dot cy';
     $('status').textContent = `${total} ONLINE`;
-    $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
-    $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    $('rpcn-summary').textContent = s.rpcn ? (rpcnOnline ? `${rpcnN} online · RPCN` : 'Offline') : 'Standalone';
-    $('psnr-summary').textContent = `${indepN} online · ${s.open_rooms || 0} lobb${(s.open_rooms || 0) === 1 ? 'y' : 'ies'}`;
-    $('ltab-pilots-n').textContent = total > 0 ? String(total) : '';
-    $('ltab-lobbies-n').textContent = (s.open_rooms || 0) > 0 ? String(s.open_rooms) : '';
-    $('ops-meta').textContent = `${s.open_rooms} LOBB${s.open_rooms === 1 ? 'Y' : 'IES'} · ${s.active_matches} SORTIE${s.active_matches === 1 ? '' : 'S'}`;
-    $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase();
-    $('mode').textContent = s.relay_only ? ' · IP-MASKED RELAY' : '';
-
-    $('rooms').replaceChildren();
-    for (const r of (s.rooms || [])) {
-      const row = document.createElement('div'); row.className = 'room';
-      const left = document.createElement('div');
-      const titleCode = r.title === 'NPWR04749_00' ? 'ACVD' : (r.title === 'NPWR03050_00' ? 'ACV' : '');
-      const b = document.createElement('b');
-      b.textContent = `${titleCode ? `[${titleCode}] ` : ''}#${r.id} [${r.players}/${r.max_players}]`;
-      const sm = document.createElement('small'); sm.textContent = r.owner;
-      left.append(b, sm);
-      const tag = document.createElement('span');
-      const live = (r.flags & 0x40000001) !== 0;
-      tag.className = 'r-tag' + (live ? ' live' : '');
-      tag.textContent = live ? 'SORTIE' : 'LOBBY';
-      row.append(left, tag);
-      $('rooms').append(row);
-    }
-    if (!s.rooms || !s.rooms.length) {
-      const e = document.createElement('div'); e.className = 'quiet';
-      e.textContent = 'No open Independent lobbies right now (OVERED rooms are listed in-game).';
-      $('rooms').append(e);
-    }
+    $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
     if (m.regions && m.regions.length) {
       $('regions').textContent = m.regions.map(r => {
-        const parts = [];
-        const ind = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-        if (r.overed_pilots) parts.push(`${r.overed_pilots} OVERED`);
-        if (ind) parts.push(`${ind} INDEPENDENT`);
-        return `${r.region}: ${parts.length ? parts.join(' + ') : r.pilots}`;
+        const groups = pilotGroups(r).map(g => {
+          const mode = g.mode === 'overed' ? 'Overed' : 'Independent';
+          return `${g.count} ${mode} ${g.title?.toUpperCase() || '(game unknown)'}`;
+        });
+        return `${r.region} · ${groups.join(' + ') || r.pilots}`;
       }).join(' · ');
     } else {
-      $('regions').textContent = 'No pilots on radar right now.';
+      $('regions').textContent = total ? 'Online pilots have no reported locations.' : 'No pilots on radar right now.';
     }
     ensureDrawLoop();
   } finally {
