@@ -41,16 +41,11 @@ func TestAutonomous60DaySchedule0000ZAndWeeklyBosses(t *testing.T) {
 		StartUnix: start.Unix(),
 		EndUnix:   end.Unix(),
 	}
-	// Check every week 1..8 maps cleanly onto SEC-01..SEC-08 (8 * 7 = 56 days).
+	// 1. Campaign days 1..56 are not in Finale.
 	for wk := 0; wk < 8; wk++ {
 		probe := start.AddDate(0, 0, wk*7+3).Add(12 * time.Hour)
-		fp := srv.flashpointAtLocked(probe)
-		if fp.FinaleActive {
-			t.Fatalf("week %d unexpectedly in finale: %+v", wk+1, fp)
-		}
-		wantArea := DefaultConquestAreas[wk]
-		if fp.AreaID != wantArea.ID || fp.Code != wantArea.Code || fp.Week != wk+1 || fp.TotalWeeks != 8 {
-			t.Fatalf("week %d flashpoint = %+v, want %+v", wk+1, fp, wantArea)
+		if _, _, finActive := srv.finaleWindowAtLocked(probe); finActive {
+			t.Fatalf("week %d unexpectedly in finale", wk+1)
 		}
 	}
 
@@ -103,10 +98,10 @@ func TestAutonomous60DaySchedule0000ZAndWeeklyBosses(t *testing.T) {
 
 	// 4. Final 4 days (Days 57..60): Season Finale -> all 5 bosses active even on a Tuesday!
 	finaleTue := end.Add(-72 * time.Hour) // 3 days before 2027-02-12 00:00Z -> Tuesday 2027-02-09 00:00Z
-	fpFinale := srv.flashpointAtLocked(finaleTue)
+	_, finEnd, finActive := srv.finaleWindowAtLocked(finaleTue)
 	actFin, _, modeFin := srv.bossScheduleAtLocked(finaleTue)
-	if !fpFinale.FinaleActive || modeFin != "finale" || len(actFin) != 5 {
-		t.Fatalf("expected 4-day season finale with all 5 bosses, got fp=%+v mode=%q len=%d", fpFinale, modeFin, len(actFin))
+	if !finActive || finEnd != end.Unix() || modeFin != "finale" || len(actFin) != 5 {
+		t.Fatalf("expected 4-day season finale with all 5 bosses, got finActive=%v mode=%q len=%d", finActive, modeFin, len(actFin))
 	}
 	if actFin[0].EndUnix != end.Unix() {
 		t.Fatalf("finale end %d != season end %d", actFin[0].EndUnix, end.Unix())

@@ -476,15 +476,6 @@ func cmdWorld(cli *Client, args []string, opts cliOpts) error {
 			fmt.Fprintf(opts.stdout, "World Epoch : %s (Gate %s, Game %s)\n", d.Status.WorldEpoch, d.GateAddr, d.GameAddr)
 			fmt.Fprintf(opts.stdout, "Season      : %s (%d days, resets %s, auto_reset=%v)\n",
 				d.Status.Season.Name, d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"), d.AutoResetTerritories)
-			if fp := d.Status.Flashpoint; fp != nil {
-				if fp.FinaleActive {
-					fmt.Fprintf(opts.stdout, "Flashpoint  : SEASON FINALE (all 8 sectors open until %s)\n",
-						time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))
-				} else if fp.AreaID != 0 {
-					fmt.Fprintf(opts.stdout, "Flashpoint  : Wk %d/%d — %s %s (until %s)\n",
-						fp.Week, fp.TotalWeeks, fp.Code, fp.Name, time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))
-				}
-			}
 			fmt.Fprintf(opts.stdout, "Population  : %d online / %d registered pilots, %d teams, %d mercenaries, %d sessions\n",
 				d.Status.OnlinePilots, d.Status.RegisteredPilots, d.Status.Teams, d.Status.ActiveMercenaries, d.Status.ActiveSessions)
 			fmt.Fprintf(opts.stdout, "Conquest    : %d / %d territory blocks claimed (%d contested)\n",

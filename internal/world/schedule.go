@@ -45,19 +45,6 @@ type BossWindow struct {
 	Active    bool   `json:"active"`
 }
 
-// FlashpointInfo identifies the active weekly featured Conquest sector, or the
-// end-of-season Finale window (final 4 days of a 60-day campaign).
-type FlashpointInfo struct {
-	AreaID       uint32 `json:"area_id,omitempty"`
-	Code         string `json:"code,omitempty"`
-	Name         string `json:"name,omitempty"`
-	Week         int    `json:"week,omitempty"`
-	TotalWeeks   int    `json:"total_weeks,omitempty"`
-	StartUnix    int64  `json:"start_unix,omitempty"`
-	EndUnix      int64  `json:"end_unix,omitempty"`
-	FinaleActive bool   `json:"finale_active,omitempty"`
-}
-
 // TeamSummary is a public, non-sensitive summary for the web portal.
 type TeamSummary struct {
 	ID      uint32 `json:"id"`
@@ -96,7 +83,6 @@ type WorldStatus struct {
 	PublishBosses        bool              `json:"publish_bosses"`
 	AllBossWeekend       bool              `json:"all_boss_weekend"`
 	BossCatalogCount     int               `json:"boss_catalog_count,omitempty"`
-	Flashpoint           *FlashpointInfo   `json:"flashpoint,omitempty"`
 	BossScheduleMode     string            `json:"boss_schedule_mode,omitempty"`
 	ActiveBosses         []BossWindow      `json:"active_bosses"`
 	UpcomingBosses       []BossWindow      `json:"upcoming_bosses"`
@@ -190,9 +176,7 @@ func defaultSeason(now time.Time, days int) SeasonState {
 }
 
 // seasonFinaleSeconds returns the length of the end-of-season Finale window
-// (all sectors open, all 5 World Bosses active continuously).
-// For a 60-day season: Days 1-56 = 8 weekly Flashpoints (1 per Conquest Area)
-// and Days 57-60 = 4-day Season Finale ending cleanly at 00:00:00Z.
+// (all 5 World Bosses active continuously during the final 4 days of a 60-day season).
 func seasonFinaleSeconds(startUnix, endUnix int64) int64 {
 	total := endUnix - startUnix
 	if total >= 14*86400 {
@@ -204,49 +188,20 @@ func seasonFinaleSeconds(startUnix, endUnix int64) int64 {
 	return 0
 }
 
-func (s *Server) flashpointAtLocked(now time.Time) FlashpointInfo {
-	if len(DefaultConquestAreas) == 0 || s.season.EndUnix <= s.season.StartUnix {
-		return FlashpointInfo{}
+func (s *Server) finaleWindowAtLocked(now time.Time) (int64, int64, bool) {
+	if s.season.EndUnix <= s.season.StartUnix {
+		return 0, 0, false
+	}
+	finaleSec := seasonFinaleSeconds(s.season.StartUnix, s.season.EndUnix)
+	if finaleSec <= 0 {
+		return 0, 0, false
 	}
 	nowUnix := now.UTC().Unix()
-	finaleSec := seasonFinaleSeconds(s.season.StartUnix, s.season.EndUnix)
 	finaleStart := s.season.EndUnix - finaleSec
-	campaignSec := finaleStart - s.season.StartUnix
-	totalWeeks := 0
-	if campaignSec > 0 {
-		totalWeeks = int((campaignSec + 7*86400 - 1) / (7 * 86400))
+	if nowUnix >= finaleStart && nowUnix < s.season.EndUnix {
+		return finaleStart, s.season.EndUnix, true
 	}
-	if finaleSec > 0 && nowUnix >= finaleStart && nowUnix < s.season.EndUnix {
-		return FlashpointInfo{
-			TotalWeeks:   totalWeeks,
-			StartUnix:    finaleStart,
-			EndUnix:      s.season.EndUnix,
-			FinaleActive: true,
-		}
-	}
-	elapsed := nowUnix - s.season.StartUnix
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	weekIdx := int(elapsed / (7 * 86400))
-	area := DefaultConquestAreas[weekIdx%len(DefaultConquestAreas)]
-	weekStart := s.season.StartUnix + int64(weekIdx)*7*86400
-	weekEnd := weekStart + 7*86400
-	if finaleSec > 0 && weekEnd > finaleStart {
-		weekEnd = finaleStart
-	} else if weekEnd > s.season.EndUnix {
-		weekEnd = s.season.EndUnix
-	}
-	return FlashpointInfo{
-		AreaID:       area.ID,
-		Code:         area.Code,
-		Name:         area.Name,
-		Week:         weekIdx + 1,
-		TotalWeeks:   totalWeeks,
-		StartUnix:    weekStart,
-		EndUnix:      weekEnd,
-		FinaleActive: false,
-	}
+	return 0, 0, false
 }
 
 func cloneBoolPtr(p *bool) *bool {
@@ -540,10 +495,9 @@ func (s *Server) bossScheduleAtLocked(now time.Time) (active []BossWindow, upcom
 	}
 
 	// 2. End-of-season Finale All-Boss Surge (final 4 days of a 60-day campaign).
-	fp := s.flashpointAtLocked(now)
-	if fp.FinaleActive && fp.EndUnix > fp.StartUnix {
+	if finStart, finEnd, finActive := s.finaleWindowAtLocked(now); finActive && finEnd > finStart {
 		for _, b := range catalog {
-			active = append(active, makeBossWindow(b, fp.StartUnix, fp.EndUnix, true))
+			active = append(active, makeBossWindow(b, finStart, finEnd, true))
 		}
 		return active, nil, "finale"
 	}
@@ -690,12 +644,6 @@ func (s *Server) StatusSnapshot() WorldStatus {
 	s.sweepExpiredSessionsLocked(now)
 	s.sweepConquestLocked(now)
 	active, upcoming, bossMode := s.bossScheduleAtLocked(now)
-	fp := s.flashpointAtLocked(now)
-	var fpPtr *FlashpointInfo
-	if fp.AreaID != 0 || fp.FinaleActive {
-		fpCopy := fp
-		fpPtr = &fpCopy
-	}
 	conq := s.conquestSnapshotLocked(now)
 	st := WorldStatus{
 		Enabled:              true,
@@ -711,7 +659,6 @@ func (s *Server) StatusSnapshot() WorldStatus {
 		PublishBosses:        s.cfg.PublishBossMissions,
 		AllBossWeekend:       s.cfg.AllBossesWeekend,
 		BossCatalogCount:     len(s.bossCatalog()),
-		Flashpoint:           fpPtr,
 		BossScheduleMode:     bossMode,
 		ActiveBosses:         active,
 		UpcomingBosses:       upcoming,

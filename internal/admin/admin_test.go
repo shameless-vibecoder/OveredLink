@@ -240,8 +240,8 @@ func TestAdminCLIFlowsAndExitCodes(t *testing.T) {
 	}
 	code, out, _ = runCLI(t, adm, "world", "status", "--json")
 	_ = json.Unmarshal([]byte(out), &wresp)
-	if !wresp.Detail.AutoResetTerritories || wresp.Detail.Status.Flashpoint == nil {
-		t.Fatalf("expected auto_reset_territories=true and non-nil flashpoint, got %+v", wresp.Detail)
+	if !wresp.Detail.AutoResetTerritories {
+		t.Fatalf("expected auto_reset_territories=true, got %+v", wresp.Detail)
 	}
 
 	// 6. Conquest territories list + reset.

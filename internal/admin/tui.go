@@ -1305,16 +1305,12 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			if w.PersistDegraded {
 				out = append(out, st.c("1;31", "  WARNING: World state.json persistence is DEGRADED (check disk space / permissions / logs)!"))
 			}
-			fpTxt := ""
-			if fp := w.Flashpoint; fp != nil {
-				if fp.FinaleActive {
-					fpTxt = "  |  FINALE"
-				} else if fp.AreaID != 0 {
-					fpTxt = fmt.Sprintf("  |  FP %s %s", fp.Code, fp.Name)
-				}
+			finTxt := ""
+			if w.BossScheduleMode == "finale" {
+				finTxt = "  |  FINALE"
 			}
 			out = append(out, fmt.Sprintf("  Season & Conquest  %s%s  |  blocks=%d/%d (%d cont)  |  bosses=%d",
-				w.Season.Name, fpTxt, claimed, total, cont, len(w.ActiveBosses)))
+				w.Season.Name, finTxt, claimed, total, cont, len(w.ActiveBosses)))
 			cat := st.worldDet.Catalog
 			catBadge := st.badge(cat.Loaded, "LOADED", "NONE")
 			out = append(out, fmt.Sprintf("  Shop & Rewards     %s  parts=%d (+%d OW)  keys=%d  subq=%d  junk=%d  @Welcome=%dp",
@@ -1462,15 +1458,6 @@ func (st *tuiState) renderActiveTab(cols, maxRows int) []string {
 			out = append(out, fmt.Sprintf("  Season     : %s (%dd, resets %s, auto_reset=%v)  |  Mercs=%d  Sess=%d",
 				sanitizeTUI(d.Status.Season.Name), d.SeasonDays, time.Unix(d.Status.Season.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"),
 				d.AutoResetTerritories, d.Status.ActiveMercenaries, d.Status.ActiveSessions))
-			if fp := d.Status.Flashpoint; fp != nil {
-				if fp.FinaleActive {
-					out = append(out, st.c("1;33", fmt.Sprintf("  Flashpoint : SEASON FINALE — ALL 8 SECTORS OPEN (resets %s)",
-						time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z"))))
-				} else if fp.AreaID != 0 {
-					out = append(out, fmt.Sprintf("  Flashpoint : Wk %d/%d — %s %s (until %s)",
-						fp.Week, fp.TotalWeeks, sanitizeTUI(fp.Code), sanitizeTUI(fp.Name), time.Unix(fp.EndUnix, 0).UTC().Format("2006-01-02 15:04Z")))
-				}
-			}
 			out = append(out, fmt.Sprintf("  Gate/Game  : %s  |  %s", sanitizeTUI(d.GateAddr), sanitizeTUI(d.GameAddr)))
 			cat := d.Catalog
 			out = append(out, fmt.Sprintf("  Catalog    : %s  parts=%d  OW=%d  keys=%d  exp=%d  meta=%d  clears=%d  subq=%d  npc=%d  cannons=%d",

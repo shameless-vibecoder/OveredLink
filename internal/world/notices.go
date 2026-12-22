@@ -303,9 +303,9 @@ func (s *Server) buildWelcomeMessagesCoreLocked(now time.Time) []WelcomeMessageI
 		}
 	}
 
-	// 2. Live World War Season, Weekly Flashpoint & World Bosses status page.
+	// 2. Live World War Season & World Bosses status page.
 	bosses, _, bossMode := s.bossScheduleAtLocked(now)
-	fp := s.flashpointAtLocked(now)
+	_, _, finaleActive := s.finaleWindowAtLocked(now)
 	bossNames := make([]string, 0, len(bosses))
 	for _, b := range bosses {
 		if b.Active {
@@ -347,27 +347,16 @@ func (s *Server) buildWelcomeMessagesCoreLocked(now time.Time) []WelcomeMessageI
 	statusTitle := fmt.Sprintf("OVEREDLINK WORLD MODE - %s", strings.ToUpper(s.season.Name))
 	seasonLine := fmt.Sprintf("Season %d resets %s (%dd %dh left).",
 		s.season.Number, endUTC.Format("2006-01-02 15:04Z"), daysLeft, hoursLeft)
-	flashLine := ""
-	if fp.FinaleActive {
+	if finaleActive {
 		statusTitle = fmt.Sprintf("SEASON %d FINALE - ALL SECTORS OPEN", s.season.Number)
 		seasonLine = fmt.Sprintf("SEASON FINALE! Resets %s (%dh left).",
 			endUTC.Format("2006-01-02 15:04Z"), int(rem.Hours()))
-		flashLine = "Flashpoint: ALL 8 SECTORS OPEN (Final Push)"
-	} else if fp.AreaID != 0 {
-		if fp.TotalWeeks > 0 {
-			flashLine = fmt.Sprintf("Flashpoint (Wk %d/%d): %s %s", fp.Week, fp.TotalWeeks, fp.Code, fp.Name)
-		} else {
-			flashLine = fmt.Sprintf("Flashpoint: %s %s", fp.Code, fp.Name)
-		}
 	}
-	lines := []string{seasonLine}
-	if flashLine != "" {
-		lines = append(lines, flashLine)
-	}
-	lines = append(lines,
+	lines := []string{
+		seasonLine,
 		fmt.Sprintf("World Boss: %s", bossLine),
 		fmt.Sprintf("Territories: %d / %d | Pilots: %d | Teams: %d", captured, len(s.territories), len(s.players), len(s.teams)),
-	)
+	}
 	statusBody := strings.Join(lines, "\n")
 	pages = append(pages, WelcomeMessageInfo{
 		F1: 0,

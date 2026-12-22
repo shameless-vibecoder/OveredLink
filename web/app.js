@@ -868,8 +868,8 @@ function renderMapTooltip(hit, isPinned) {
   } else if (hit.kind === 'acv') {
     const a = hit.area;
     code.textContent = `${a.code || ('SEC-0' + a.id)} · THE CITY (ACV)`;
-    badge.textContent = !hit.live ? 'NO DATA' : hit.isFlashpoint ? 'FLASHPOINT' : (a.contested ? 'CONTESTED' : (a.claimed_blocks > 0 ? 'CLAIMED' : 'OPEN'));
-    badge.style.color = hit.isFlashpoint ? '#54d4f7' : (a.contested ? '#ff5a36' : (a.claimed_blocks > 0 ? '#ff8a2a' : '#8aa2b2'));
+    badge.textContent = !hit.live ? 'NO DATA' : (a.contested ? 'CONTESTED' : (a.claimed_blocks > 0 ? 'CLAIMED' : 'OPEN'));
+    badge.style.color = a.contested ? '#ff5a36' : (a.claimed_blocks > 0 ? '#ff8a2a' : '#8aa2b2');
     hd.append(code, rightWrap);
     title.textContent = a.name || `Sector ${a.id}`;
     tt.append(hd, title);
@@ -1143,7 +1143,6 @@ function drawFrame(now) {
     if (acvTerrData && Array.isArray(acvTerrData.areas)) {
       for (const a of acvTerrData.areas) acvAreasById.set(a.id, a);
     }
-    const acvFp = acvWorldData && acvWorldData.flashpoint ? acvWorldData.flashpoint : null;
     const innerTop = cb.y + 20;
     const innerH = cb.h - 24;
     const nodeR = Math.max(12, Math.min(16, cb.w * 0.060));
@@ -1153,13 +1152,12 @@ function drawFrame(now) {
       const area = Object.assign({}, def, live);
       const sx = cb.x + def.x * cb.w;
       const sy = innerTop + def.y * innerH;
-      const isFp = !!(acvFp && !acvFp.finale_active && acvFp.area_id === def.id);
       const isSel = !!(activeSel && activeSel.kind === 'acv' && activeSel.id === def.id);
       const claimed = area.claimed_blocks || 0;
       const bosses = mapLayers.bosses ? bossesFor(acvWorldData, def.id) : [];
 
-      const colHex = area.contested ? '#ff5a36' : (isFp ? '#54d4f7' : (claimed > 0 ? '#ff8a2a' : '#6c96aa'));
-      const colRgb = area.contested ? '255,90,54' : (isFp ? '84,212,247' : (claimed > 0 ? '255,138,42' : '108,150,170'));
+      const colHex = area.contested ? '#ff5a36' : (claimed > 0 ? '#ff8a2a' : '#6c96aa');
+      const colRgb = area.contested ? '255,90,54' : (claimed > 0 ? '255,138,42' : '108,150,170');
 
       drawHexPath(ctx, sx, sy, nodeR, nodeR * 0.88);
       ctx.fillStyle = `rgba(${colRgb},${isSel ? 0.34 : 0.15})`;
@@ -1187,7 +1185,6 @@ function drawFrame(now) {
         y: sy,
         r: nodeR + 5,
         area,
-        isFlashpoint: isFp,
         bosses
       });
     }
@@ -1942,13 +1939,10 @@ function renderConquestMap(t, worldData) {
     ? `${claimedB} / ${totalB} (${contestedB} contested)`
     : `${claimedB} / ${totalB} blocks`;
 
-  const fp = worldData && worldData.flashpoint ? worldData.flashpoint : null;
   for (const area of t.areas) {
-    const isFlashpoint = !!(fp && !fp.finale_active && fp.area_id && fp.area_id === area.id);
     const card = document.createElement('div');
     card.className = 'sector-card'
-      + (area.contested ? ' contested' : (area.claimed_blocks > 0 ? ' claimed' : ''))
-      + (isFlashpoint ? ' flashpoint' : '');
+      + (area.contested ? ' contested' : (area.claimed_blocks > 0 ? ' claimed' : ''));
     const hd = document.createElement('div'); hd.className = 'sector-hd';
     const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `SEC-0${area.id}`;
     const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${area.claimed_blocks || 0}/${area.total_blocks || 3}`;
@@ -1978,14 +1972,7 @@ function renderConquestMap(t, worldData) {
       pips.append(pip);
     }
     if (area.contested) cnt.textContent += ' · Contested';
-    if (isFlashpoint) {
-      const fpRow = document.createElement('div'); fpRow.className = 'sector-fp';
-      const badge = document.createElement('span'); badge.className = 'fp-tag'; badge.textContent = 'FLASHPOINT';
-      fpRow.append(badge);
-      card.append(hd, nm, fpRow, own, pips);
-    } else {
-      card.append(hd, nm, own, pips);
-    }
+    card.append(hd, nm, own, pips);
     appendSector(card, area);
   }
 
@@ -2028,18 +2015,18 @@ function renderWorldOps(worldData) {
   }
 
   const seas = worldData.season || {};
-  const fp = worldData.flashpoint || null;
+  const isFinale = worldData.boss_schedule_mode === 'finale';
   const bossCatalogCount = worldData.boss_catalog_count || 5;
   const weekendSurgeOn = worldData.all_boss_weekend !== false;
   const publishBosses = worldData.publish_bosses !== false;
 
-  const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${fp && fp.finale_active ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
+  const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${isFinale ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
   $('tm-season').textContent = seasLabel;
   sBox.replaceChildren();
   const s1 = document.createElement('div');
   s1.style.fontWeight = '700'; s1.style.color = '#ff8a2a';
   s1.textContent = seas.name || `Season ${seas.number || 1}`;
-  if (fp && fp.finale_active) {
+  if (isFinale) {
     const fb = document.createElement('span'); fb.className = 'fp-tag finale'; fb.textContent = 'FINALE';
     s1.append(fb);
   }
@@ -2047,18 +2034,12 @@ function renderWorldOps(worldData) {
   const resetStr = seas.end_unix ? ` · resets ${fmtUTCStamp(seas.end_unix)}` : '';
   s2.textContent = `${fmtCountdown(seas.end_unix || 0)}${resetStr}`;
   sBox.append(s1, s2);
-  if (fp && (fp.finale_active || fp.area_id)) {
+  if (isFinale) {
     const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
-    if (fp.finale_active) {
-      s3.style.color = '#ff8a2a';
-      s3.textContent = publishBosses
-        ? `All 8 Sectors Open · All ${bossCatalogCount} World Bosses Active`
-        : 'All 8 Sectors Open · Boss Missions Paused In-Game';
-    } else {
-      s3.style.color = '#54d4f7';
-      const wk = fp.total_weeks ? `Wk ${fp.week}/${fp.total_weeks} · ` : '';
-      s3.textContent = `Flashpoint (${wk}${fp.code}): ${fp.name}`;
-    }
+    s3.style.color = '#ff8a2a';
+    s3.textContent = publishBosses
+      ? `Season Finale · All ${bossCatalogCount} World Bosses Active`
+      : 'Season Finale · Boss Missions Paused In-Game';
     sBox.append(s3);
   }
   const s4 = document.createElement('div'); s4.className = 'quiet'; s4.style.marginTop = '4px';
