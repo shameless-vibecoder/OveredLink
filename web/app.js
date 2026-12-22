@@ -488,14 +488,14 @@ const VD_FRONT_DEFAULTS = [
   { id: 7, code: 'FRONT-07', short: 'F-07', name: 'New Frontier',   defaultFaction: 2, lon: -98, lat: 40 }
 ];
 const ACV_CITY_DEFAULTS = [
-  { id: 1, code: 'SEC-01', short: 'S1', name: 'Mining Sector',      x: 0.16, y: 0.30 },
-  { id: 2, code: 'SEC-02', short: 'S2', name: 'Huge Canyon',        x: 0.39, y: 0.25 },
-  { id: 3, code: 'SEC-03', short: 'S3', name: 'Abandoned City',     x: 0.62, y: 0.30 },
-  { id: 4, code: 'SEC-04', short: 'S4', name: 'Alpine Base',        x: 0.84, y: 0.32 },
-  { id: 5, code: 'SEC-05', short: 'S5', name: 'Executive Sector',   x: 0.18, y: 0.72 },
-  { id: 6, code: 'SEC-06', short: 'S6', name: 'Abandoned Facility', x: 0.41, y: 0.75 },
-  { id: 7, code: 'SEC-07', short: 'S7', name: 'Marine Facility',    x: 0.63, y: 0.72 },
-  { id: 8, code: 'SEC-08', short: 'S8', name: 'Urban Area',         x: 0.84, y: 0.74 }
+  { id: 1, code: 'SEC-01', short: 'S1', name: 'Mining Sector',      x: 0.17, y: 0.29 },
+  { id: 2, code: 'SEC-02', short: 'S2', name: 'Huge Canyon',        x: 0.39, y: 0.29 },
+  { id: 3, code: 'SEC-03', short: 'S3', name: 'Abandoned City',     x: 0.61, y: 0.29 },
+  { id: 4, code: 'SEC-04', short: 'S4', name: 'Alpine Base',        x: 0.83, y: 0.29 },
+  { id: 5, code: 'SEC-05', short: 'S5', name: 'Executive Sector',   x: 0.17, y: 0.71 },
+  { id: 6, code: 'SEC-06', short: 'S6', name: 'Abandoned Facility', x: 0.39, y: 0.71 },
+  { id: 7, code: 'SEC-07', short: 'S7', name: 'Marine Facility',    x: 0.61, y: 0.71 },
+  { id: 8, code: 'SEC-08', short: 'S8', name: 'Urban Area',         x: 0.83, y: 0.71 }
 ];
 function vdFactionPalette(fid) {
   if (fid === 1) return { name: 'Sirius Corporation', abbr: 'SIR', hex: '#ff5a36', rgb: '255,90,54' };
@@ -1122,70 +1122,6 @@ function drawFrame(now) {
     for (let gy = cb.y + 36; gy < cb.y + cb.h; gy += 20) {
       ctx.beginPath(); ctx.moveTo(cb.x, gy); ctx.lineTo(cb.x + cb.w, gy); ctx.stroke();
     }
-    // Facsimile of Armored Core V's "The City" coastal plateau & 8-sector territory borders
-    const iTop = cb.y + 20;
-    const iH = cb.h - 24;
-    const cxPt = (nx, ny) => [cb.x + nx * cb.w, iTop + ny * iH];
-    const cityOuter = [
-      [0.06, 0.26], [0.13, 0.12], [0.27, 0.08], [0.35, 0.14],
-      [0.41, 0.07], [0.51, 0.11], [0.64, 0.09], [0.79, 0.12],
-      [0.92, 0.22], [0.95, 0.44], [0.92, 0.68], [0.87, 0.87],
-      [0.74, 0.91], [0.64, 0.82], [0.55, 0.86], [0.46, 0.92],
-      [0.31, 0.90], [0.17, 0.86], [0.08, 0.74], [0.05, 0.48]
-    ];
-    ctx.save();
-    ctx.beginPath();
-    cityOuter.forEach(([nx, ny], idx) => {
-      const [px, py] = cxPt(nx, ny);
-      idx ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-    });
-    ctx.closePath();
-    ctx.fillStyle = '#0f202a';
-    ctx.fill();
-    // Subtle scanline texture matching the Earth landmasses
-    ctx.clip();
-    ctx.fillStyle = 'rgba(130,190,215,0.06)';
-    for (let sy = iTop; sy < iTop + iH; sy += 3) {
-      ctx.fillRect(cb.x, sy, cb.w, 1);
-    }
-    ctx.restore();
-
-    // Diffuse outer border of The City landmass
-    ctx.save();
-    ctx.beginPath();
-    cityOuter.forEach(([nx, ny], idx) => {
-      const [px, py] = cxPt(nx, ny);
-      idx ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-    });
-    ctx.closePath();
-    ctx.shadowColor = 'rgba(59,125,143,0.45)';
-    ctx.shadowBlur = 6;
-    ctx.strokeStyle = 'rgba(84,165,190,0.68)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Internal ACV Conquest sector boundaries & Huge Canyon gorge
-    const cityDividers = [
-      [[0.07, 0.49], [0.29, 0.47], [0.51, 0.51], [0.73, 0.48], [0.94, 0.50]],
-      [[0.28, 0.09], [0.30, 0.47], [0.29, 0.89]],
-      [[0.51, 0.11], [0.51, 0.51], [0.53, 0.86]],
-      [[0.73, 0.11], [0.73, 0.48], [0.74, 0.90]]
-    ];
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = 'rgba(255,138,42,0.28)';
-    ctx.lineWidth = 0.9;
-    ctx.setLineDash([3, 3]);
-    for (const seg of cityDividers) {
-      ctx.beginPath();
-      seg.forEach(([nx, ny], idx) => {
-        const [px, py] = cxPt(nx, ny);
-        idx ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-      });
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-    ctx.restore();
-
     ctx.strokeStyle = 'rgba(59,125,143,0.72)';
     ctx.lineWidth = 1;
     ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
