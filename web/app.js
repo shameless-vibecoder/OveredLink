@@ -2368,7 +2368,7 @@ async function refresh() {
       $('dot').className = lastSyncAt ? 'dot warn' : 'dot err';
       $('status').textContent = lastSyncAt ? 'STALE MAP' : 'MAP OFFLINE';
       $('net-meta').textContent = lastSyncAt ? 'LAST ' + lastSyncAt.toLocaleTimeString() : '';
-      if (!lastSyncAt) $('regions').textContent = 'Pilot locations unavailable.';
+      if (!lastSyncAt && $('regions')) $('regions').textContent = 'Pilot locations unavailable.';
       ensureDrawLoop();
       return;
     }
@@ -2377,16 +2377,18 @@ async function refresh() {
     $('dot').className = 'dot on';
     $('status').textContent = `${total} ONLINE`;
     $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-    if (m.regions && m.regions.length) {
-      $('regions').textContent = m.regions.map(r => {
-        const groups = pilotGroups(r).map(g => {
-          const mode = g.mode === 'overed' ? 'Overed' : 'Independent';
-          return `${g.count} ${mode} ${g.title?.toUpperCase() || '(game unknown)'}`;
-        });
-        return `${r.region} · ${groups.join(' + ') || r.pilots}`;
-      }).join(' · ');
-    } else {
-      $('regions').textContent = total ? 'Online pilots have no reported locations.' : 'No pilots on radar right now.';
+    if ($('regions')) {
+      if (m.regions && m.regions.length) {
+        $('regions').textContent = m.regions.map(r => {
+          const groups = pilotGroups(r).map(g => {
+            const mode = g.mode === 'overed' ? 'Overed' : 'Independent';
+            return `${g.count} ${mode} ${g.title?.toUpperCase() || '(game unknown)'}`;
+          });
+          return `${r.region} · ${groups.join(' + ') || r.pilots}`;
+        }).join(' · ');
+      } else {
+        $('regions').textContent = total ? 'Online pilots have no reported locations.' : 'No pilots on radar right now.';
+      }
     }
     ensureDrawLoop();
   } finally {
