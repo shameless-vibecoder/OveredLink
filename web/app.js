@@ -25,7 +25,9 @@ let vdWorldData = null;
 let vdTerrData = null;
 let mapHitTargets = [];
 let hoveredTarget = null;
+let pinnedTarget = null;
 let pointerPos = null;
+const mapLayers = { pilots: true, fronts: true, bosses: true, city: true };
 let currentAcct = null;
 let portalEnabled = true;
 let lastSyncAt = null;
@@ -449,11 +451,40 @@ const ACV_CITY_DEFAULTS = [
   { id: 8, code: 'SEC-08', short: 'S8', name: 'Urban Area',         x: 0.84, y: 0.74 }
 ];
 function vdFactionPalette(fid) {
-  if (fid === 1) return { name: 'Sirius Corporation', hex: '#ff5a36', rgb: '255,90,54' };
-  if (fid === 2) return { name: 'Venide',             hex: '#38b6ff', rgb: '56,182,255' };
-  if (fid === 3) return { name: 'Evergreen Family',   hex: '#4cd97b', rgb: '76,217,123' };
-  return { name: 'Unaligned', hex: '#6f99ab', rgb: '111,153,171' };
+  if (fid === 1) return { name: 'Sirius Corporation', abbr: 'SIR', hex: '#ff5a36', rgb: '255,90,54' };
+  if (fid === 2) return { name: 'Venide',             abbr: 'VEN', hex: '#38b6ff', rgb: '56,182,255' };
+  if (fid === 3) return { name: 'Evergreen Family',   abbr: 'EVG', hex: '#4cd97b', rgb: '76,217,123' };
+  return { name: 'Unaligned', abbr: '---', hex: '#7a9fb0', rgb: '122,159,176' };
 }
+function syncLayerControls() {
+  document.querySelectorAll('.layer-btn[data-layer]').forEach(btn => {
+    const on = !!mapLayers[btn.dataset.layer];
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('.lg-btn[data-layer]').forEach(btn => {
+    const on = !!mapLayers[btn.dataset.layer];
+    btn.classList.toggle('off', !on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+document.querySelectorAll('.layer-btn[data-layer], .lg-btn[data-layer]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const k = btn.dataset.layer;
+    if (!(k in mapLayers)) return;
+    mapLayers[k] = !mapLayers[k];
+    syncLayerControls();
+    if (pinnedTarget && ((pinnedTarget.kind === 'vd' && !mapLayers.fronts) ||
+        (pinnedTarget.kind === 'acv' && !mapLayers.city) ||
+        (pinnedTarget.kind === 'pilot' && !mapLayers.pilots))) {
+      pinnedTarget = null;
+      renderMapTooltip(null, false);
+    }
+    if (reduced) drawFrame(performance.now());
+  });
+});
+syncLayerControls();
+
 function drawHexPath(c, cx, cy, rx, ry) {
   c.beginPath();
   for (let i = 0; i < 6; i++) {
@@ -464,23 +495,37 @@ function drawHexPath(c, cx, cy, rx, ry) {
   }
   c.closePath();
 }
-function drawBossMarker(c, x, y, now, colorHex, colorRgb) {
-  const pulse = reduced ? 0.35 : ((now * 0.0012) % 1);
+function drawBossMarker(c, x, y, now) {
+  const pulse = reduced ? 0.35 : ((now * 0.0011) % 1);
   c.save();
-  c.strokeStyle = `rgba(${colorRgb},${(1 - pulse) * 0.8})`;
-  c.lineWidth = 1.25;
+  // Expanding radar lock ring reserved for active World Bosses
+  c.strokeStyle = `rgba(255,210,77,${(1 - pulse) * 0.85})`;
+  c.lineWidth = 1.4;
   c.beginPath();
-  c.arc(x, y, 5 + pulse * 11, 0, Math.PI * 2);
+  c.arc(x, y, 7 + pulse * 13, 0, Math.PI * 2);
   c.stroke();
 
-  c.fillStyle = colorHex;
-  c.strokeStyle = '#ffffff';
-  c.lineWidth = 1.1;
+  // Dark backing plate so boss marker never blends into map or flares
+  c.fillStyle = 'rgba(6,10,15,0.92)';
+  c.fillRect(x - 9, y - 7, 18, 14);
+
+  // Distinct [◆] tactical brackets
+  c.strokeStyle = '#ffd24d';
+  c.lineWidth = 1.4;
   c.beginPath();
-  c.moveTo(x, y - 5.5);
-  c.lineTo(x + 5.5, y);
-  c.lineTo(x, y + 5.5);
-  c.lineTo(x - 5.5, y);
+  c.moveTo(x - 6, y - 6); c.lineTo(x - 9, y - 6); c.lineTo(x - 9, y + 6); c.lineTo(x - 6, y + 6);
+  c.moveTo(x + 6, y - 6); c.lineTo(x + 9, y - 6); c.lineTo(x + 9, y + 6); c.lineTo(x + 6, y + 6);
+  c.stroke();
+
+  // High-contrast amber-gold diamond core
+  c.fillStyle = '#ffd24d';
+  c.strokeStyle = '#1b1404';
+  c.lineWidth = 1;
+  c.beginPath();
+  c.moveTo(x, y - 4.5);
+  c.lineTo(x + 4.5, y);
+  c.lineTo(x, y + 4.5);
+  c.lineTo(x - 4.5, y);
   c.closePath();
   c.fill();
   c.stroke();
@@ -488,59 +533,52 @@ function drawBossMarker(c, x, y, now, colorHex, colorRgb) {
 }
 function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
   const isOvered = mode === 'overed';
-  const isVD = title === 'acvd';
   const dotHex = isOvered ? '#ff8a2a' : '#3bc8ff';
-  const coreHex = isOvered ? '#fff2c4' : '#e6fbff';
+  const coreHex = isOvered ? '#fff0c4' : '#e0f8ff';
   const haloRgb = isOvered ? '255,138,42' : '59,200,255';
-  const flareRgb = isVD ? '255,62,62' : '255,255,255';
-  const twinkle = reduced ? 1 : (0.92 + 0.10 * Math.sin(now * 0.0045 + x * 0.13 + y * 0.07));
-  const fH = (dotR * 4.4 + 8) * twinkle;
-  const fV = (dotR * 2.4 + 4) * twinkle;
-  const fD = (dotR * 1.5 + 2) * twinkle;
+  const twinkle = reduced ? 1 : (0.94 + 0.06 * Math.sin(now * 0.004 + x * 0.13 + y * 0.07));
 
-  // Soft radial bloom
-  const halo = c.createRadialGradient(x, y, 0.5, x, y, dotR * 3.0);
-  halo.addColorStop(0, `rgba(${haloRgb},0.82)`);
-  halo.addColorStop(0.45, `rgba(${haloRgb},0.26)`);
+  // Restrained radial glow (~50% tighter than before)
+  const halo = c.createRadialGradient(x, y, 0.5, x, y, dotR * 1.9);
+  halo.addColorStop(0, `rgba(${haloRgb},0.55)`);
+  halo.addColorStop(0.55, `rgba(${haloRgb},0.14)`);
   halo.addColorStop(1, `rgba(${haloRgb},0)`);
   c.fillStyle = halo;
   c.beginPath();
-  c.arc(x, y, dotR * 3.0, 0, Math.PI * 2);
+  c.arc(x, y, dotR * 1.9, 0, Math.PI * 2);
   c.fill();
 
-  // Anamorphic light flares (white = ACV, red = ACVD)
-  c.save();
-  const hg = c.createLinearGradient(x - fH, y, x + fH, y);
-  hg.addColorStop(0, `rgba(${flareRgb},0)`);
-  hg.addColorStop(0.35, `rgba(${flareRgb},0.42)`);
-  hg.addColorStop(0.5, `rgba(${flareRgb},0.96)`);
-  hg.addColorStop(0.65, `rgba(${flareRgb},0.42)`);
-  hg.addColorStop(1, `rgba(${flareRgb},0)`);
-  c.strokeStyle = hg;
-  c.lineWidth = Math.max(1.4, dotR * 0.34);
-  c.beginPath();
-  c.moveTo(x - fH, y);
-  c.lineTo(x + fH, y);
-  c.stroke();
+  // Crisp, restrained light flares ONLY when title is explicitly known (white = ACV, red = ACVD)
+  if (title === 'acv' || title === 'acvd') {
+    const flareRgb = title === 'acvd' ? '255,68,68' : '255,255,255';
+    const fH = (dotR * 2.2 + 4.5) * twinkle;
+    const fV = (dotR * 1.25 + 2.5) * twinkle;
+    c.save();
+    const hg = c.createLinearGradient(x - fH, y, x + fH, y);
+    hg.addColorStop(0, `rgba(${flareRgb},0)`);
+    hg.addColorStop(0.38, `rgba(${flareRgb},0.35)`);
+    hg.addColorStop(0.5, `rgba(${flareRgb},0.92)`);
+    hg.addColorStop(0.62, `rgba(${flareRgb},0.35)`);
+    hg.addColorStop(1, `rgba(${flareRgb},0)`);
+    c.strokeStyle = hg;
+    c.lineWidth = Math.max(1.2, dotR * 0.28);
+    c.beginPath();
+    c.moveTo(x - fH, y);
+    c.lineTo(x + fH, y);
+    c.stroke();
 
-  const vg = c.createLinearGradient(x, y - fV, x, y + fV);
-  vg.addColorStop(0, `rgba(${flareRgb},0)`);
-  vg.addColorStop(0.5, `rgba(${flareRgb},0.88)`);
-  vg.addColorStop(1, `rgba(${flareRgb},0)`);
-  c.strokeStyle = vg;
-  c.lineWidth = Math.max(1.1, dotR * 0.24);
-  c.beginPath();
-  c.moveTo(x, y - fV);
-  c.lineTo(x, y + fV);
-  c.stroke();
-
-  c.strokeStyle = `rgba(${flareRgb},0.42)`;
-  c.lineWidth = 0.9;
-  c.beginPath();
-  c.moveTo(x - fD, y - fD); c.lineTo(x + fD, y + fD);
-  c.moveTo(x - fD, y + fD); c.lineTo(x + fD, y - fD);
-  c.stroke();
-  c.restore();
+    const vg = c.createLinearGradient(x, y - fV, x, y + fV);
+    vg.addColorStop(0, `rgba(${flareRgb},0)`);
+    vg.addColorStop(0.5, `rgba(${flareRgb},0.82)`);
+    vg.addColorStop(1, `rgba(${flareRgb},0)`);
+    c.strokeStyle = vg;
+    c.lineWidth = Math.max(1.0, dotR * 0.20);
+    c.beginPath();
+    c.moveTo(x, y - fV);
+    c.lineTo(x, y + fV);
+    c.stroke();
+    c.restore();
+  }
 
   // Bright dot + hot inner core
   c.fillStyle = dotHex;
@@ -550,24 +588,98 @@ function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
 
   c.fillStyle = coreHex;
   c.beginPath();
-  c.arc(x, y, Math.max(1.8, dotR * 0.48), 0, Math.PI * 2);
+  c.arc(x, y, Math.max(1.6, dotR * 0.45), 0, Math.PI * 2);
   c.fill();
+}
+
+function clusterRegions(regions) {
+  const out = [];
+  const mergeDist = 26;
+  for (const r of regions) {
+    const [rx, ry] = xy(r.lon, r.lat);
+    let bucket = null;
+    for (const b of out) {
+      if (Math.hypot(rx - b.x, ry - b.y) <= mergeDist) { bucket = b; break; }
+    }
+    const overed = r.overed_pilots || 0;
+    const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
+    if (!bucket) {
+      out.push({
+        x: rx, y: ry, wSum: Math.max(1, r.pilots || 1),
+        pilots: r.pilots || 0,
+        overed_pilots: overed,
+        independent_pilots: indep,
+        acv_pilots: r.acv_pilots || 0,
+        acvd_pilots: r.acvd_pilots || 0,
+        open_rooms: r.open_rooms || 0,
+        in_match: r.in_match || 0,
+        names: [r.region || 'Active Sector']
+      });
+    } else {
+      const w = Math.max(1, r.pilots || 1);
+      bucket.x = (bucket.x * bucket.wSum + rx * w) / (bucket.wSum + w);
+      bucket.y = (bucket.y * bucket.wSum + ry * w) / (bucket.wSum + w);
+      bucket.wSum += w;
+      bucket.pilots += (r.pilots || 0);
+      bucket.overed_pilots += overed;
+      bucket.independent_pilots += indep;
+      bucket.acv_pilots += (r.acv_pilots || 0);
+      bucket.acvd_pilots += (r.acvd_pilots || 0);
+      bucket.open_rooms += (r.open_rooms || 0);
+      bucket.in_match += (r.in_match || 0);
+      if (r.region && !bucket.names.includes(r.region)) bucket.names.push(r.region);
+    }
+  }
+  return out;
 }
 
 function getCityInsetRect() {
   const [pcx, pcy] = xy(-142, -18);
-  const w = Math.max(166, Math.min(264, Math.round(mapW * 0.27)));
-  const h = Math.max(106, Math.min(164, Math.round(mapH * 0.37)));
+  const w = Math.max(186, Math.min(284, Math.round(mapW * 0.29)));
+  const h = Math.max(118, Math.min(176, Math.round(mapH * 0.40)));
   const x = Math.max(mapX0 + 8, Math.min(cssW - w - 10, Math.round(pcx - w * 0.48)));
-  const y = Math.max(mapY0 + 34, Math.min(cssH - h - 10, Math.round(pcy - h * 0.50)));
+  const y = Math.max(mapY0 + 36, Math.min(cssH - h - 28, Math.round(pcy - h * 0.50)));
   return { x, y, w, h };
 }
 
-function renderMapTooltip(hit) {
+function renderMobileCityDrawer() {
+  const grid = $('mobile-city-grid');
+  const cntEl = $('mobile-city-count');
+  if (!grid) return;
+  const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
+  const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
+  if (cntEl) cntEl.textContent = `${acvClaimed}/${acvTotal} ▾`;
+  const byId = new Map();
+  if (acvTerrData && Array.isArray(acvTerrData.areas)) {
+    for (const a of acvTerrData.areas) byId.set(a.id, a);
+  }
+  grid.replaceChildren();
+  for (const def of ACV_CITY_DEFAULTS) {
+    const live = byId.get(def.id) || {};
+    const area = Object.assign({}, def, live);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mobile-city-btn';
+    const b = document.createElement('b');
+    b.textContent = `${def.short} ${area.claimed_blocks || 0}/${area.total_blocks || 3}`;
+    const sp = document.createElement('div');
+    sp.textContent = area.name;
+    btn.append(b, sp);
+    btn.addEventListener('click', () => {
+      if (acvWorldData) renderWorldOps(acvWorldData, acvTerrData);
+      if (acvTerrData) renderConquestMap(acvTerrData);
+      selectLeftTab('world', true);
+    });
+    grid.append(btn);
+  }
+}
+
+function renderMapTooltip(hit, isPinned) {
   const tt = $('map-tooltip');
   if (!tt) return;
-  if (!hit || !pointerPos) {
-    tt.classList.remove('show');
+  const anchor = isPinned ? (hit ? { x: hit.x, y: hit.y } : null) : pointerPos;
+  if (!hit || !anchor) {
+    tt.classList.remove('show', 'pinned');
     tt.setAttribute('aria-hidden', 'true');
     return;
   }
@@ -576,8 +688,25 @@ function renderMapTooltip(hit) {
   hd.className = 'map-tt-hd';
   const code = document.createElement('span');
   code.className = 'map-tt-code';
+  const rightWrap = document.createElement('span');
+  rightWrap.style.display = 'inline-flex';
+  rightWrap.style.alignItems = 'center';
   const badge = document.createElement('span');
   badge.className = 'map-tt-badge';
+  rightWrap.append(badge);
+  if (isPinned) {
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'map-tt-close';
+    closeBtn.setAttribute('aria-label', 'Close intel card');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => {
+      pinnedTarget = null;
+      renderMapTooltip(null, false);
+      if (reduced) drawFrame(performance.now());
+    });
+    rightWrap.append(closeBtn);
+  }
 
   const title = document.createElement('div');
   title.className = 'map-tt-title';
@@ -596,13 +725,13 @@ function renderMapTooltip(hit) {
     const a = hit.area;
     const pal = vdFactionPalette(a.controlling_faction || a.defaultFaction || 0);
     code.textContent = `${a.code || ('FRONT-0' + a.id)} · ACVD VERDICT WAR`;
-    badge.textContent = (a.faction_name || pal.name).toUpperCase();
+    badge.textContent = pal.abbr;
     badge.style.color = pal.hex;
-    hd.append(code, badge);
+    hd.append(code, rightWrap);
     title.textContent = a.name || `Front ${a.id}`;
     tt.append(hd, title);
-    const pwr = a.power != null ? a.power : 0;
-    addRow('Frontline Power', `${pwr} / 2000`, pal.hex);
+    addRow('Faction', a.faction_name || pal.name, pal.hex);
+    addRow('Frontline Power', `${a.power != null ? a.power : 0} / 2000`, pal.hex);
     addRow('Bases / Cities', String(a.cities || 8));
     if (vdWorldData && vdWorldData.season && vdWorldData.season.number) {
       addRow('Season', `S${vdWorldData.season.number}${vdWorldData.regulation_version ? ' · Reg v' + vdWorldData.regulation_version : ''}`);
@@ -612,7 +741,7 @@ function renderMapTooltip(hit) {
         const bx = document.createElement('div');
         bx.className = 'map-tt-boss';
         const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
-        bx.textContent = `◆ ACTIVE BOSS: ${b.name}${cd}`;
+        bx.textContent = `[◆] BOSS: ${b.name}${cd}`;
         tt.append(bx);
       }
     }
@@ -621,7 +750,7 @@ function renderMapTooltip(hit) {
     code.textContent = `${a.code || ('SEC-0' + a.id)} · THE CITY (ACV)`;
     badge.textContent = hit.isFlashpoint ? 'FLASHPOINT' : (a.contested ? 'CONTESTED' : (a.claimed_blocks > 0 ? 'CLAIMED' : 'OPEN'));
     badge.style.color = hit.isFlashpoint ? '#54d4f7' : (a.contested ? '#ff5a36' : (a.claimed_blocks > 0 ? '#ff8a2a' : '#8aa2b2'));
-    hd.append(code, badge);
+    hd.append(code, rightWrap);
     title.textContent = a.name || `Sector ${a.id}`;
     tt.append(hd, title);
     addRow('Claimed Blocks', `${a.claimed_blocks || 0} / ${a.total_blocks || 3}`, '#ff8a2a');
@@ -643,7 +772,7 @@ function renderMapTooltip(hit) {
         const bx = document.createElement('div');
         bx.className = 'map-tt-boss';
         const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
-        bx.textContent = `◆ ACTIVE BOSS: ${b.name}${cd}`;
+        bx.textContent = `[◆] BOSS: ${b.name}${cd}`;
         tt.append(bx);
       }
     }
@@ -652,13 +781,11 @@ function renderMapTooltip(hit) {
     code.textContent = 'LIVE RADAR CONTACT';
     badge.textContent = `${r.pilots || 0} PILOT${(r.pilots || 0) === 1 ? '' : 'S'}`;
     badge.style.color = '#ff8a2a';
-    hd.append(code, badge);
-    title.textContent = r.region || 'Active Sector';
+    hd.append(code, rightWrap);
+    title.textContent = r.names ? r.names.join(' + ') : (r.region || 'Active Sector');
     tt.append(hd, title);
-    const overed = r.overed_pilots || 0;
-    const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-    addRow('Overed (Orange)', String(overed), '#ff8a2a');
-    addRow('Independent (Blue)', String(indep), '#3bc8ff');
+    addRow('Overed (Orange)', String(r.overed_pilots || 0), '#ff8a2a');
+    addRow('Independent (Blue)', String(r.independent_pilots || 0), '#3bc8ff');
     if ((r.acv_pilots || 0) > 0 || (r.acvd_pilots || 0) > 0) {
       addRow('ACV (White) / ACVD (Red)', `${r.acv_pilots || 0} / ${r.acvd_pilots || 0}`);
     }
@@ -666,48 +793,85 @@ function renderMapTooltip(hit) {
     if (r.in_match) addRow('Active Sorties', String(r.in_match), '#ff5a36');
   }
 
+  // Footer action row (click-to-pin hint or VIEW IN WORLD WAR CTA)
+  if (hit.kind === 'vd' || hit.kind === 'acv') {
+    const act = document.createElement('div');
+    act.className = 'map-tt-actions';
+    if (isPinned) {
+      const cta = document.createElement('button');
+      cta.type = 'button';
+      cta.className = 'map-tt-cta';
+      cta.textContent = 'VIEW IN WORLD WAR →';
+      cta.addEventListener('click', () => {
+        if (hit.kind === 'vd' && vdWorldData) {
+          renderWorldOps(vdWorldData, vdTerrData);
+          if (vdTerrData) renderConquestMap(vdTerrData);
+        } else if (hit.kind === 'acv' && acvWorldData) {
+          renderWorldOps(acvWorldData, acvTerrData);
+          if (acvTerrData) renderConquestMap(acvTerrData);
+        }
+        pinnedTarget = null;
+        renderMapTooltip(null, false);
+        selectLeftTab('world', true);
+      });
+      act.append(cta);
+    } else {
+      const ph = document.createElement('span');
+      ph.className = 'map-tt-pinhint';
+      ph.textContent = 'Click to pin · Open in World War';
+      act.append(ph);
+    }
+    tt.append(act);
+  }
+
   tt.classList.add('show');
+  tt.classList.toggle('pinned', !!isPinned);
   tt.setAttribute('aria-hidden', 'false');
-  const tw = tt.offsetWidth || 230;
-  const th = tt.offsetHeight || 110;
-  let tx = pointerPos.x + 14;
-  let ty = pointerPos.y + 14;
-  if (tx + tw > cssW - 8) tx = Math.max(8, pointerPos.x - tw - 14);
-  if (ty + th > cssH - 8) ty = Math.max(8, pointerPos.y - th - 14);
+  const tw = tt.offsetWidth || 240;
+  const th = tt.offsetHeight || 120;
+  let tx = anchor.x + 14;
+  let ty = anchor.y + 14;
+  if (tx + tw > cssW - 8) tx = Math.max(8, anchor.x - tw - 14);
+  if (ty + th > cssH - 8) ty = Math.max(8, anchor.y - th - 14);
   tt.style.left = tx + 'px';
   tt.style.top = ty + 'px';
 }
 
+function findHitTarget(x, y) {
+  for (const t of mapHitTargets) {
+    if (t.kind === 'acv' && Math.hypot(x - t.x, y - t.y) <= t.r) return t;
+  }
+  for (const t of mapHitTargets) {
+    if (t.kind === 'pilot' && Math.hypot(x - t.x, y - t.y) <= t.r) return t;
+  }
+  for (const t of mapHitTargets) {
+    if (t.kind === 'vd') {
+      const dx = (x - t.x) / (t.rx || t.r);
+      const dy = (y - t.y) / (t.ry || t.r);
+      if (dx * dx + dy * dy <= 1.0) return t;
+    }
+  }
+  return null;
+}
+
 function updateHoverFromPointer() {
+  if (pinnedTarget) {
+    if (canvas) {
+      const over = pointerPos ? findHitTarget(pointerPos.x, pointerPos.y) : null;
+      canvas.style.cursor = over ? 'pointer' : 'default';
+    }
+    return;
+  }
   if (!pointerPos || activeLeftTab !== 'pilots') {
     hoveredTarget = null;
-    renderMapTooltip(null);
+    renderMapTooltip(null, false);
     if (canvas) canvas.style.cursor = 'default';
     return;
   }
-  const { x, y } = pointerPos;
-  let found = null;
-  // Priority: ACV City sectors -> Pilot dots -> VD Verdict War fronts
-  for (const t of mapHitTargets) {
-    if (t.kind === 'acv' && Math.hypot(x - t.x, y - t.y) <= t.r) { found = t; break; }
-  }
-  if (!found) {
-    for (const t of mapHitTargets) {
-      if (t.kind === 'pilot' && Math.hypot(x - t.x, y - t.y) <= t.r) { found = t; break; }
-    }
-  }
-  if (!found) {
-    for (const t of mapHitTargets) {
-      if (t.kind === 'vd') {
-        const dx = (x - t.x) / (t.rx || t.r);
-        const dy = (y - t.y) / (t.ry || t.r);
-        if (dx * dx + dy * dy <= 1.0) { found = t; break; }
-      }
-    }
-  }
+  const found = findHitTarget(pointerPos.x, pointerPos.y);
   hoveredTarget = found;
   if (canvas) canvas.style.cursor = found ? 'pointer' : 'default';
-  renderMapTooltip(found);
+  renderMapTooltip(found, false);
 }
 
 if (canvas) {
@@ -717,14 +881,37 @@ if (canvas) {
     updateHoverFromPointer();
     if (reduced) drawFrame(performance.now());
   });
+  canvas.addEventListener('click', e => {
+    const rect = canvas.getBoundingClientRect();
+    const pt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const hit = findHitTarget(pt.x, pt.y);
+    if (hit) {
+      pinnedTarget = hit;
+      hoveredTarget = hit;
+      renderMapTooltip(hit, true);
+    } else {
+      pinnedTarget = null;
+      renderMapTooltip(null, false);
+    }
+    if (reduced) drawFrame(performance.now());
+  });
   canvas.addEventListener('mouseleave', () => {
     pointerPos = null;
     hoveredTarget = null;
-    renderMapTooltip(null);
-    canvas.style.cursor = 'default';
+    if (!pinnedTarget) {
+      renderMapTooltip(null, false);
+      canvas.style.cursor = 'default';
+    }
     if (reduced) drawFrame(performance.now());
   });
 }
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && pinnedTarget) {
+    pinnedTarget = null;
+    renderMapTooltip(null, false);
+    if (reduced) drawFrame(performance.now());
+  }
+});
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function drawFrame(now) {
@@ -734,14 +921,15 @@ function drawFrame(now) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   mapHitTargets = [];
+  const activeSel = pinnedTarget || hoveredTarget;
 
   if (!reduced) {
     const sx = (now * 0.042) % cssW;
     const sg = ctx.createLinearGradient(sx - 64, 0, sx, 0);
     sg.addColorStop(0, 'rgba(84,212,247,0)');
-    sg.addColorStop(1, 'rgba(84,212,247,0.05)');
+    sg.addColorStop(1, 'rgba(84,212,247,0.04)');
     ctx.fillStyle = sg; ctx.fillRect(sx - 64, 0, 64, cssH);
-    ctx.strokeStyle = 'rgba(84,212,247,0.16)'; ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(84,212,247,0.14)'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, cssH); ctx.stroke();
   }
 
@@ -759,227 +947,227 @@ function drawFrame(now) {
     vdBossByArea.get(aid).push(b);
   }
 
-  const hexRx = Math.max(22, Math.min(44, mapW * 0.044));
-  const hexRy = Math.max(16, Math.min(30, mapH * 0.068));
+  const hexRx = Math.max(26, Math.min(48, mapW * 0.048));
+  const hexRy = Math.max(19, Math.min(34, mapH * 0.074));
 
-  for (const def of VD_FRONT_DEFAULTS) {
-    const live = vdAreasById.get(def.id) || {};
-    const area = Object.assign({}, def, live);
-    const [fx, fy] = xy(def.lon, def.lat);
-    const fid = area.controlling_faction != null ? area.controlling_faction : def.defaultFaction;
-    const pal = vdFactionPalette(fid);
-    const isHov = !!(hoveredTarget && hoveredTarget.kind === 'vd' && hoveredTarget.id === def.id);
-    const bosses = vdBossByArea.get(def.id) || [];
+  if (mapLayers.fronts) {
+    for (const def of VD_FRONT_DEFAULTS) {
+      const live = vdAreasById.get(def.id) || {};
+      const area = Object.assign({}, def, live);
+      const [fx, fy] = xy(def.lon, def.lat);
+      const fid = area.controlling_faction != null ? area.controlling_faction : def.defaultFaction;
+      const pal = vdFactionPalette(fid);
+      const isSel = !!(activeSel && activeSel.kind === 'vd' && activeSel.id === def.id);
+      const bosses = vdBossByArea.get(def.id) || [];
 
-    drawHexPath(ctx, fx, fy, hexRx, hexRy);
-    ctx.fillStyle = `rgba(${pal.rgb},${isHov ? 0.28 : 0.13})`;
-    ctx.fill();
-    ctx.strokeStyle = isHov ? '#ffffff' : `rgba(${pal.rgb},0.72)`;
-    ctx.lineWidth = isHov ? 1.8 : 1.1;
-    ctx.stroke();
+      drawHexPath(ctx, fx, fy, hexRx, hexRy);
+      ctx.fillStyle = `rgba(${pal.rgb},${isSel ? 0.30 : 0.14})`;
+      ctx.fill();
+      ctx.strokeStyle = isSel ? '#ffffff' : `rgba(${pal.rgb},0.78)`;
+      ctx.lineWidth = isSel ? 1.9 : 1.2;
+      ctx.stroke();
 
-    // Front code & compact power bar
-    ctx.font = 'bold 9.5px ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = isHov ? '#ffffff' : pal.hex;
-    ctx.fillText(def.short, fx, fy - 1);
-    const pwrFrac = Math.max(0, Math.min(1, (area.power || 0) / 2000));
-    const bw = Math.min(28, hexRx * 1.1);
-    ctx.fillStyle = 'rgba(6,10,15,0.72)';
-    ctx.fillRect(fx - bw / 2, fy + 4, bw, 3);
-    ctx.fillStyle = pal.hex;
-    ctx.fillRect(fx - bw / 2, fy + 4, Math.max(2, bw * pwrFrac), 3);
-    ctx.textAlign = 'left';
+      // Heavier tactical label (11px bold code + faction abbr) & power bar
+      ctx.font = 'bold 11px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
+      ctx.fillText(def.short, fx, fy - 2);
+      ctx.font = 'bold 9.5px ui-monospace, monospace';
+      ctx.fillStyle = pal.hex;
+      ctx.fillText(pal.abbr, fx, fy + 9);
 
-    if (bosses.length) {
-      drawBossMarker(ctx, fx + hexRx * 0.62, fy - hexRy * 0.52, now, '#ff3b3b', '255,59,59');
-    }
+      const pwrFrac = Math.max(0, Math.min(1, (area.power || 0) / 2000));
+      const bw = Math.min(32, hexRx * 1.15);
+      ctx.fillStyle = 'rgba(6,10,15,0.82)';
+      ctx.fillRect(fx - bw / 2, fy + 13, bw, 3.5);
+      ctx.fillStyle = pal.hex;
+      ctx.fillRect(fx - bw / 2, fy + 13, Math.max(2, bw * pwrFrac), 3.5);
+      ctx.textAlign = 'left';
 
-    mapHitTargets.push({
-      kind: 'vd',
-      id: def.id,
-      x: fx,
-      y: fy,
-      rx: hexRx + 4,
-      ry: hexRy + 4,
-      area,
-      bosses
-    });
-  }
-
-  // 2. Overlay Inlaid "THE CITY // ACV" Tactical Map in the Pacific Ocean
-  const cb = getCityInsetRect();
-  ctx.save();
-  ctx.fillStyle = 'rgba(5,10,16,0.90)';
-  ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
-
-  // Subtle urban grid inside The City inset
-  ctx.strokeStyle = 'rgba(59,125,143,0.18)';
-  ctx.lineWidth = 1;
-  for (let gx = cb.x + 20; gx < cb.x + cb.w; gx += 20) {
-    ctx.beginPath(); ctx.moveTo(gx, cb.y + 16); ctx.lineTo(gx, cb.y + cb.h); ctx.stroke();
-  }
-  for (let gy = cb.y + 32; gy < cb.y + cb.h; gy += 18) {
-    ctx.beginPath(); ctx.moveTo(cb.x, gy); ctx.lineTo(cb.x + cb.w, gy); ctx.stroke();
-  }
-  // Concentric megacity silhouette ring
-  ctx.strokeStyle = 'rgba(255,138,42,0.18)';
-  ctx.beginPath();
-  ctx.ellipse(cb.x + cb.w * 0.5, cb.y + 16 + (cb.h - 16) * 0.5, cb.w * 0.36, (cb.h - 22) * 0.36, 0, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Outer border & tactical corner brackets
-  ctx.strokeStyle = 'rgba(59,125,143,0.65)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
-  const br = 8;
-  ctx.strokeStyle = '#ff8a2a';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(cb.x, cb.y + br); ctx.lineTo(cb.x, cb.y); ctx.lineTo(cb.x + br, cb.y);
-  ctx.moveTo(cb.x + cb.w - br, cb.y); ctx.lineTo(cb.x + cb.w, cb.y); ctx.lineTo(cb.x + cb.w, cb.y + br);
-  ctx.moveTo(cb.x, cb.y + cb.h - br); ctx.lineTo(cb.x, cb.y + cb.h); ctx.lineTo(cb.x + br, cb.y + cb.h);
-  ctx.moveTo(cb.x + cb.w - br, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h - br);
-  ctx.stroke();
-
-  // Inset Header
-  ctx.fillStyle = 'rgba(255,138,42,0.12)';
-  ctx.fillRect(cb.x + 1, cb.y + 1, cb.w - 2, 16);
-  ctx.fillStyle = '#ff8a2a';
-  ctx.font = 'bold 9.5px ui-monospace, monospace';
-  ctx.fillText('THE CITY // ACV', cb.x + 7, cb.y + 12);
-  const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
-  const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
-  ctx.fillStyle = '#9bb8c7';
-  ctx.textAlign = 'right';
-  ctx.fillText(`${acvClaimed}/${acvTotal}`, cb.x + cb.w - 7, cb.y + 12);
-  ctx.textAlign = 'left';
-
-  const acvAreasById = new Map();
-  if (acvTerrData && Array.isArray(acvTerrData.areas)) {
-    for (const a of acvTerrData.areas) acvAreasById.set(a.id, a);
-  }
-  const acvFp = acvWorldData && acvWorldData.flashpoint ? acvWorldData.flashpoint : null;
-  const acvBosses = (acvWorldData && acvWorldData.publish_bosses !== false && Array.isArray(acvWorldData.active_bosses))
-    ? acvWorldData.active_bosses : [];
-  const acvBossByArea = new Map();
-  for (const b of acvBosses) {
-    const aid = b.area_id || (acvFp && acvFp.area_id) || 1;
-    if (!acvBossByArea.has(aid)) acvBossByArea.set(aid, []);
-    acvBossByArea.get(aid).push(b);
-  }
-
-  const innerTop = cb.y + 18;
-  const innerH = cb.h - 22;
-  const nodeR = Math.max(10, Math.min(14, cb.w * 0.056));
-
-  for (const def of ACV_CITY_DEFAULTS) {
-    const live = acvAreasById.get(def.id) || {};
-    const area = Object.assign({}, def, live);
-    const sx = cb.x + def.x * cb.w;
-    const sy = innerTop + def.y * innerH;
-    const isFp = !!(acvFp && !acvFp.finale_active && acvFp.area_id === def.id);
-    const isHov = !!(hoveredTarget && hoveredTarget.kind === 'acv' && hoveredTarget.id === def.id);
-    const claimed = area.claimed_blocks || 0;
-    const bosses = acvBossByArea.get(def.id) || [];
-
-    const colHex = area.contested ? '#ff5a36' : (isFp ? '#54d4f7' : (claimed > 0 ? '#ff8a2a' : '#5f8799'));
-    const colRgb = area.contested ? '255,90,54' : (isFp ? '84,212,247' : (claimed > 0 ? '255,138,42' : '95,135,153'));
-
-    drawHexPath(ctx, sx, sy, nodeR, nodeR * 0.88);
-    ctx.fillStyle = `rgba(${colRgb},${isHov ? 0.36 : 0.16})`;
-    ctx.fill();
-    ctx.strokeStyle = isHov ? '#ffffff' : colHex;
-    ctx.lineWidth = isHov ? 1.7 : 1.1;
-    ctx.stroke();
-
-    ctx.fillStyle = isHov ? '#ffffff' : '#e6eff4';
-    ctx.font = 'bold 8.5px ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(def.short, sx, sy + 2.5);
-    ctx.textAlign = 'left';
-
-    // 3 mini block pips below sector node
-    for (let p = 0; p < 3; p++) {
-      ctx.fillStyle = p < claimed ? '#ff8a2a' : 'rgba(130,153,168,0.28)';
-      ctx.fillRect(sx - 6.5 + p * 5, sy + nodeR * 0.92, 3.5, 2.5);
-    }
-
-    if (bosses.length) {
-      drawBossMarker(ctx, sx + nodeR * 0.72, sy - nodeR * 0.65, now, '#ffd24d', '255,210,77');
-    }
-
-    mapHitTargets.push({
-      kind: 'acv',
-      id: def.id,
-      x: sx,
-      y: sy,
-      r: nodeR + 4,
-      area,
-      isFlashpoint: isFp,
-      bosses
-    });
-  }
-  ctx.restore();
-
-  // 3. Pilots — Bright Dots (Orange=Overed, Blue=Independent) + Light Flares (White=V, Red=VD)
-  const regions = Array.isArray(data.regions) ? data.regions : [];
-  const vdOnline = (vdWorldData && vdWorldData.online_pilots) || 0;
-  const acvOnline = (acvWorldData && acvWorldData.online_pilots) || 0;
-
-  for (const r of regions) {
-    const [x, y] = xy(r.lon, r.lat);
-    const total = r.pilots || 0;
-    const overed = r.overed_pilots || 0;
-    const indep = r.independent_pilots != null ? r.independent_pilots : (r.unranked_pilots || 0);
-    const dotR = 3.8 + Math.min(5.2, Math.sqrt(Math.max(1, total)) * 1.15);
-
-    // Determine V vs VD flare title for this contact
-    const hasExplicitTitle = ((r.acv_pilots || 0) > 0 || (r.acvd_pilots || 0) > 0);
-    const hasVD = hasExplicitTitle ? (r.acvd_pilots || 0) > 0 : (vdOnline > 0);
-    const hasV = hasExplicitTitle ? (r.acv_pilots || 0) > 0 : (acvOnline > 0 || !hasVD);
-
-    const pins = [];
-    if (overed > 0 && indep > 0) {
-      pins.push({ dx: -6, dy: -2, mode: 'overed', title: hasVD && !hasV ? 'acvd' : 'acv' });
-      pins.push({ dx: 6, dy: 2, mode: 'independent', title: hasVD ? 'acvd' : 'acv' });
-    } else {
-      const mode = overed > 0 ? 'overed' : 'independent';
-      if (hasV && hasVD) {
-        pins.push({ dx: -5, dy: -2, mode, title: 'acv' });
-        pins.push({ dx: 5, dy: 2, mode, title: 'acvd' });
-      } else {
-        pins.push({ dx: 0, dy: 0, mode, title: hasVD ? 'acvd' : 'acv' });
+      if (mapLayers.bosses && bosses.length) {
+        drawBossMarker(ctx, fx + hexRx * 0.70, fy - hexRy * 0.56, now);
       }
-    }
 
-    for (const p of pins) {
-      drawPilotFlareDot(ctx, x + p.dx, y + p.dy, dotR, p.mode, p.title, now);
+      mapHitTargets.push({
+        kind: 'vd',
+        id: def.id,
+        x: fx,
+        y: fy,
+        rx: hexRx + 5,
+        ry: hexRy + 5,
+        area,
+        bosses
+      });
     }
-
-    if (r.open_rooms) {
-      const p = reduced ? 0.2 : (now % 2400) / 2400;
-      ctx.beginPath(); ctx.arc(x, y, dotR + 4 + p * 14, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(84,212,247,${(1 - p) * 0.78})`;
-      ctx.lineWidth = 1.3; ctx.stroke();
+  } else if (mapLayers.bosses) {
+    for (const def of VD_FRONT_DEFAULTS) {
+      const bosses = vdBossByArea.get(def.id) || [];
+      if (!bosses.length) continue;
+      const [fx, fy] = xy(def.lon, def.lat);
+      drawBossMarker(ctx, fx, fy, now);
     }
-
-    if (r.in_match) {
-      ctx.strokeStyle = '#ff554d'; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6); ctx.stroke();
-    }
-
-    mapHitTargets.push({
-      kind: 'pilot',
-      id: r.region || `${r.lon},${r.lat}`,
-      x,
-      y,
-      r: Math.max(12, dotR + 8),
-      region: r
-    });
   }
 
-  if (pointerPos) {
+  // 2. Overlay Inlaid "THE CITY // ACV" Tactical Map in the Pacific Ocean (hidden on <=540px mobile where drawer takes over)
+  if (mapLayers.city && cssW > 540) {
+    const cb = getCityInsetRect();
+    ctx.save();
+    ctx.fillStyle = 'rgba(5,10,16,0.92)';
+    ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
+
+    ctx.strokeStyle = 'rgba(59,125,143,0.18)';
+    ctx.lineWidth = 1;
+    for (let gx = cb.x + 22; gx < cb.x + cb.w; gx += 22) {
+      ctx.beginPath(); ctx.moveTo(gx, cb.y + 18); ctx.lineTo(gx, cb.y + cb.h); ctx.stroke();
+    }
+    for (let gy = cb.y + 36; gy < cb.y + cb.h; gy += 20) {
+      ctx.beginPath(); ctx.moveTo(cb.x, gy); ctx.lineTo(cb.x + cb.w, gy); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,138,42,0.18)';
+    ctx.beginPath();
+    ctx.ellipse(cb.x + cb.w * 0.5, cb.y + 18 + (cb.h - 18) * 0.5, cb.w * 0.37, (cb.h - 24) * 0.37, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(59,125,143,0.72)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
+    const br = 9;
+    ctx.strokeStyle = '#ff8a2a';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cb.x, cb.y + br); ctx.lineTo(cb.x, cb.y); ctx.lineTo(cb.x + br, cb.y);
+    ctx.moveTo(cb.x + cb.w - br, cb.y); ctx.lineTo(cb.x + cb.w, cb.y); ctx.lineTo(cb.x + cb.w, cb.y + br);
+    ctx.moveTo(cb.x, cb.y + cb.h - br); ctx.lineTo(cb.x, cb.y + cb.h); ctx.lineTo(cb.x + br, cb.y + cb.h);
+    ctx.moveTo(cb.x + cb.w - br, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h - br);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,138,42,0.14)';
+    ctx.fillRect(cb.x + 1, cb.y + 1, cb.w - 2, 18);
+    ctx.fillStyle = '#ff9d47';
+    ctx.font = 'bold 10.5px ui-monospace, monospace';
+    ctx.fillText('THE CITY // ACV', cb.x + 8, cb.y + 13);
+    const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
+    const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
+    ctx.fillStyle = '#c4d8e2';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${acvClaimed}/${acvTotal}`, cb.x + cb.w - 8, cb.y + 13);
+    ctx.textAlign = 'left';
+
+    const acvAreasById = new Map();
+    if (acvTerrData && Array.isArray(acvTerrData.areas)) {
+      for (const a of acvTerrData.areas) acvAreasById.set(a.id, a);
+    }
+    const acvFp = acvWorldData && acvWorldData.flashpoint ? acvWorldData.flashpoint : null;
+    const acvBosses = (acvWorldData && acvWorldData.publish_bosses !== false && Array.isArray(acvWorldData.active_bosses))
+      ? acvWorldData.active_bosses : [];
+    const acvBossByArea = new Map();
+    for (const b of acvBosses) {
+      const aid = b.area_id || (acvFp && acvFp.area_id) || 1;
+      if (!acvBossByArea.has(aid)) acvBossByArea.set(aid, []);
+      acvBossByArea.get(aid).push(b);
+    }
+
+    const innerTop = cb.y + 20;
+    const innerH = cb.h - 24;
+    const nodeR = Math.max(12, Math.min(16, cb.w * 0.060));
+
+    for (const def of ACV_CITY_DEFAULTS) {
+      const live = acvAreasById.get(def.id) || {};
+      const area = Object.assign({}, def, live);
+      const sx = cb.x + def.x * cb.w;
+      const sy = innerTop + def.y * innerH;
+      const isFp = !!(acvFp && !acvFp.finale_active && acvFp.area_id === def.id);
+      const isSel = !!(activeSel && activeSel.kind === 'acv' && activeSel.id === def.id);
+      const claimed = area.claimed_blocks || 0;
+      const bosses = acvBossByArea.get(def.id) || [];
+
+      const colHex = area.contested ? '#ff5a36' : (isFp ? '#54d4f7' : (claimed > 0 ? '#ff8a2a' : '#6c96aa'));
+      const colRgb = area.contested ? '255,90,54' : (isFp ? '84,212,247' : (claimed > 0 ? '255,138,42' : '108,150,170'));
+
+      drawHexPath(ctx, sx, sy, nodeR, nodeR * 0.88);
+      ctx.fillStyle = `rgba(${colRgb},${isSel ? 0.38 : 0.18})`;
+      ctx.fill();
+      ctx.strokeStyle = isSel ? '#ffffff' : colHex;
+      ctx.lineWidth = isSel ? 1.9 : 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
+      ctx.font = 'bold 10px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(def.short, sx, sy + 3);
+      ctx.textAlign = 'left';
+
+      for (let p = 0; p < 3; p++) {
+        ctx.fillStyle = p < claimed ? '#ff8a2a' : 'rgba(155,181,196,0.30)';
+        ctx.fillRect(sx - 8 + p * 6, sy + nodeR * 0.96, 4.2, 3);
+      }
+
+      if (mapLayers.bosses && bosses.length) {
+        drawBossMarker(ctx, sx + nodeR * 0.82, sy - nodeR * 0.72, now);
+      }
+
+      mapHitTargets.push({
+        kind: 'acv',
+        id: def.id,
+        x: sx,
+        y: sy,
+        r: nodeR + 5,
+        area,
+        isFlashpoint: isFp,
+        bosses
+      });
+    }
+    ctx.restore();
+  }
+
+  // 3. Clustered Pilots — Restrained Flares (White=ACV, Red=ACVD, only when known) + Numeric Count Badge
+  if (mapLayers.pilots) {
+    const clusters = clusterRegions(Array.isArray(data.regions) ? data.regions : []);
+    for (const c of clusters) {
+      const total = c.pilots || 0;
+      const dotR = 3.4 + Math.min(3.6, Math.sqrt(Math.max(1, total)) * 0.85);
+      const hasV = (c.acv_pilots || 0) > 0;
+      const hasVD = (c.acvd_pilots || 0) > 0;
+      const mode = c.overed_pilots >= c.independent_pilots ? 'overed' : 'independent';
+
+      if (c.overed_pilots > 0 && c.independent_pilots > 0) {
+        drawPilotFlareDot(ctx, c.x - 5, c.y - 1.5, dotR, 'overed', hasVD ? 'acvd' : (hasV ? 'acv' : null), now);
+        drawPilotFlareDot(ctx, c.x + 5, c.y + 1.5, dotR, 'independent', hasV ? 'acv' : (hasVD ? 'acvd' : null), now);
+      } else if (hasV && hasVD) {
+        drawPilotFlareDot(ctx, c.x - 4.5, c.y - 1.5, dotR, mode, 'acv', now);
+        drawPilotFlareDot(ctx, c.x + 4.5, c.y + 1.5, dotR, mode, 'acvd', now);
+      } else {
+        drawPilotFlareDot(ctx, c.x, c.y, dotR, mode, hasVD ? 'acvd' : (hasV ? 'acv' : null), now);
+      }
+
+      // Numeric pilot count badge so clustered/high-pop regions stay readable
+      if (total > 1) {
+        const lbl = String(total);
+        ctx.font = 'bold 10px ui-monospace, monospace';
+        const tw = ctx.measureText(lbl).width;
+        const bx = c.x + dotR + 5;
+        const by = c.y - 7;
+        ctx.fillStyle = 'rgba(6,10,15,0.88)';
+        ctx.fillRect(bx - 3, by - 2, tw + 6, 13);
+        ctx.strokeStyle = c.overed_pilots > 0 ? 'rgba(255,138,42,0.65)' : 'rgba(59,200,255,0.65)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx - 3, by - 2, tw + 6, 13);
+        ctx.fillStyle = '#f2f8fb';
+        ctx.fillText(lbl, bx, by + 8);
+      }
+
+      mapHitTargets.push({
+        kind: 'pilot',
+        id: c.names.join('+'),
+        x: c.x,
+        y: c.y,
+        r: Math.max(13, dotR + 9),
+        region: c
+      });
+    }
+  }
+
+  if (pointerPos && !pinnedTarget) {
     updateHoverFromPointer();
   }
 }
@@ -1962,6 +2150,7 @@ async function refresh() {
     if (rAcvT.status === 'fulfilled') acvTerrData = rAcvT.value || null;
     if (rVdW.status === 'fulfilled') vdWorldData = rVdW.value || null;
     if (rVdT.status === 'fulfilled') vdTerrData = rVdT.value || null;
+    renderMobileCityDrawer();
 
     diagnosticTelemetry = {
       statsReachable: rStats.status === 'fulfilled',
