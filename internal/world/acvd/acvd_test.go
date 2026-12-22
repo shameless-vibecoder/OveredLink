@@ -1051,3 +1051,152 @@ func TestShopCatalogLineupBuySell(t *testing.T) {
 		t.Fatalf("unexpected KeyItem wire fields: %+v", ki)
 	}
 }
+
+func TestVerdictWarMatchmakerTerritorySeasonAndSchemaFixes(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa key: %v", err)
+	}
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		DataDir:                t.TempDir(),
+		PrivateKey:             priv,
+		AllowUnverifiedTickets: true,
+		AutoResetTerritories:   true,
+		MatchFallbackSeconds:   5,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	srv.mu.Lock()
+	p1 := srv.ensurePlayerLocked("PilotA")
+	p2 := srv.ensurePlayerLocked("PilotB")
+	p1.Money = 100000
+	p2.Money = 50000
+	p1.FactionID = FactionSirius
+	p2.FactionID = FactionVenide
+	srv.mu.Unlock()
+
+	gs1 := &gameSession{playerID: p1.PlayerID, onlineID: p1.OnlineID}
+	gs2 := &gameSession{playerID: p2.PlayerID, onlineID: p2.OnlineID}
+
+	// 1. P0 schema fixes: OpGetVoteKickMember requires F1 uint32.
+	raw, ec, _ := srv.dispatchRPC(gs1, GameMessage{MsgType: OpGetVoteKickMember})
+	if ec != 0 {
+		t.Fatalf("OpGetVoteKickMember err=%d", ec)
+	}
+	vkFields, _ := worldcore.ParseProto(raw)
+	if _, ok := firstFieldVarint(vkFields, 1); !ok {
+		t.Fatal("OpGetVoteKickMemberResponse missing required field 1")
+	}
+
+	// 2. P0 schema fix: OpGetMyTeamRankingInfo must emit F2 Name even when not in a team.
+	raw, ec, _ = srv.dispatchRPC(gs1, GameMessage{MsgType: OpGetMyTeamRankingInfo})
+	if ec != 0 {
+		t.Fatalf("OpGetMyTeamRankingInfo err=%d", ec)
+	}
+	trResp, _ := worldcore.ParseProto(raw)
+	trFields, _ := worldcore.ParseProto(firstFieldBytes(trResp, 1))
+	hasF2 := false
+	for _, f := range trFields {
+		if f.Number == 2 && f.Wire == 2 {
+			hasF2 = true
+		}
+	}
+	if !hasF2 {
+		t.Fatal("OpGetMyTeamRankingInfo missing required F2 Name when player has no team")
+	}
+
+	// 3. P0 schema fix: OpTradeMoney reads F3 (amount).
+	var trade worldcore.ProtoWriter
+	trade.Varint(1, uint64(p2.PlayerID))
+	trade.Varint(3, 15000)
+	if _, ec, _ := srv.dispatchRPC(gs1, GameMessage{MsgType: OpTradeMoney, Payload: []byte(trade)}); ec != 0 {
+		t.Fatalf("OpTradeMoney err=%d", ec)
+	}
+	srv.mu.Lock()
+	if p1.Money != 85000 || p2.Money != 65000 {
+		srv.mu.Unlock()
+		t.Fatalf("OpTradeMoney balances = %d/%d, want 85000/65000", p1.Money, p2.Money)
+	}
+	srv.mu.Unlock()
+
+	// 4. Matchmaker PvP pairing + PvE/Boss fallback.
+	var prep1 worldcore.ProtoWriter
+	prep1.Varint(1, 3) // Area 3 (Venide)
+	prep1.Varint(3, 1) // Special Sortie
+	if _, ec, _ := srv.dispatchRPC(gs1, GameMessage{MsgType: OpRegisterPrepare, Payload: []byte(prep1)}); ec != 0 {
+		t.Fatalf("RegisterPrepare p1 err=%d", ec)
+	}
+	// After 6 seconds with no opponent, PvE/Boss fallback triggers PushMatchingResult.
+	srv.mu.Lock()
+	pushes := srv.matchmakePreparesLocked(time.Now().Add(6 * time.Second))
+	srv.mu.Unlock()
+	if len(pushes) != 1 || pushes[0].playerID != p1.PlayerID {
+		t.Fatalf("expected 1 PvE fallback push for p1, got %d", len(pushes))
+	}
+	var pm PushMatchingResult
+	if err := worldcore.UnmarshalProto(pushes[0].body, &pm); err != nil {
+		t.Fatalf("unmarshal PushMatchingResult: %v", err)
+	}
+	if !pm.IsPvEOrBoss || pm.AreaID != 3 || pm.MissionID != 3290 {
+		t.Fatalf("unexpected PvE Boss fallback: %+v", pm)
+	}
+
+	// 4b. PvP pairing between gs1 and gs2 on Area 1.
+	var pvp1, pvp2 worldcore.ProtoWriter
+	pvp1.Varint(1, 1)
+	pvp2.Varint(1, 1)
+	_, _, _ = srv.dispatchRPC(gs1, GameMessage{MsgType: OpRegisterPrepare, Payload: []byte(pvp1)})
+	_, _, _ = srv.dispatchRPC(gs2, GameMessage{MsgType: OpRegisterPrepare, Payload: []byte(pvp2)})
+	srv.mu.Lock()
+	pvpPushes := srv.matchmakePreparesLocked(time.Now())
+	srv.mu.Unlock()
+	if len(pvpPushes) != 2 {
+		t.Fatalf("expected 2 PvP match pushes, got %d", len(pvpPushes))
+	}
+
+	// 5. RegisterBattleResult defeat vs victory + 8-base territory progression & headlines.
+	var lossReq worldcore.ProtoWriter
+	lossReq.Varint(2, 3)
+	lossReq.Varint(3, 0) // defeat
+	if _, ec, _ := srv.dispatchRPC(gs1, GameMessage{MsgType: OpRegisterBattleResult, Payload: []byte(lossReq)}); ec != 0 {
+		t.Fatalf("RegisterBattleResult loss err=%d", ec)
+	}
+	srv.mu.Lock()
+	if p1.Losses != 1 || p1.Wins != 0 {
+		srv.mu.Unlock()
+		t.Fatalf("expected 1 loss / 0 wins, got %d/%d", p1.Losses, p1.Wins)
+	}
+	srv.mu.Unlock()
+
+	var winReq worldcore.ProtoWriter
+	winReq.Varint(2, 3)
+	winReq.Varint(3, 1) // victory
+	winReq.Varint(6, 1) // bossKill
+	winReq.Varint(7, 3) // bossID 3
+	if _, ec, _ := srv.dispatchRPC(gs1, GameMessage{MsgType: OpRegisterBattleResult, Payload: []byte(winReq)}); ec != 0 {
+		t.Fatalf("RegisterBattleResult win err=%d", ec)
+	}
+	srv.mu.Lock()
+	if p1.Wins != 1 || p1.BossDefeats != 1 || p1.BossDefeatsByID[3] != 1 || p1.PlayerRank < 2 {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected post-win pilot state: wins=%d boss=%d byID=%v rank=%d exp=%d", p1.Wins, p1.BossDefeats, p1.BossDefeatsByID, p1.PlayerRank, p1.PlayerExp)
+	}
+	// Verify season Phase 1 -> Phase 2 grace period -> Season 2 rollover.
+	srv.season.EndUnix = time.Now().Add(-time.Hour).Unix()
+	srv.checkSeasonRolloverLocked(time.Now())
+	if srv.season.Phase != 2 || len(srv.hallOfFame) != 1 {
+		srv.mu.Unlock()
+		t.Fatalf("expected Phase 2 grace period + 1 HallOfFame entry, got phase=%d hof=%d", srv.season.Phase, len(srv.hallOfFame))
+	}
+	srv.checkSeasonRolloverLocked(time.Now().Add(25 * time.Hour))
+	if srv.season.Number != 2 || srv.season.Phase != 1 || p1.Wins != 0 {
+		srv.mu.Unlock()
+		t.Fatalf("expected Season 2 Phase 1 with reset seasonal wins, got season=%+v wins=%d", srv.season, p1.Wins)
+	}
+	srv.mu.Unlock()
+}

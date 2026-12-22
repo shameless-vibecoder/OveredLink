@@ -257,8 +257,13 @@ func (s *Server) dispatchRPC(gs *gameSession, req GameMessage) ([]byte, uint32, 
 		return s.handleGetTeamMemberCommentList(gs)
 	case OpGetComment:
 		return s.handleGetComment(gs, req.Payload)
-	case OpGetTrialMemberList, OpGetVoteKickMember, OpGetJoiningTeamStatus, OpGetOwnTeamVoteStatus:
+	case OpGetTrialMemberList, OpGetJoiningTeamStatus, OpGetOwnTeamVoteStatus:
 		return nil, 0, 0
+	case OpGetVoteKickMember:
+		// RequestGetVoteKickMemberResponse (BLUS31194 0x01897264) requires F1 uint32.
+		var w worldcore.ProtoWriter
+		w.Varint(1, 0)
+		return []byte(w), 0, 0
 	case OpCreateTeamSession:
 		return s.handleCreateTeamSession(gs, req.Payload)
 	case OpJoinTeamSession:
@@ -301,8 +306,14 @@ func (s *Server) dispatchRPC(gs *gameSession, req GameMessage) ([]byte, uint32, 
 		return s.handleBattleStart(gs, req.Payload)
 	case OpNotifyMatchRoomInfo:
 		return s.handleNotifyMatchRoomInfo(gs, req.Payload)
-	case OpStartNegotiate, OpCancelNegotiate, OpReportBriefingEnd, OpReportBattleSessionDisconnect:
-		return nil, 0, 0
+	case OpStartNegotiate:
+		return s.handleStartNegotiate(gs, req.Payload)
+	case OpCancelNegotiate:
+		return s.handleCancelNegotiate(gs, req.Payload)
+	case OpReportBriefingEnd:
+		return s.handleReportBriefingEnd(gs, req.Payload)
+	case OpReportBattleSessionDisconnect:
+		return s.handleReportBattleSessionDisconnect(gs, req.Payload)
 	case OpRegisterBattleResult:
 		return s.handleRegisterBattleResult(gs, req.Payload)
 	case OpRegisterNormalBattleResult:
@@ -320,19 +331,19 @@ func (s *Server) dispatchRPC(gs *gameSession, req GameMessage) ([]byte, uint32, 
 	case OpGetMyPlayerRankingInfo:
 		return s.handleGetMyPlayerRankingInfo(gs)
 	case OpGetPlayerRankingDetail:
-		return s.handleGetPlayerRankingDetail(gs)
+		return s.handleGetPlayerRankingDetail(gs, req.Payload)
 	case OpGetTeamRankingInfoList:
 		return s.handleGetTeamRankingInfoList()
 	case OpGetMyTeamRankingInfo:
 		return s.handleGetMyTeamRankingInfo(gs)
 	case OpGetTeamRankingDetail:
-		return s.handleGetTeamRankingDetail(gs)
+		return s.handleGetTeamRankingDetail(gs, req.Payload)
 	case OpGetDefeatRankingList:
-		return s.handleGetDefeatRankingList()
+		return s.handleGetDefeatRankingList(req.Payload)
 	case OpGetMyDefeatRankingInfo:
-		return s.handleGetMyDefeatRankingInfo(gs)
+		return s.handleGetMyDefeatRankingInfo(gs, req.Payload)
 	case OpGetDefeatRankingInfo:
-		return s.handleGetDefeatRankingInfo(gs)
+		return s.handleGetDefeatRankingInfo(gs, req.Payload)
 
 	// --- Economy, Shop, Garage, Inventory & Offline Sync ---
 	case OpSyncMoney:

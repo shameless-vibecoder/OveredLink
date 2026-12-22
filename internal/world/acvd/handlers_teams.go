@@ -63,6 +63,14 @@ func (s *Server) teamToProtoLocked(t *TeamRecord) TeamInfo {
 		F4: DateTimeFromTime(time.Unix(t.UpdatedUnix, 0).UTC()),
 		F5: []byte{},
 	}
+	var terrCount uint32
+	if t.FactionID >= 1 && t.FactionID <= 3 {
+		for _, a := range s.areas {
+			if a != nil && a.ControllingFaction == t.FactionID {
+				terrCount++
+			}
+		}
+	}
 	return TeamInfo{
 		TeamID:       t.TeamID,
 		LeaderID:     t.LeaderID,
@@ -88,7 +96,7 @@ func (s *Server) teamToProtoLocked(t *TeamRecord) TeamInfo {
 		Tag:          nonNilStringBytes(t.Tag),
 		Flags:        0,
 		Members:      members,
-		TerrCount:    0,
+		TerrCount:    terrCount,
 		RankInfo: TeamRankInfo{
 			Rank:   t.TeamLevel,
 			Points: t.TeamPoints,

@@ -127,12 +127,10 @@ func (s *Server) handleRegisterGarageCustomInfo(gs *gameSession, payload []byte)
 }
 
 func (s *Server) handleGetGarageLineupInfo() ([]byte, uint32, uint32) {
-	// Unlock standard garage themes/props (IDs 1..16).
+	// RequestGetGarageLineupInfoResponse (BLUS31194 0x018972F0) has 2 required scalar uint32 fields.
 	var w worldcore.ProtoWriter
-	for i := uint64(1); i <= 16; i++ {
-		w.Varint(1, i)
-		w.Varint(2, i)
-	}
+	w.Varint(1, 16)
+	w.Varint(2, 16)
 	return []byte(w), 0, 0
 }
 
@@ -491,8 +489,12 @@ func (s *Server) handleTradeMoney(gs *gameSession, payload []byte) ([]byte, uint
 	if err != nil {
 		return nil, 1, 1
 	}
+	// RequestTradeMoney (BLUS31194 0x018A52B8): F1 = target playerID, F3 = amount.
 	targetID, _ := firstFieldVarint(fields, 1)
-	amount, _ := firstFieldVarint(fields, 2)
+	amount, ok := firstFieldVarint(fields, 3)
+	if !ok {
+		amount, _ = firstFieldVarint(fields, 2)
+	}
 	if amount == 0 || amount > 10_000_000 {
 		return nil, 1, 2
 	}

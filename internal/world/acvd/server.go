@@ -45,6 +45,7 @@ type Config struct {
 	BossRotateHours           int
 	AllBossesWeekend          bool
 	AutoResetTerritories      bool
+	MatchFallbackSeconds      int // Seconds before solo/unmatched Prepare falls back to retail PvE/Boss sortie (default 10)
 	AnnouncementProvider      func() *AnnouncementBanner
 	TicketVerifier            func(ticket []byte) (onlineID string, ok bool)
 	TicketVerifierWithSession func(ticket, sessionKey []byte) (onlineID string, ok bool)
@@ -168,6 +169,7 @@ type PlayerRecord struct {
 	Money           uint64            `json:"money"`
 	MoneySynced     bool              `json:"money_synced,omitempty"`
 	PlayerRank      uint32            `json:"player_rank"`
+	PlayerExp       uint32            `json:"player_exp,omitempty"`
 	TitleID         uint32            `json:"title_id"`
 	RegionID        uint32            `json:"region_id"`
 	EmblemUGC       uint64            `json:"emblem_ugc,omitempty"`
@@ -179,10 +181,12 @@ type PlayerRecord struct {
 	MercComment     string            `json:"merc_comment,omitempty"`
 	MercWins        uint32            `json:"merc_wins,omitempty"`
 	MercMatches     uint32            `json:"merc_matches,omitempty"`
+	MercRecentPay   []uint64          `json:"merc_recent_pay,omitempty"`
 	MercRegUnix     int64             `json:"merc_reg_unix,omitempty"`
 	Wins            uint32            `json:"wins,omitempty"`
 	Losses          uint32            `json:"losses,omitempty"`
 	BossDefeats     uint32            `json:"boss_defeats,omitempty"`
+	BossDefeatsByID map[uint32]uint32 `json:"boss_defeats_by_id,omitempty"`
 	Score           uint32            `json:"score,omitempty"`
 	UnacSlots       []uint32          `json:"unac_slots,omitempty"`
 	OwnedParts      []OwnedPartRecord `json:"owned_parts,omitempty"`
@@ -249,6 +253,9 @@ type AreaState struct {
 	Name               string `json:"name"`
 	ControllingFaction uint32 `json:"controlling_faction"`
 	Power              int32  `json:"power"`
+	FrontlineBase      uint32 `json:"frontline_base,omitempty"` // 1..8 (8 = Tower / V DAY)
+	BaseAP             int32  `json:"base_ap,omitempty"`        // 0..1000 per base
+	VDayDeadlineUnix   int64  `json:"vday_deadline_unix,omitempty"`
 	SiriusPoints       uint32 `json:"sirius_points"`
 	VenidePoints       uint32 `json:"venide_points"`
 	EvergreenPoints    uint32 `json:"evergreen_points"`
@@ -257,10 +264,11 @@ type AreaState struct {
 }
 
 type SeasonState struct {
-	Number    uint32 `json:"number"`
-	StartUnix int64  `json:"start_unix"`
-	EndUnix   int64  `json:"end_unix"`
-	Phase     uint32 `json:"phase"`
+	Number       uint32 `json:"number"`
+	StartUnix    int64  `json:"start_unix"`
+	EndUnix      int64  `json:"end_unix"`
+	GraceEndUnix int64  `json:"grace_end_unix,omitempty"` // 24h post-season free-boss grace period
+	Phase        uint32 `json:"phase"`                    // 1 = active war, 2 = post-season grace period
 }
 
 type SeasonArchive struct {
@@ -285,13 +293,22 @@ type TeamSession struct {
 }
 
 type PrepareTicket struct {
-	PrepareID  uint64
-	TeamID     uint32
-	HostID     uint32
-	AreaID     uint32
-	MissionID  uint32
-	SortieKind uint32
-	CreatedAt  time.Time
+	PrepareID         uint64
+	TeamID            uint32
+	FactionID         uint32
+	HostID            uint32
+	AreaID            uint32
+	MissionID         uint32
+	SortieKind        uint32 // 0=normal, 1=special/boss
+	IsSpecial         bool
+	Dispatched        bool
+	MatchedPrepareID  uint64
+	OpponentHostID    uint32
+	OpponentTeamID    uint32
+	OpponentFactionID uint32
+	IsPvE             bool
+	Negotiating       bool
+	CreatedAt         time.Time
 }
 
 type Server struct {
@@ -376,6 +393,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.BossRotateHours <= 0 {
 		cfg.BossRotateHours = 168
+	}
+	if cfg.MatchFallbackSeconds <= 0 {
+		cfg.MatchFallbackSeconds = 10
 	}
 
 	// Refuse non-loopback Gate/Game bind without cryptographic ticket verification unless explicitly overridden.
@@ -477,16 +497,33 @@ func (s *Server) initDefaultWorldLocked(now time.Time) {
 		}
 	}
 	for _, spec := range DefaultVerdictAreas {
-		if _, ok := s.areas[spec.ID]; !ok {
+		if a, ok := s.areas[spec.ID]; !ok {
 			s.areas[spec.ID] = &AreaState{
 				ID:                 spec.ID,
 				Code:               spec.Code,
 				Name:               spec.Name,
 				ControllingFaction: spec.DefaultFaction,
+				FrontlineBase:      1,
+				BaseAP:             1000,
 				Power:              1000,
 				UpdatedUnix:        now.Unix(),
 			}
+		} else {
+			if a.FrontlineBase == 0 || a.FrontlineBase > 8 {
+				a.FrontlineBase = 1
+			}
+			if a.BaseAP == 0 && a.Power > 0 {
+				a.BaseAP = 1000
+			}
 		}
+	}
+	if len(s.headlines) == 0 {
+		// worldnewsparam.bin [1] = War Start.
+		s.headlines = append(s.headlines, HeadLineNews{
+			F1:   1,
+			F2:   s.season.Number,
+			Time: DateTimeFromTime(now.UTC()),
+		})
 	}
 }
 
@@ -1142,64 +1179,295 @@ func (s *Server) tickLoop() {
 				delete(s.prepares, pid)
 			}
 		}
+		matchPushes := s.matchmakePreparesLocked(now)
 		s.mu.Unlock()
 
 		for _, send := range sends {
 			_, _ = s.gameUDP.WriteToUDP(send.data, send.peer)
 		}
+		for _, mp := range matchPushes {
+			s.SendTypedPush(mp.playerID, PushSubtypeMatchingResult, mp.body)
+		}
 	}
 }
 
-func (s *Server) checkSeasonRolloverLocked(now time.Time) {
-	if s.season.EndUnix <= 0 || now.Unix() < s.season.EndUnix {
-		return
-	}
-	counts := [4]int{}
-	for _, a := range s.areas {
-		if a.ControllingFaction >= 1 && a.ControllingFaction <= 3 {
-			counts[a.ControllingFaction]++
-		}
-	}
-	winner := FactionSirius
-	best := counts[1]
-	if counts[2] > best {
-		winner, best = FactionVenide, counts[2]
-	}
-	if counts[3] > best {
-		winner = FactionEvergreen
-	}
-	s.hallOfFame = append(s.hallOfFame, SeasonArchive{
-		Number:         s.season.Number,
-		StartUnix:      s.season.StartUnix,
-		EndUnix:        s.season.EndUnix,
-		WinnerFaction:  winner,
-		SiriusAreas:    counts[1],
-		VenideAreas:    counts[2],
-		EvergreenAreas: counts[3],
+type queuedPush struct {
+	playerID uint32
+	body     []byte
+}
+
+func (s *Server) appendHeadlineLocked(kind, f2, f3, f4, f5 uint32, now time.Time) {
+	s.headlines = append(s.headlines, HeadLineNews{
+		F1:   kind,
+		F2:   f2,
+		F3:   f3,
+		F4:   f4,
+		F5:   f5,
+		Time: DateTimeFromTime(now.UTC()),
 	})
-	if len(s.hallOfFame) > 64 {
-		s.hallOfFame = s.hallOfFame[len(s.hallOfFame)-64:]
+	if len(s.headlines) > 32 {
+		s.headlines = s.headlines[len(s.headlines)-32:]
 	}
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	s.season = SeasonState{
-		Number:    s.season.Number + 1,
-		StartUnix: dayStart.Unix(),
-		EndUnix:   dayStart.AddDate(0, 0, s.cfg.SeasonDays).Unix(),
-		Phase:     1,
-	}
-	if s.cfg.AutoResetTerritories {
-		for _, spec := range DefaultVerdictAreas {
-			s.areas[spec.ID] = &AreaState{
-				ID:                 spec.ID,
-				Code:               spec.Code,
-				Name:               spec.Name,
-				ControllingFaction: spec.DefaultFaction,
-				Power:              1000,
-				UpdatedUnix:        now.Unix(),
+	s.markDirtyLocked()
+}
+
+func (s *Server) sessionRecipientsLocked(hostID uint32) []uint32 {
+	out := []uint32{hostID}
+	if gs, ok := s.sessionsByID[hostID]; ok && gs.teamSessionID != 0 {
+		if ts, ok := s.teamSessions[gs.teamSessionID]; ok {
+			for pid := range ts.Members {
+				if pid != hostID {
+					out = append(out, pid)
+				}
 			}
 		}
 	}
-	s.markDirtyLocked()
+	return out
+}
+
+func areaSpecByID(areaID uint32) AreaSpec {
+	for _, spec := range DefaultVerdictAreas {
+		if spec.ID == areaID {
+			return spec
+		}
+	}
+	return DefaultVerdictAreas[0]
+}
+
+// matchmakePreparesLocked pairs opposing human PrepareTickets or falls back to
+// retail's low-population PvE / World Boss sortie after MatchFallbackSeconds.
+func (s *Server) matchmakePreparesLocked(now time.Time) []queuedPush {
+	var waiting []*PrepareTicket
+	for _, p := range s.prepares {
+		if !p.Dispatched {
+			waiting = append(waiting, p)
+		}
+	}
+	if len(waiting) == 0 {
+		return nil
+	}
+	sort.Slice(waiting, func(i, j int) bool {
+		return waiting[i].CreatedAt.Before(waiting[j].CreatedAt)
+	})
+
+	var pushes []queuedPush
+	// Pass 1: PvP match between opposing teams/factions on the same area (or any area if unspecified).
+	for i := 0; i < len(waiting); i++ {
+		a := waiting[i]
+		if a.Dispatched {
+			continue
+		}
+		for j := i + 1; j < len(waiting); j++ {
+			b := waiting[j]
+			if b.Dispatched || a.HostID == b.HostID {
+				continue
+			}
+			if a.TeamID != 0 && a.TeamID == b.TeamID {
+				continue
+			}
+			if a.AreaID != 0 && b.AreaID != 0 && a.AreaID != b.AreaID {
+				continue
+			}
+			areaID := a.AreaID
+			if areaID == 0 {
+				areaID = b.AreaID
+			}
+			if areaID == 0 {
+				areaID = 1
+			}
+			spec := areaSpecByID(areaID)
+			baseIdx := 0
+			if st := s.areas[areaID]; st != nil && st.FrontlineBase >= 1 && st.FrontlineBase <= 8 {
+				baseIdx = int(st.FrontlineBase - 1)
+			}
+			missionID := spec.FrontlineMissions[baseIdx]
+			if a.IsSpecial || b.IsSpecial {
+				missionID = spec.CustomMission
+			}
+
+			a.Dispatched, b.Dispatched = true, true
+			a.MatchedPrepareID, b.MatchedPrepareID = b.PrepareID, a.PrepareID
+			a.OpponentHostID, b.OpponentHostID = b.HostID, a.HostID
+			a.OpponentTeamID, b.OpponentTeamID = b.TeamID, a.TeamID
+			a.OpponentFactionID, b.OpponentFactionID = b.FactionID, a.FactionID
+			a.MissionID, b.MissionID = missionID, missionID
+
+			bodyA := marshalPB(PushMatchingResult{
+				MatchID:           a.PrepareID,
+				OpponentPrepareID: b.PrepareID,
+				IsHost:            true,
+				AreaID:            areaID,
+				MissionID:         missionID,
+				OpponentTeamID:    b.TeamID,
+				OpponentFaction:   b.FactionID,
+				Handicap:          0,
+				IsPvEOrBoss:       false,
+			})
+			bodyB := marshalPB(PushMatchingResult{
+				MatchID:           b.PrepareID,
+				OpponentPrepareID: a.PrepareID,
+				IsHost:            false,
+				AreaID:            areaID,
+				MissionID:         missionID,
+				OpponentTeamID:    a.TeamID,
+				OpponentFaction:   a.FactionID,
+				Handicap:          0,
+				IsPvEOrBoss:       false,
+			})
+			for _, pid := range s.sessionRecipientsLocked(a.HostID) {
+				pushes = append(pushes, queuedPush{playerID: pid, body: bodyA})
+			}
+			for _, pid := range s.sessionRecipientsLocked(b.HostID) {
+				pushes = append(pushes, queuedPush{playerID: pid, body: bodyB})
+			}
+			break
+		}
+	}
+
+	// Pass 2: Low-population PvE / World Boss fallback after MatchFallbackSeconds.
+	fallback := time.Duration(s.cfg.MatchFallbackSeconds) * time.Second
+	for _, a := range waiting {
+		if a.Dispatched || now.Sub(a.CreatedAt) < fallback {
+			continue
+		}
+		areaID := a.AreaID
+		if areaID == 0 || areaID > 7 {
+			areaID = 1
+		}
+		spec := areaSpecByID(areaID)
+		missionID := a.MissionID
+		if missionID == 0 {
+			if a.IsSpecial || s.season.Phase == 2 {
+				missionID = spec.BossMission
+			} else {
+				missionID = spec.PreMission
+			}
+		}
+		a.Dispatched = true
+		a.IsPvE = true
+		a.MissionID = missionID
+		body := marshalPB(PushMatchingResult{
+			MatchID:           a.PrepareID,
+			OpponentPrepareID: 0,
+			IsHost:            true,
+			AreaID:            areaID,
+			MissionID:         missionID,
+			OpponentTeamID:    0,
+			OpponentFaction:   0,
+			Handicap:          0,
+			IsPvEOrBoss:       true,
+		})
+		for _, pid := range s.sessionRecipientsLocked(a.HostID) {
+			pushes = append(pushes, queuedPush{playerID: pid, body: body})
+		}
+	}
+	return pushes
+}
+
+func (s *Server) checkSeasonRolloverLocked(now time.Time) {
+	if s.season.EndUnix <= 0 {
+		return
+	}
+	// Check if 2 of 3 factions are eliminated (retail early season victory).
+	counts := [4]int{}
+	for _, a := range s.areas {
+		if a != nil && a.ControllingFaction >= 1 && a.ControllingFaction <= 3 {
+			counts[a.ControllingFaction]++
+		}
+	}
+	aliveFactions := 0
+	for fid := 1; fid <= 3; fid++ {
+		if counts[fid] > 0 {
+			aliveFactions++
+		}
+	}
+
+	// Phase 1 -> Phase 2 (24h post-season free-boss grace period).
+	if s.season.Phase <= 1 && (now.Unix() >= s.season.EndUnix || aliveFactions <= 1) {
+		winner := FactionSirius
+		best := counts[1]
+		if counts[2] > best {
+			winner, best = FactionVenide, counts[2]
+		}
+		if counts[3] > best {
+			winner = FactionEvergreen
+		}
+		s.hallOfFame = append(s.hallOfFame, SeasonArchive{
+			Number:         s.season.Number,
+			StartUnix:      s.season.StartUnix,
+			EndUnix:        now.Unix(),
+			WinnerFaction:  winner,
+			SiriusAreas:    counts[1],
+			VenideAreas:    counts[2],
+			EvergreenAreas: counts[3],
+		})
+		if len(s.hallOfFame) > 64 {
+			s.hallOfFame = s.hallOfFame[len(s.hallOfFame)-64:]
+		}
+		// worldnewsparam.bin: 2=Sirius Victory, 3=Venide Victory, 4=EGF Victory.
+		s.appendHeadlineLocked(1+winner, s.season.Number, winner, uint32(counts[winner]), 0, now)
+		s.season.Phase = 2
+		s.season.GraceEndUnix = now.Add(24 * time.Hour).Unix()
+		s.markDirtyLocked()
+		return
+	}
+
+	// Phase 2 -> New Season (Phase 1) once grace period completes.
+	if s.season.Phase == 2 && s.season.GraceEndUnix > 0 && now.Unix() >= s.season.GraceEndUnix {
+		// Weakest faction from prior season receives the 3rd starting area (retail comeback rule).
+		weakest := FactionVenide
+		minAreas := counts[FactionVenide]
+		for _, fid := range []uint32{FactionSirius, FactionEvergreen} {
+			if counts[fid] < minAreas {
+				weakest = fid
+				minAreas = counts[fid]
+			}
+		}
+		dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		s.season = SeasonState{
+			Number:    s.season.Number + 1,
+			StartUnix: dayStart.Unix(),
+			EndUnix:   dayStart.AddDate(0, 0, s.cfg.SeasonDays).Unix(),
+			Phase:     1,
+		}
+		// Reset seasonal stats while keeping persistent inventory/money/UNACs/Rank.
+		for _, p := range s.playersByID {
+			p.Wins = 0
+			p.Losses = 0
+			p.Score = 0
+			p.BossDefeats = 0
+			p.BossDefeatsByID = nil
+			p.MercWins = 0
+			p.MercMatches = 0
+			p.MercRecentPay = nil
+		}
+		for _, t := range s.teams {
+			t.Wins = 0
+			t.Losses = 0
+			t.TeamPoints = 0
+		}
+		if s.cfg.AutoResetTerritories {
+			for _, spec := range DefaultVerdictAreas {
+				fac := spec.DefaultFaction
+				if spec.ID == 7 {
+					fac = weakest
+				}
+				s.areas[spec.ID] = &AreaState{
+					ID:                 spec.ID,
+					Code:               spec.Code,
+					Name:               spec.Name,
+					ControllingFaction: fac,
+					FrontlineBase:      1,
+					BaseAP:             1000,
+					Power:              1000,
+					UpdatedUnix:        now.Unix(),
+				}
+			}
+		}
+		// worldnewsparam.bin [1] = War Start.
+		s.appendHeadlineLocked(1, s.season.Number, 0, 0, 0, now)
+		s.markDirtyLocked()
+	}
 }
 
 func (s *Server) ensurePlayerLocked(onlineID string) *PlayerRecord {

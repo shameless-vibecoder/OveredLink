@@ -165,45 +165,59 @@ const (
 )
 
 type AreaSpec struct {
-	ID             uint32  `json:"id"`
-	Code           string  `json:"code"`
-	Name           string  `json:"name"`
-	DefaultFaction uint32  `json:"default_faction"`
-	RegionType     uint32  `json:"region_type"`
-	Cities         uint32  `json:"cities"`
-	X              float64 `json:"x"`
-	Y              float64 `json:"y"`
+	ID                uint32    `json:"id"`
+	Code              string    `json:"code"`
+	Name              string    `json:"name"`
+	DefaultFaction    uint32    `json:"default_faction"`
+	RegionType        uint32    `json:"region_type"`
+	Cities            uint32    `json:"cities"`
+	X                 float64   `json:"x"`
+	Y                 float64   `json:"y"`
+	FrontlineMissions [8]uint32 `json:"-"`
+	CustomMission     uint32    `json:"-"`
+	BossMission       uint32    `json:"-"`
+	PreMission        uint32    `json:"-"`
+	PostMission       uint32    `json:"-"`
 }
 
-// DefaultVerdictAreas enumerates the 7 retail ACVD Verdict War fronts.
+// DefaultVerdictAreas enumerates the 7 retail ACVD Verdict War fronts
+// (English names from menu.fmg [30100..30106]; mission IDs from worldareabattlemapparam.bin).
 var DefaultVerdictAreas = []AreaSpec{
-	{ID: 1, Code: "FRONT-01", Name: "Far East", DefaultFaction: FactionSirius, RegionType: 1, Cities: 5, X: 0.78, Y: 0.34},
-	{ID: 2, Code: "FRONT-02", Name: "Frost", DefaultFaction: FactionSirius, RegionType: 2, Cities: 5, X: 0.56, Y: 0.22},
-	{ID: 3, Code: "FRONT-03", Name: "Mid-Continent", DefaultFaction: FactionVenide, RegionType: 3, Cities: 5, X: 0.44, Y: 0.46},
-	{ID: 4, Code: "FRONT-04", Name: "Sand", DefaultFaction: FactionVenide, RegionType: 4, Cities: 5, X: 0.32, Y: 0.62},
-	{ID: 5, Code: "FRONT-05", Name: "Contaminated", DefaultFaction: FactionEvergreen, RegionType: 5, Cities: 5, X: 0.66, Y: 0.58},
-	{ID: 6, Code: "FRONT-06", Name: "Tundra", DefaultFaction: FactionEvergreen, RegionType: 6, Cities: 5, X: 0.24, Y: 0.34},
-	{ID: 7, Code: "FRONT-07", Name: "Border", DefaultFaction: FactionVenide, RegionType: 7, Cities: 5, X: 0.52, Y: 0.66},
+	{ID: 1, Code: "FRONT-01", Name: "North Frontier", DefaultFaction: FactionSirius, RegionType: 1, Cities: 8, X: 0.56, Y: 0.22,
+		FrontlineMissions: [8]uint32{3700, 3710, 3711, 3720, 3721, 3730, 3740, 3750}, CustomMission: 3740, BossMission: 3790, PreMission: 3791, PostMission: 3792},
+	{ID: 2, Code: "FRONT-02", Name: "Far East", DefaultFaction: FactionSirius, RegionType: 2, Cities: 8, X: 0.78, Y: 0.34,
+		FrontlineMissions: [8]uint32{3600, 3601, 3602, 3603, 3610, 3620, 3621, 3630}, CustomMission: 3630, BossMission: 3690, PreMission: 3691, PostMission: 3692},
+	{ID: 3, Code: "FRONT-03", Name: "Middle East", DefaultFaction: FactionVenide, RegionType: 3, Cities: 8, X: 0.66, Y: 0.58,
+		FrontlineMissions: [8]uint32{3200, 3201, 3202, 3203, 3210, 3220, 3230, 3231}, CustomMission: 3230, BossMission: 3290, PreMission: 3291, PostMission: 3292},
+	{ID: 4, Code: "FRONT-04", Name: "South Frontier", DefaultFaction: FactionVenide, RegionType: 4, Cities: 8, X: 0.32, Y: 0.62,
+		FrontlineMissions: [8]uint32{3500, 3501, 3510, 3520, 3521, 3522, 3523, 3530}, CustomMission: 3530, BossMission: 3590, PreMission: 3591, PostMission: 3592},
+	{ID: 5, Code: "FRONT-05", Name: "Mid-Continent", DefaultFaction: FactionEvergreen, RegionType: 5, Cities: 8, X: 0.44, Y: 0.46,
+		FrontlineMissions: [8]uint32{3400, 3401, 3402, 3403, 3410, 3411, 3420, 3430}, CustomMission: 3420, BossMission: 3490, PreMission: 3491, PostMission: 3492},
+	{ID: 6, Code: "FRONT-06", Name: "South Islands", DefaultFaction: FactionEvergreen, RegionType: 6, Cities: 8, X: 0.24, Y: 0.34,
+		FrontlineMissions: [8]uint32{3300, 3301, 3302, 3303, 3310, 3311, 3320, 3330}, CustomMission: 3320, BossMission: 3390, PreMission: 3391, PostMission: 3392},
+	{ID: 7, Code: "FRONT-07", Name: "New Frontier", DefaultFaction: FactionVenide, RegionType: 7, Cities: 8, X: 0.52, Y: 0.66,
+		FrontlineMissions: [8]uint32{3100, 3101, 3103, 3104, 3120, 3121, 3110, 3130}, CustomMission: 3130, BossMission: 3190, PreMission: 3191, PostMission: 3192},
 }
 
 // BossSpec defines one retail ACVD Special Sortie World Boss.
 type BossSpec struct {
-	ID       uint32 `json:"id"`
-	Name     string `json:"name"`
-	AreaID   uint32 `json:"area_id"`
-	AreaName string `json:"area_name"`
+	ID        uint32 `json:"id"`
+	Name      string `json:"name"`
+	AreaID    uint32 `json:"area_id"`
+	AreaName  string `json:"area_name"`
+	MissionID uint32 `json:"mission_id,omitempty"`
 }
 
 // DefaultSpecialBosses lists the retail Verdict Day Special Sortie bosses.
 var DefaultSpecialBosses = []BossSpec{
-	{ID: 1, Name: "To-605A / S / D", AreaID: 1, AreaName: "Far East"},
-	{ID: 2, Name: "Spirit Class", AreaID: 2, AreaName: "Frost"},
-	{ID: 3, Name: "Hunter", AreaID: 3, AreaName: "Mid-Continent"},
-	{ID: 4, Name: "Scavenger", AreaID: 4, AreaName: "Sand"},
-	{ID: 5, Name: "Grey Lotus", AreaID: 5, AreaName: "Contaminated"},
-	{ID: 6, Name: "Exusia", AreaID: 6, AreaName: "Tundra"},
-	{ID: 7, Name: "LiV", AreaID: 7, AreaName: "Border"},
-	{ID: 8, Name: "N-WGIX/v", AreaID: 7, AreaName: "Border"},
+	{ID: 1, Name: "To-605A / S / D", AreaID: 1, AreaName: "North Frontier", MissionID: 3790},
+	{ID: 2, Name: "Spirit Class", AreaID: 2, AreaName: "Far East", MissionID: 3690},
+	{ID: 3, Name: "Grey Lotus", AreaID: 3, AreaName: "Middle East", MissionID: 3290},
+	{ID: 4, Name: "Scavenger", AreaID: 4, AreaName: "South Frontier", MissionID: 3590},
+	{ID: 5, Name: "Hunter", AreaID: 5, AreaName: "Mid-Continent", MissionID: 3490},
+	{ID: 6, Name: "Exusia", AreaID: 6, AreaName: "South Islands", MissionID: 3390},
+	{ID: 7, Name: "LiV", AreaID: 7, AreaName: "New Frontier", MissionID: 3190},
+	{ID: 8, Name: "N-WGIX/v", AreaID: 7, AreaName: "New Frontier", MissionID: 3190},
 }
 
 func FactionName(id uint32) string {
@@ -473,6 +487,28 @@ type BattleRewardInfo struct {
 	TeamPoints  uint64            `pb:"7"`
 	Quests      []QuestRewardInfo `pb:"8"`
 	RankDelta   uint32            `pb:"9"`
+}
+
+// PushMatchingResult matches BLUS31194 PushRequestMatchingResult (0x018CD78C, IsInit 0x1FF: all 9 required).
+type PushMatchingResult struct {
+	MatchID           uint64 `pb:"1"`
+	OpponentPrepareID uint64 `pb:"2"`
+	IsHost            bool   `pb:"3"`
+	AreaID            uint32 `pb:"4"`
+	MissionID         uint32 `pb:"5"`
+	OpponentTeamID    uint32 `pb:"6"`
+	OpponentFaction   uint32 `pb:"7"`
+	Handicap          int32  `pb:"8"`
+	IsPvEOrBoss       bool   `pb:"9"`
+}
+
+// PushBattleResultFixed matches BLUS31194 PushRequestBattleResultFixed (0x018C6988, IsInit 0x1F: all 5 required).
+type PushBattleResultFixed struct {
+	MatchID    uint64           `pb:"1"`
+	AreaID     uint32           `pb:"2"`
+	ResultCode uint32           `pb:"3"`
+	TeamID     uint32           `pb:"4"`
+	Reward     BattleRewardInfo `pb:"5"`
 }
 
 type QuestRewardInfo struct {

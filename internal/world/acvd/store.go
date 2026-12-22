@@ -121,6 +121,7 @@ type persistedState struct {
 	UpdatedUnix   int64                    `json:"updated_unix"`
 	Season        SeasonState              `json:"season"`
 	HallOfFame    []SeasonArchive          `json:"hall_of_fame,omitempty"`
+	Headlines     []HeadLineNews           `json:"headlines,omitempty"`
 	Players       map[string]*PlayerRecord `json:"players"`
 	Teams         map[uint32]*TeamRecord   `json:"teams"`
 	Areas         map[uint32]*AreaState    `json:"areas"`
@@ -154,6 +155,7 @@ func (s *Server) loadStateFromStore() error {
 		s.season = ps.Season
 	}
 	s.hallOfFame = ps.HallOfFame
+	s.headlines = ps.Headlines
 	for k, p := range ps.Players {
 		if p == nil {
 			continue
@@ -182,6 +184,12 @@ func (s *Server) loadStateFromStore() error {
 	}
 	for id, a := range ps.Areas {
 		if a != nil {
+			if a.FrontlineBase == 0 || a.FrontlineBase > 8 {
+				a.FrontlineBase = 1
+			}
+			if a.BaseAP == 0 && a.Power > 0 {
+				a.BaseAP = 1000
+			}
 			s.areas[id] = a
 		}
 	}
@@ -319,6 +327,7 @@ func (s *Server) flushUnlocked() error {
 		UpdatedUnix:   time.Now().Unix(),
 		Season:        s.season,
 		HallOfFame:    append([]SeasonArchive(nil), s.hallOfFame...),
+		Headlines:     append([]HeadLineNews(nil), s.headlines...),
 		Players:       s.players,
 		Teams:         s.teams,
 		Areas:         s.areas,

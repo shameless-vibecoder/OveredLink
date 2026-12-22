@@ -464,11 +464,26 @@ func (s *Server) handleGetMercenarySelfRanking(gs *gameSession) ([]byte, uint32,
 	s.mu.Lock()
 	var mw worldcore.ProtoWriter
 	if p := s.playersByID[gs.playerID]; p != nil {
+		rank := int32(1)
+		for _, other := range s.playersByID {
+			if other.PlayerID == p.PlayerID {
+				continue
+			}
+			if other.MercWins > p.MercWins || (other.MercWins == p.MercWins && other.PlayerID < p.PlayerID) {
+				rank++
+			}
+		}
 		mw.Varint(1, uint64(p.PlayerID))
-		mw.String(2, p.OnlineID)
-		mw.String(4, p.PilotName)
-		mw.Int32(5, 1)
+		mw.Bytes(2, nonNilStringBytes(p.OnlineID))
+		mw.Bytes(4, nonNilStringBytes(p.PilotName))
+		mw.Int32(5, rank)
 		mw.Varint(6, uint64(p.MercWins))
+	} else {
+		mw.Varint(1, 0)
+		mw.Bytes(2, []byte{})
+		mw.Bytes(4, []byte{})
+		mw.Int32(5, 1)
+		mw.Varint(6, 0)
 	}
 	s.mu.Unlock()
 	var w worldcore.ProtoWriter
@@ -479,13 +494,22 @@ func (s *Server) handleGetMercenarySelfRanking(gs *gameSession) ([]byte, uint32,
 func (s *Server) handleGetMercenaryRankingInfo(gs *gameSession) ([]byte, uint32, uint32) {
 	s.mu.Lock()
 	var wins uint32
+	rank := int32(1)
 	if p := s.playersByID[gs.playerID]; p != nil {
 		wins = p.MercWins
+		for _, other := range s.playersByID {
+			if other.PlayerID == p.PlayerID {
+				continue
+			}
+			if other.MercWins > p.MercWins || (other.MercWins == p.MercWins && other.PlayerID < p.PlayerID) {
+				rank++
+			}
+		}
 	}
 	s.mu.Unlock()
 	var w worldcore.ProtoWriter
 	w.Varint(1, uint64(wins))
-	w.Bytes(2, marshalPB(RankingBasicInfo{Rank: 1, Score: wins}))
+	w.Bytes(2, marshalPB(RankingBasicInfo{Rank: uint32(rank), Score: wins}))
 	return []byte(w), 0, 0
 }
 
