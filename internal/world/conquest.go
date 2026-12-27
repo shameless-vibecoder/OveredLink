@@ -1637,11 +1637,15 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		//                          applied to local Au by func_00759014; gross share is reconstructed
 		//                          as F6 + ammo + repair at acct+0x220C)
 		totalGross := q.F2.F6
-		if totalGross > maxMissionGrossReward {
-			totalGross = maxMissionGrossReward
-		}
-		if totalGross == 0 && q.F2.F3 == 1 {
-			totalGross = defaultNormalReward
+		if q.F2.F3 != 1 {
+			totalGross = 0
+		} else {
+			if totalGross > maxMissionGrossReward {
+				totalGross = maxMissionGrossReward
+			}
+			if totalGross == 0 {
+				totalGross = defaultNormalReward
+			}
 		}
 		inputLimit := min(len(q.F2.F10), maxSessionParticipants*2)
 		participants := make([]BattleNormalInfoPerPlayer, 0, min(max(1, inputLimit), maxSessionParticipants))
@@ -1678,7 +1682,7 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 		prevNextNotice := s.nextNoticeID
 		dirty := false
 
-		if s.cfg.MinNormalBattleInterval > 0 && !p.lastNormalSortieAt.IsZero() && now.Sub(p.lastNormalSortieAt) < s.cfg.MinNormalBattleInterval {
+		if q.F2.F3 == 1 && s.cfg.MinNormalBattleInterval > 0 && !p.lastNormalSortieAt.IsZero() && now.Sub(p.lastNormalSortieAt) < s.cfg.MinNormalBattleInterval {
 			return rpcError(), false, true
 		}
 		// Authorize which non-caller participants may receive server-side state mutations
@@ -1849,7 +1853,9 @@ func (s *Server) dispatchConquest(ss *session, r RPC) ([]byte, bool, bool) {
 				return rpcError(), false, true
 			}
 		}
-		p.lastNormalSortieAt = now
+		if q.F2.F3 == 1 {
+			p.lastNormalSortieAt = now
+		}
 		resMsg := BattleNormalResult{F1: rewards}
 		if corrKey.sessionID != 0 && corrKey.correlation != 0 {
 			if len(s.normalSortieReceipts) >= 512 {

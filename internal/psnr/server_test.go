@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1053,5 +1054,373 @@ func TestSessionExtensionAndMalformedFrames(t *testing.T) {
 	}
 	if _, err = c2.Read(make([]byte, 1)); err == nil {
 		t.Fatal("short frame accepted")
+	}
+}
+
+func TestPSNRSetMemberDataBroadcastMergeAndErrors(t *testing.T) {
+	s := launch(t, DefaultConfig())
+	host := dial(t, s, "Host120")
+	guest := dial(t, s, "Guest120")
+
+	// Create room with initial Sony/ACV member binattr 0x0058 (must remain 100% preserved).
+	var initAttr enc
+	initAttr.n16(0x0058)
+	initAttr.b(1)
+	initAttr.blob([]byte{0xDE, 0xAD, 0xBE, 0xEF})
+
+	var createBody enc
+	createBody.b(10)
+	createBody.n32(0)
+	createBody.blob(nil)
+	createBody.blob(nil)
+	createBody.blob(initAttr)
+	created := host.call(CreateRoom, createBody, RoomJoined)
+	rid := u64(created)
+
+	var joinBody enc
+	joinBody.n64(rid)
+	joinBody.blob(initAttr)
+	guest.call(JoinRoom, joinBody, RoomJoined)
+
+	// 1. Canonical SetMemberData (0x19: room:u64 | attrs:blob) adds sideband 120 FPS attr (0x7F31)
+	// without touching 0x0058, and broadcasts 0xA9 (PSNR_MEMBER_DATA) to all room members.
+	var fpsAttr enc
+	fpsAttr.n16(0x7F31)
+	fpsAttr.b(1)
+	fpsAttr.blob([]byte("120FPS"))
+
+	var setReq enc
+	setReq.n64(rid)
+	setReq.blob(fpsAttr)
+	host.call(SetMemberData, setReq, OK)
+
+	wantMerged := append(append([]byte(nil), initAttr...), fpsAttr...)
+	for _, recipient := range []*peer{guest, host} {
+		push := recipient.push(MemberData)
+		// Exact sceNpMatching2.c:1010 + 1125 framing:
+		// room:u64 | mid:u16 | team:u8 | prev_team:u8 | group_id:u8 | flag_attr:u32 | prev_flag_attr:u32 | attrs:blob
+		if len(push) != 23+len(wantMerged) {
+			t.Fatalf("MemberData push len = %d, want %d (%x)", len(push), 23+len(wantMerged), push)
+		}
+		if u64(push[0:8]) != rid || u16(push[8:10]) != 1 {
+			t.Fatalf("MemberData header room/mid mismatch: %x", push[:10])
+		}
+		if push[10] != 0 || push[11] != 0 || push[12] != 0 || u32(push[13:17]) != 0 || u32(push[17:21]) != 0 {
+			t.Fatalf("MemberData initial meta mismatch: %x", push[10:21])
+		}
+		if int(u16(push[21:23])) != len(wantMerged) || !bytes.Equal(push[23:], wantMerged) {
+			t.Fatalf("MemberData merged attrs = %x, want %x", push[23:], wantMerged)
+		}
+	}
+
+	// 2. Extended SetMemberData with team + flagFilter + flagAttr updates metadata and emits prev values.
+	var extReq enc
+	extReq.n64(rid)
+	extReq.b(2)            // new_team = 2
+	extReq.n32(0x000000FF) // flag_filter
+	extReq.n32(0x000000A5) // flag_attr
+	extReq.blob(nil)       // metadata-only update preserves existing binattrs
+	host.call(SetMemberData, extReq, OK)
+
+	metaPush := guest.push(MemberData)
+	if len(metaPush) != 23 || metaPush[10] != 2 || metaPush[11] != 0 || u32(metaPush[13:17]) != 0xA5 || u32(metaPush[17:21]) != 0 {
+		t.Fatalf("extended MemberData push mismatch: %x", metaPush)
+	}
+	_ = host.push(MemberData)
+
+	// 3. Late joiner receives the updated merged member binattrs in ROOM_JOINED (0x90).
+	late := dial(t, s, "LateJoiner")
+	joined := join(late, rid)
+	if !bytes.Contains(joined, wantMerged) {
+		t.Fatalf("ROOM_JOINED for late joiner did not contain updated member binattrs")
+	}
+
+	// 4. Member #7 (mid == 7) regression + explicit 0xFE tagged header (including group_id = 0 clear):
+	// Join 4 more peers after Host(1), Guest(2), LateJoiner(3) so peer7 gets mid == 7.
+	var peer7 *peer
+	for idx := 4; idx <= 7; idx++ {
+		p := dial(t, s, "Member"+string(rune('0'+idx)))
+		join(p, rid)
+		if idx == 7 {
+			peer7 = p
+		}
+	}
+	var m7Set enc
+	m7Set.n64(rid)
+	m7Set.b(0xFE)
+	m7Set.b(0x07)          // set team + group + flags
+	m7Set.b(1)             // team = 1
+	m7Set.b(3)             // group_id = 3
+	m7Set.n32(0xFFFFFFFF)  // flag_filter
+	m7Set.n32(0x00000042)  // flag_attr
+	m7Set.blob(fpsAttr)
+	peer7.call(SetMemberData, m7Set, OK)
+	p7Push := host.push(MemberData)
+	if u16(p7Push[8:10]) != 7 || p7Push[10] != 1 || p7Push[12] != 3 || u32(p7Push[13:17]) != 0x42 {
+		t.Fatalf("Member #7 tagged SetMemberData push mismatch: %x", p7Push)
+	}
+	// Clear group_id back to 0 explicitly via 0xFE mask bit 1.
+	var m7ClearGrp enc
+	m7ClearGrp.n64(rid)
+	m7ClearGrp.b(0xFE)
+	m7ClearGrp.b(0x02) // update group_id only
+	m7ClearGrp.b(0)
+	m7ClearGrp.b(0)    // group_id = 0
+	m7ClearGrp.n32(0)
+	m7ClearGrp.n32(0)
+	m7ClearGrp.blob(nil)
+	peer7.call(SetMemberData, m7ClearGrp, OK)
+	p7ClrPush := host.push(MemberData)
+	if u16(p7ClrPush[8:10]) != 7 || p7ClrPush[10] != 1 || p7ClrPush[12] != 0 || u32(p7ClrPush[13:17]) != 0x42 {
+		t.Fatalf("Member #7 group_id=0 clear mismatch: %x", p7ClrPush)
+	}
+
+	// 5. Error handling: outsider -> ENotInRoom, missing room -> ENotFound, bad payload -> EBadRequest.
+	outsider := dial(t, s, "Outsider")
+	assertError(t, outsider, SetMemberData, setReq, ENotInRoom)
+	var missingReq enc
+	missingReq.n64(999999)
+	missingReq.blob(fpsAttr)
+	assertError(t, host, SetMemberData, missingReq, ENotFound)
+	assertError(t, host, SetMemberData, nil, EBadRequest)
+	var badAttrReq enc
+	badAttrReq.n64(rid)
+	badAttrReq.blob([]byte{0x00, 0x01, 0x99}) // invalid attr kind 0x99
+	assertError(t, host, SetMemberData, badAttrReq, EBadRequest)
+}
+
+func TestPSNRSameWANIPMultiClient120HzRelayAnd10PlayerStreams(t *testing.T) {
+	s := launch(t, DefaultConfig())
+	if s.cfg.UDPPacketsPerSecond != 6000 {
+		t.Fatalf("DefaultConfig().UDPPacketsPerSecond = %d, want 6000", s.cfg.UDPPacketsPerSecond)
+	}
+
+	const numRoomPeers = 10 // 4v4 + 2 Operators
+	peers := make([]*peer, numRoomPeers)
+	names := [numRoomPeers]string{
+		"LanPilot1", "LanPilot2", "LanPilot3", "LanPilot4", "Remote5",
+		"Remote6", "Remote7", "Remote8", "OperAlpha", "OperBravo",
+	}
+	for i := 0; i < numRoomPeers; i++ {
+		peers[i] = dial(t, s, names[i])
+	}
+	rid := create(peers[0], numRoomPeers)
+	for i := 1; i < numRoomPeers; i++ {
+		join(peers[i], rid)
+	}
+
+	// 1. Verify 10-player TCP fallback stream cap (N-1 = 9 simultaneous streams for one peer;
+	// previously capped at 8 which failed on the 9th peer with ELimit).
+	srcLegs := make([]*peer, numRoomPeers-1)
+	dstLegs := make([]*peer, numRoomPeers-1)
+	for i := 1; i < numRoomPeers; i++ {
+		leg := streamDial(t, s, StreamConnect, streamConnectBody(peers[0], peers[i].id))
+		offer := peers[i].push(StreamOffer)
+		var acc enc
+		acc.n32(peers[i].id)
+		acc.n32(peers[i].token)
+		acc.n32(u32(offer))
+		target := streamDial(t, s, StreamAccept, acc)
+		for _, l := range []*peer{leg, target} {
+			typ, _, body := l.read()
+			if typ != StreamReady || len(body) != 0 {
+				t.Fatalf("peer %d stream leg failed (got type 0x%x body %x)", i, typ, body)
+			}
+		}
+		srcLegs[i-1] = leg
+		dstLegs[i-1] = target
+	}
+	for _, l := range srcLegs {
+		_ = l.c.Close()
+	}
+	for _, l := range dstLegs {
+		_ = l.c.Close()
+	}
+
+	// 2. Multi-client same-WAN-IP (127.0.0.1 LAN/CGNAT) 120 Hz PSNR UDP relay test:
+	// 4 LAN/CGNAT clients sharing 1 WAN IP in a 10-player room each send to 9 peers at 120 Hz
+	// = 4 * 9 * 120 = 4,320 pps (> old 1,200 pps cap, <= 6,000 pps authenticated IP cap,
+	// and 1,080 pps/client <= 3,000 pps per-client cap).
+	udps := make([]testUDP, numRoomPeers)
+	for i := 0; i < numRoomPeers; i++ {
+		u := udpPeer(t, s, peers[i])
+		if uc, ok := u.(*net.UDPConn); ok {
+			_ = uc.SetReadBuffer(4 << 20)
+			_ = uc.SetWriteBuffer(4 << 20)
+		}
+		udps[i] = u
+	}
+
+	// If running on sandboxed memoryUDP (32-slot channel), skip high-volume socket burst
+	// while still verifying handleUDP per-client isolation and frozen /api/map v1 & v2 schemas.
+	_, usingMemUDP := udps[0].(*memoryUDP)
+	srvAddr, _ := net.ResolveUDPAddr("udp4", s.Addr().String())
+
+	if !usingMemUDP {
+		const (
+			lanSenders = 4
+			frames     = 120
+			wantTotal  = lanSenders * (numRoomPeers - 1) * frames // 4,320 packets
+		)
+		wantRx := make([]int, numRoomPeers)
+		for dst := 0; dst < numRoomPeers; dst++ {
+			if dst < lanSenders {
+				wantRx[dst] = (lanSenders - 1) * frames // 360
+			} else {
+				wantRx[dst] = lanSenders * frames // 480
+			}
+		}
+
+		gotRx := make([]int, numRoomPeers)
+		var rxWG sync.WaitGroup
+		rxWG.Add(numRoomPeers)
+		for dst := 0; dst < numRoomPeers; dst++ {
+			go func(idx int) {
+				defer rxWG.Done()
+				buf := make([]byte, 1509)
+				for gotRx[idx] < wantRx[idx] {
+					_ = udps[idx].SetReadDeadline(time.Now().Add(4 * time.Second))
+					n, _, err := udps[idx].ReadFromUDP(buf)
+					if err != nil {
+						return
+					}
+					if n >= 9 && string(buf[:4]) == "PSNR" && buf[4] == 3 {
+						gotRx[idx]++
+					}
+				}
+			}(dst)
+		}
+
+		var txWG sync.WaitGroup
+		txWG.Add(lanSenders)
+		for src := 0; src < lanSenders; src++ {
+			go func(senderIdx int) {
+				defer txWG.Done()
+				payload := make([]byte, 48)
+				copy(payload, "PSNR120")
+				for f := 0; f < frames; f++ {
+					be.PutUint32(payload[8:12], uint32(f))
+					for dst := 0; dst < numRoomPeers; dst++ {
+						if dst == senderIdx {
+							continue
+						}
+						pkt := relayPacket(peers[senderIdx], peers[dst].id, payload)
+						if _, err := udps[senderIdx].WriteToUDP(pkt, srvAddr); err != nil {
+							t.Errorf("LAN sender %d write err: %v", senderIdx, err)
+							return
+						}
+					}
+					// Pace 120 frames at ~2ms/frame (~240ms total, well inside a single 1s rate window).
+					time.Sleep(2 * time.Millisecond)
+				}
+			}(src)
+		}
+
+		txWG.Wait()
+		rxWG.Wait()
+
+		totalGot := 0
+		for i, c := range gotRx {
+			totalGot += c
+			if c != wantRx[i] {
+				t.Errorf("peer %d (%s) got %d/%d relayed packets", i, names[i], c, wantRx[i])
+			}
+		}
+		if totalGot != wantTotal {
+			t.Fatalf("LAN/CGNAT 120 Hz PSNR burst got %d/%d packets", totalGot, wantTotal)
+		}
+		st := s.snapshotStats()
+		if st.PSNRUDPPacketsRelayed != wantTotal || st.PSNRUDPRateDrops != 0 {
+			t.Fatalf("PSNR telemetry = relayed:%d drops:%d, want relayed:%d drops:0",
+				st.PSNRUDPPacketsRelayed, st.PSNRUDPRateDrops, wantTotal)
+		}
+	}
+
+	// 3. Per-client byte budget (2 MiB/s) isolates one noisy client on a shared WAN IP
+	// without blocking a sibling LAN client on the exact same WAN IP!
+	s.mu.Lock()
+	noisy := s.users[peers[0].id]
+	noisy.udpRateAt = time.Now()
+	noisy.udpRateBytes = psnrMaxUDPBytesPerSecClient
+	if k := noisy.key; s.limits[k] != nil {
+		s.limits[k].udp = 0
+	}
+	s.mu.Unlock()
+
+	_, _ = udps[0].WriteToUDP(relayPacket(peers[0], peers[1].id, []byte("over-budget")), srvAddr)
+	_ = udps[1].SetReadDeadline(time.Now().Add(60 * time.Millisecond))
+	if _, _, err := udps[1].ReadFromUDP(make([]byte, 1509)); err == nil {
+		t.Fatal("expected over-budget client packet to be dropped by per-client UDP limiter")
+	}
+	if s.psnrUDPRateDrops.Load() == 0 {
+		t.Fatal("expected psnr_udp_rate_drops > 0 when per-client UDP limit tripped")
+	}
+	// Sibling LAN client peers[2] on the SAME WAN IP still relays cleanly to peers[1]!
+	_, _ = udps[2].WriteToUDP(relayPacket(peers[2], peers[1].id, []byte("lan-sibling-ok")), srvAddr)
+	_ = udps[1].SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 1509)
+	n, _, err := udps[1].ReadFromUDP(buf)
+	if err != nil || !bytes.Equal(buf[9:n], []byte("lan-sibling-ok")) {
+		t.Fatalf("same-WAN-IP sibling client blocked by noisy client's per-client limiter: err=%v", err)
+	}
+
+	// 4. Verify frozen /api/map (v1 and v2) schemas have zero extra top-level keys!
+	h := s.Handler()
+	checkFrozenKeys := func(path string, wantKeys []string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", path, nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("GET %s status=%d", path, rec.Code)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if len(raw) != len(wantKeys) {
+			t.Fatalf("%s top-level key count = %d (%v), want %d (%v)", path, len(raw), raw, len(wantKeys), wantKeys)
+		}
+		for _, k := range wantKeys {
+			if _, ok := raw[k]; !ok {
+				t.Fatalf("%s missing required frozen key %q", path, k)
+			}
+		}
+	}
+	checkFrozenKeys("/api/map", []string{"updated_unix", "total_pilots", "open_rooms", "in_match", "regions"})
+	checkFrozenKeys("/api/map?v=2", []string{"updated_unix", "total_pilots", "overed_pilots", "unranked_pilots", "open_rooms", "in_match", "regions"})
+
+	// 5. Verify zero heap allocations per relayed packet on steady-state handleUDP over *net.UDPConn.
+	if !usingMemUDP {
+		if uc, ok := udps[0].(*net.UDPConn); ok {
+			srcAddr := uc.LocalAddr().(*net.UDPAddr)
+			s.mu.Lock()
+			for _, cl := range s.users {
+				cl.udpRateAt = time.Time{}
+				cl.udpRatePkts = 0
+				cl.udpRateBytes = 0
+			}
+			for _, b := range s.limits {
+				b.at = time.Time{}
+				b.udp = 0
+			}
+			s.mu.Unlock()
+			pkt := []byte(relayPacket(peers[0], peers[1].id, []byte("zero-alloc-120hz-frame")))
+			allocs := testing.AllocsPerRun(200, func() {
+				s.handleUDP(pkt, srcAddr)
+			})
+			// Drain test receiver socket.
+			drainBuf := make([]byte, 1509)
+			for {
+				_ = udps[1].SetReadDeadline(time.Now().Add(15 * time.Millisecond))
+				if _, _, err := udps[1].ReadFromUDP(drainBuf); err != nil {
+					break
+				}
+			}
+			if allocs != 0 {
+				t.Fatalf("handleUDP allocated %.2f objects/packet on steady-state *net.UDPConn, want 0", allocs)
+			}
+		}
 	}
 }

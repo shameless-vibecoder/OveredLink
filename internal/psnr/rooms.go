@@ -3,7 +3,6 @@ package psnr
 
 import (
 	"crypto/rand"
-	"net"
 	"sort"
 	"strings"
 	"time"
@@ -76,18 +75,30 @@ func (s *Server) hello(c *client, p []byte) uint32 {
 // RFC 2544 non-Internet benchmark range (198.18.0.0/15): never routed on the public
 // Internet and not flagged as a LAN/local address by ps3recomp's ps3_net_ip_local().
 func synthetic(id uint32) []byte { return []byte{198, 18, byte(id >> 8), byte(id)} }
-func (s *Server) endpointIP(c *client) []byte {
+func (s *Server) writeEndpointIP(dst []byte, c *client) {
 	if s.cfg.RelayOnly {
-		return synthetic(c.id)
+		dst[0] = 198
+		dst[1] = 18
+		dst[2] = byte(c.id >> 8)
+		dst[3] = byte(c.id)
+		return
 	}
 	if c.udp != nil {
-		return c.udp.IP.To4()
+		if ip4 := c.udp.IP.To4(); ip4 != nil {
+			copy(dst[:4], ip4)
+			return
+		}
 	}
-	ip := c.ip.To4()
-	if ip == nil {
-		return net.IPv4zero.To4()
+	if ip4 := c.ip.To4(); ip4 != nil {
+		copy(dst[:4], ip4)
+		return
 	}
-	return ip
+	clear(dst[:4])
+}
+func (s *Server) endpointIP(c *client) []byte {
+	var ip [4]byte
+	s.writeEndpointIP(ip[:], c)
+	return ip[:]
 }
 func (s *Server) endpointPort(c *client) uint16 {
 	if s.cfg.RelayOnly {
@@ -188,6 +199,15 @@ func (s *Server) remove(c *client, r *room) {
 	delete(c.rooms, r.id)
 	delete(r.members, mid)
 	delete(r.data, mid)
+	if r.memberTeam != nil {
+		delete(r.memberTeam, mid)
+	}
+	if r.memberGroup != nil {
+		delete(r.memberGroup, mid)
+	}
+	if r.memberFlags != nil {
+		delete(r.memberFlags, mid)
+	}
 	if len(r.members) == 0 {
 		delete(s.rooms, r.id)
 	} else {
@@ -255,6 +275,130 @@ func roomBudget(r *room, ext, in, member []byte) bool {
 		n += len(d)
 	}
 	return n <= 65531
+}
+
+type rawAttrEntry struct {
+	id  uint16
+	raw []byte
+}
+
+func splitAttrEntries(b []byte) ([]rawAttrEntry, bool) {
+	d := dec{b: b}
+	var out []rawAttrEntry
+	for len(d.b) > 0 && !d.bad {
+		start := d.b
+		id := d.n16()
+		kind := d.b8()
+		if kind == 0 {
+			d.n32()
+		} else if kind == 1 {
+			d.blob()
+		} else {
+			return nil, false
+		}
+		if d.bad {
+			return nil, false
+		}
+		consumed := len(start) - len(d.b)
+		out = append(out, rawAttrEntry{id: id, raw: start[:consumed]})
+		if len(out) > 64 {
+			return nil, false
+		}
+	}
+	if !d.done() {
+		return nil, false
+	}
+	return out, true
+}
+
+func mergeMemberAttrs(existing, incoming []byte) ([]byte, bool) {
+	inEntries, ok := splitAttrEntries(incoming)
+	if !ok {
+		return nil, false
+	}
+	if len(inEntries) == 0 {
+		return append([]byte(nil), existing...), true
+	}
+	curEntries, ok := splitAttrEntries(existing)
+	if !ok {
+		curEntries = nil
+	}
+	idxByID := make(map[uint16]int, len(curEntries)+len(inEntries))
+	for i, e := range curEntries {
+		idxByID[e.id] = i
+	}
+	for _, e := range inEntries {
+		if idx, found := idxByID[e.id]; found {
+			curEntries[idx] = e
+		} else {
+			if len(curEntries) >= 64 {
+				return nil, false
+			}
+			idxByID[e.id] = len(curEntries)
+			curEntries = append(curEntries, e)
+		}
+	}
+	total := 0
+	for _, e := range curEntries {
+		total += len(e.raw)
+	}
+	merged := make([]byte, 0, total)
+	for _, e := range curEntries {
+		merged = append(merged, e.raw...)
+	}
+	return merged, true
+}
+
+func parseSetMemberDataPayload(rem []byte, _ uint16, prevTeam, prevGroup byte, prevFlags uint32) (newTeam, newGroup byte, newFlags uint32, attrs []byte, ok bool) {
+	// 1. Primary canonical PSNR form (matching JoinRoom 0x12): room:u64 | data:blob.
+	if len(rem) >= 2 && int(u16(rem[:2])) == len(rem)-2 && validAttrs(rem[2:]) {
+		return prevTeam, prevGroup, prevFlags, rem[2:], true
+	}
+	checkTrailingBlob := func(hdrLen int) ([]byte, bool) {
+		if len(rem) < hdrLen+2 {
+			return nil, false
+		}
+		dl := int(u16(rem[hdrLen : hdrLen+2]))
+		if hdrLen+2+dl != len(rem) {
+			return nil, false
+		}
+		data := rem[hdrLen+2:]
+		if !validAttrs(data) {
+			return nil, false
+		}
+		return data, true
+	}
+	// 2. Explicit tagged extended header (0xFE cannot collide with canonical 2-byte blob lengths <= 4096):
+	//    0xFE | mask:u8 (bit0=team, bit1=group [including explicit 0 clear], bit2=flags) |
+	//    team:u8 | group_id:u8 | flag_filter:u32 | flag_attr:u32 | data:blob.
+	if len(rem) >= 14 && rem[0] == 0xFE {
+		if data, ok := checkTrailingBlob(12); ok {
+			mask := rem[1]
+			if mask&^0x07 != 0 {
+				return 0, 0, 0, nil, false
+			}
+			t, g, f := prevTeam, prevGroup, prevFlags
+			if mask&0x01 != 0 {
+				t = rem[2]
+			}
+			if mask&0x02 != 0 {
+				g = rem[3]
+			}
+			if mask&0x04 != 0 {
+				filter, attr := u32(rem[4:8]), u32(rem[8:12])
+				f = (prevFlags &^ filter) | (attr & filter)
+			}
+			return t, g, f, data, true
+		}
+	}
+	// 3. Extended metadata header: team:u8 (<= 16) | flag_filter:u32 | flag_attr:u32 | data:blob.
+	if len(rem) >= 11 && rem[0] <= 16 {
+		if data, ok := checkTrailingBlob(9); ok {
+			filter, attr := u32(rem[1:5]), u32(rem[5:9])
+			return rem[0], prevGroup, (prevFlags &^ filter) | (attr & filter), data, true
+		}
+	}
+	return 0, 0, 0, nil, false
 }
 func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 	fail := func(n uint32) { s.send(c, Error, req, code(n)) }
@@ -357,7 +501,7 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 			return
 		}
 		s.joined(c, r, data, req)
-	case LeaveRoom, SetRoomData, RoomMessage, KickMember:
+	case LeaveRoom, SetRoomData, SetMemberData, RoomMessage, KickMember:
 		id := d.n64()
 		if d.bad {
 			fail(EBadRequest)
@@ -407,6 +551,73 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 				r.flags = u32(data)
 			}
 			s.broadcast(r, RoomData, p, c)
+		case SetMemberData:
+			var prevTeam, prevGroup byte
+			var prevFlags uint32
+			if r.memberTeam != nil {
+				prevTeam = r.memberTeam[mid]
+			}
+			if r.memberGroup != nil {
+				prevGroup = r.memberGroup[mid]
+			}
+			if r.memberFlags != nil {
+				prevFlags = r.memberFlags[mid]
+			}
+			newTeam, newGroup, newFlags, incomingAttrs, ok := parseSetMemberDataPayload(d.b, mid, prevTeam, prevGroup, prevFlags)
+			if !ok {
+				fail(EBadRequest)
+				return
+			}
+			mergedAttrs, ok := mergeMemberAttrs(r.data[mid], incomingAttrs)
+			if !ok {
+				fail(EBadRequest)
+				return
+			}
+			n := 22 + len(r.ext) + len(r.in) + 31*int(r.max) + len(mergedAttrs)
+			for k, existing := range r.data {
+				if k != mid {
+					n += len(existing)
+				}
+			}
+			if n > 65531 || 23+len(mergedAttrs) > 65535 {
+				fail(ELimit)
+				return
+			}
+			r.data[mid] = mergedAttrs
+			if newTeam != 0 || r.memberTeam != nil {
+				if r.memberTeam == nil {
+					r.memberTeam = make(map[uint16]byte)
+				}
+				r.memberTeam[mid] = newTeam
+			}
+			if newGroup != 0 || r.memberGroup != nil {
+				if r.memberGroup == nil {
+					r.memberGroup = make(map[uint16]byte)
+				}
+				r.memberGroup[mid] = newGroup
+			}
+			if newFlags != 0 || r.memberFlags != nil {
+				if r.memberFlags == nil {
+					r.memberFlags = make(map[uint16]uint32)
+				}
+				r.memberFlags[mid] = newFlags
+			}
+			pushAttrs := mergedAttrs
+			if len(incomingAttrs) == 0 {
+				pushAttrs = nil
+			}
+			// PSNR_MEMBER_DATA (0xA9): room:u64 | mid:u16 | team:u8 | prev_team:u8 | group_id:u8 |
+			//                          flag_attr:u32 | prev_flag_attr:u32 | data_len:u16 | attrs
+			var push enc
+			push.n64(r.id)
+			push.n16(mid)
+			push.b(newTeam)
+			push.b(prevTeam)
+			push.b(newGroup)
+			push.n32(newFlags)
+			push.n32(prevFlags)
+			push.blob(pushAttrs)
+			s.broadcast(r, MemberData, push, nil)
 		case RoomMessage:
 			to := d.n16()
 			data := d.blob()

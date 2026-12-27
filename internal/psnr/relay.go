@@ -7,8 +7,35 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"net/netip"
 	"time"
 )
+
+const (
+	maxStreamsPerUser = 20
+	maxStreamsGlobal  = 512
+)
+
+func udpAddrPort(a *net.UDPAddr) (netip.AddrPort, bool) {
+	if a == nil {
+		return netip.AddrPort{}, false
+	}
+	if ip4 := a.IP.To4(); ip4 != nil {
+		return netip.AddrPortFrom(netip.AddrFrom4([4]byte{ip4[0], ip4[1], ip4[2], ip4[3]}), uint16(a.Port)), true
+	}
+	ap := a.AddrPort()
+	return ap, ap.IsValid()
+}
+
+func writeUDPAddrPort(conn packetConn, b []byte, ap netip.AddrPort) (int, error) {
+	if uc, ok := conn.(*net.UDPConn); ok {
+		return uc.WriteToUDPAddrPort(b, ap)
+	}
+	// Copy before interface dispatch on in-memory test transports so caller stack buffers never escape.
+	cp := make([]byte, len(b))
+	copy(cp, b)
+	return conn.WriteToUDP(cp, net.UDPAddrFromAddrPort(ap))
+}
 
 func (s *Server) udpLoop() {
 	defer s.wg.Done()
@@ -25,53 +52,91 @@ func (s *Server) udpLoop() {
 			s.handleOVRL(buf[:n], addr)
 			continue
 		}
-		if n < 13 || !bytes.Equal(buf[:4], []byte("PSNR")) {
-			continue
-		}
-		p := buf[:n]
-		k := s.key(addr.IP)
-		s.mu.Lock()
-		// Authenticate (id, token, same IP key as TCP) BEFORE accounting rate limits
-		// so spoofed-source UDP never allocates s.limits entries or crowds out TCP accept.
-		c := s.users[u32(p[5:])]
-		if c == nil || c.token != u32(p[9:]) || k != c.key {
-			s.mu.Unlock()
-			continue
-		}
-		if !s.allow(k, 'u') {
-			s.mu.Unlock()
-			continue
-		}
-		switch p[4] {
-		case 1:
-			if n == 17 {
-				c.udp = addr
-				var e enc
-				e.raw([]byte("PSNR"))
-				e.b(0x81)
-				e.raw(s.endpointIP(c))
-				e.n16(s.endpointPort(c))
-				s.udp.WriteToUDP(e, addr)
-			}
-		case 3:
-			if n >= 17 {
-				// Authenticated (id, token, same IP key as TCP): learn or refresh the UDP
-				// source endpoint so initial handshakes before PROBE and NAT rebinds work.
-				if c.udp == nil || c.udp.String() != addr.String() {
-					c.udp = addr
-				}
-				to := s.users[u32(p[13:])]
-				if s.shared(c, to) != 0 && to.udp != nil {
-					var e enc
-					e.raw([]byte("PSNR"))
-					e.b(3)
-					e.n32(c.id)
-					e.raw(p[17:])
-					s.udp.WriteToUDP(e, to.udp)
-				}
-			}
-		}
+		s.handleUDP(buf[:n], addr)
+	}
+}
+
+func (s *Server) handleUDP(p []byte, addr *net.UDPAddr) {
+	n := len(p)
+	if n < 13 || n > 1500 || addr == nil || !bytes.Equal(p[:4], []byte("PSNR")) {
+		return
+	}
+	now := time.Now()
+
+	var out [1509]byte
+	outLen := 0
+	isRelay := false
+	var dstAP netip.AddrPort
+	var udpConn packetConn
+
+	s.mu.Lock()
+	if s.closing || s.udp == nil {
 		s.mu.Unlock()
+		return
+	}
+	udpConn = s.udp
+	// Authenticate (id, token, same IP key as TCP) BEFORE accounting rate limits
+	// so spoofed-source UDP never allocates s.limits entries or crowds out TCP accept.
+	c := s.users[u32(p[5:])]
+	if c == nil || c.token != u32(p[9:]) {
+		s.mu.Unlock()
+		return
+	}
+	k := c.key
+	if c.udp == nil || !c.udp.IP.Equal(addr.IP) {
+		if s.key(addr.IP) != k {
+			s.mu.Unlock()
+			return
+		}
+	}
+	isProbe := p[4] == 1 && n == 17
+	if (!isProbe && !c.allowUDP(now, n)) || !s.allow(k, 'u') {
+		s.mu.Unlock()
+		s.psnrUDPRateDrops.Add(1)
+		return
+	}
+	switch p[4] {
+	case 1:
+		if n == 17 {
+			if c.udp == nil || !sameOVRLUDPAddr(c.udp, addr) {
+				c.udp = cloneUDPAddr(addr)
+			}
+			if ap, ok := udpAddrPort(addr); ok {
+				copy(out[0:4], "PSNR")
+				out[4] = 0x81
+				s.writeEndpointIP(out[5:9], c)
+				binary.BigEndian.PutUint16(out[9:11], s.endpointPort(c))
+				outLen = 11
+				dstAP = ap
+			}
+		}
+	case 3:
+		if n >= 17 {
+			// Authenticated (id, token, same IP key as TCP): learn or refresh the UDP
+			// source endpoint so initial handshakes before PROBE and NAT rebinds work.
+			if c.udp == nil || !sameOVRLUDPAddr(c.udp, addr) {
+				c.udp = cloneUDPAddr(addr)
+			}
+			to := s.users[u32(p[13:])]
+			if s.shared(c, to) != 0 && to.udp != nil {
+				if ap, ok := udpAddrPort(to.udp); ok {
+					copy(out[0:4], "PSNR")
+					out[4] = 3
+					binary.BigEndian.PutUint32(out[5:9], c.id)
+					payloadLen := copy(out[9:], p[17:])
+					outLen = 9 + payloadLen
+					dstAP = ap
+					isRelay = true
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	if outLen > 0 {
+		if _, err := writeUDPAddrPort(udpConn, out[:outLen], dstAP); err == nil && isRelay {
+			s.psnrUDPPacketsRelayed.Add(1)
+		}
 	}
 }
 func (s *Server) streamLeg(c net.Conn, k [32]byte, t byte, req uint32, p []byte) {
@@ -120,7 +185,7 @@ func (s *Server) streamLeg(c net.Conn, k [32]byte, t byte, req uint32, p []byte)
 			count++
 		}
 	}
-	if count >= 8 || len(s.streams) >= 128 {
+	if count >= maxStreamsPerUser || len(s.streams) >= maxStreamsGlobal {
 		s.mu.Unlock()
 		fail(ELimit)
 		return

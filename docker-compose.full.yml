@@ -68,6 +68,8 @@ services:
         condition: service_started
       rpcn-init:
         condition: service_completed_successfully
+    environment:
+      OVEREDLINK_UDP_PER_SECOND: ${OVEREDLINK_UDP_PER_SECOND:-6000}
     volumes:
       # Only what overedlink needs from RPCN: the public ticket key (read-only) and the
       # account database folder (admin tools and snapshots). Never the private keys.

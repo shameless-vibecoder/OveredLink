@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -24,6 +26,11 @@ func main() {
 }
 func run() error {
 	cfg := psnr.DefaultConfig()
+	if rawUDP := strings.TrimSpace(os.Getenv("OVEREDLINK_UDP_PER_SECOND")); rawUDP != "" {
+		if n, err := strconv.Atoi(rawUDP); err == nil && n > 0 {
+			cfg.UDPPacketsPerSecond = n
+		}
+	}
 	addr := flag.String("listen", ":36100", "TCP and UDP listen address")
 	httpAddr := flag.String("http", "127.0.0.1:36101", "HTTP listen address (empty disables)")
 	cert := flag.String("tls-cert", "", "PEM certificate")

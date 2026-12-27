@@ -128,6 +128,7 @@ func TestPreM4OVRLPerRoomOpGenAndUDPGenFreshness(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.udp = &testPreM4PacketConn{}
+	srv.ovrl.udp = srv.udp
 
 	now := time.Now()
 	oldAddr := &net.UDPAddr{IP: net.ParseIP("198.51.100.10"), Port: 40001}
@@ -168,17 +169,17 @@ func TestPreM4OVRLPerRoomOpGenAndUDPGenFreshness(t *testing.T) {
 	// While Room 2002 verify is in flight:
 	// 1) Leave unrelated Room 1001 (must NOT cancel Room 2002's JOIN!)
 	// 2) Roam UDP endpoint to newAddr (slow verify must NOT revert ses.udp to oldAddr!)
-	srv.mu.Lock()
+	srv.ovrl.mu.Lock()
 	ses.bumpRoomGen(1001)
 	delete(ses.rooms, 1001)
 	ses.updateUDP(newAddr)
-	srv.mu.Unlock()
+	srv.ovrl.mu.Unlock()
 
 	close(allowCh)
 	<-done
 
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
+	srv.ovrl.mu.Lock()
+	defer srv.ovrl.mu.Unlock()
 	if _, joined := ses.rooms[2002]; !joined {
 		t.Fatal("leaving unrelated Room 1001 cancelled in-flight JOIN for Room 2002")
 	}

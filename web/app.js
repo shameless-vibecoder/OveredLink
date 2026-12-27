@@ -213,7 +213,9 @@ bindChoice('guide', guide => {
 
 /* Diagnostics contain only explicit aggregate fields, never raw responses or UA. */
 let diagnosticTelemetry = { statsReachable: null, worldReachable: null, worldOnline: null,
-  independentPilots: null, rpcnPilots: null, worldPilots: null, rooms: null, stale: true, telemetryLost: true };
+  independentPilots: null, rpcnPilots: null, worldPilots: null, rooms: null,
+  ovrlPacketsRelayed: null, ovrlRateDrops: null, psnrUdpPacketsRelayed: null, psnrUdpRateDrops: null,
+  stale: true, telemetryLost: true };
 const safeCount = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
 function safeDiagnosticSnapshot() {
   const ua = navigator.userAgent || '';
@@ -2307,6 +2309,10 @@ async function refresh() {
       rpcnPilots: rStats.status === 'fulfilled' && rStats.value.rpcn ? safeCount(rStats.value.rpcn.online_pilots) : null,
       worldPilots: rWorld.status === 'fulfilled' ? safeCount(rWorld.value.online_pilots) : null,
       rooms: rStats.status === 'fulfilled' ? safeCount(rStats.value.open_rooms) : null,
+      ovrlPacketsRelayed: rStats.status === 'fulfilled' ? safeCount(rStats.value.ovrl_packets_relayed) : null,
+      ovrlRateDrops: rStats.status === 'fulfilled' ? safeCount(rStats.value.ovrl_rate_drops) : null,
+      psnrUdpPacketsRelayed: rStats.status === 'fulfilled' ? safeCount(rStats.value.psnr_udp_packets_relayed) : null,
+      psnrUdpRateDrops: rStats.status === 'fulfilled' ? safeCount(rStats.value.psnr_udp_rate_drops) : null,
       stale: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !!lastSyncAt,
       telemetryLost: (rMap.status !== 'fulfilled' || rStats.status !== 'fulfilled') && !lastSyncAt
     };

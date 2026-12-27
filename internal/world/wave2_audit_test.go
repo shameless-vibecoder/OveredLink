@@ -169,12 +169,99 @@ func TestWave2AuditRPC1008RequiresJoinRequestAnd1089BlocksStrangerMutation(t *te
 		t.Fatalf("RPC 1089 mutated unrelated Victim Au from 10000 to %d", vInfo.F11)
 	}
 
-	// Immediate second distinct 1089 must be rejected by MinNormalBattleInterval.
+	// Immediate second distinct 1089 clear (F3=1) must be rejected by MinNormalBattleInterval.
 	if st2, _ := callRPCTest(t, srv, "Leader", 1089, RegisterBattleNormalResult{
 		F1: uLeader.F1,
 		F2: BattleNormalInfo{F1: 2, F2: 2, F3: 1, F6: 100000, F10: []BattleNormalInfoPerPlayer{{F1: uLeader.F1}}},
 	}); st2 == 0 {
 		t.Fatal("expected rapid repeat RPC 1089 within MinNormalBattleInterval to be rejected")
+	}
+}
+
+func TestAbortedNormalSortieSkipsMinNormalBattleInterval(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		GateAddr:                "127.0.0.1:0",
+		GameAddr:                "127.0.0.1:0",
+		AdvertiseIPv4:           "127.0.0.1",
+		PrivateKey:              key,
+		MinNormalBattleInterval: 15 * time.Second,
+		AllowUnverifiedTickets:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	var u UserInfo
+	_, ub := callRPCTest(t, srv, "FastRetry", 1006, CreateTeam{F3: []byte("Speed"), F4: []byte("SPD")})
+	_ = UnmarshalProto(ub, &u)
+	_, _ = callRPCTest(t, srv, "FastRetry", 1145, RequestSyncMoney{F1: u.F1, F2: 1, F3: 100000, F4: 0})
+
+	// 1. Aborted/failed Order mission #1 (F3=2) and #2 (F3=0) within <15s succeed without tripping rpcError,
+	// and never grant spoofed gross payout on non-cleared sorties.
+	if st, _ := callRPCTest(t, srv, "FastRetry", 1089, RegisterBattleNormalResult{
+		F1: u.F1,
+		F2: BattleNormalInfo{
+			F1: 1, F2: 1, F3: 2, F6: 50000,
+			F10: []BattleNormalInfoPerPlayer{{F1: u.F1, F2: 1000, F3: 500}},
+		},
+	}); st != 0 {
+		t.Fatalf("aborted sortie #1 failed with st=%d", st)
+	}
+	if st, _ := callRPCTest(t, srv, "FastRetry", 1089, RegisterBattleNormalResult{
+		F1: u.F1,
+		F2: BattleNormalInfo{
+			F1: 2, F2: 2, F3: 0, F6: 0,
+			F10: []BattleNormalInfoPerPlayer{{F1: u.F1, F2: 500, F3: 500}},
+		},
+	}); st != 0 {
+		t.Fatalf("rapid aborted sortie #2 failed with st=%d", st)
+	}
+
+	// 2. Fast PC SSD + 120 FPS menu retry that CLEARS (F3=1) immediately after an abort must NOT trip rpcError!
+	if st, _ := callRPCTest(t, srv, "FastRetry", 1089, RegisterBattleNormalResult{
+		F1: u.F1,
+		F2: BattleNormalInfo{
+			F1: 3, F2: 3, F3: 1, F6: 25000,
+			F10: []BattleNormalInfoPerPlayer{{F1: u.F1, F2: 1000, F3: 1500}},
+		},
+	}); st != 0 {
+		t.Fatalf("cleared retry after aborted sortie tripped MinNormalBattleInterval: st=%d", st)
+	}
+
+	// 3. Aborting the next mission immediately after a cleared mission ALSO must NOT trip rpcError!
+	if st, _ := callRPCTest(t, srv, "FastRetry", 1089, RegisterBattleNormalResult{
+		F1: u.F1,
+		F2: BattleNormalInfo{
+			F1: 4, F2: 4, F3: 2, F6: 0,
+			F10: []BattleNormalInfoPerPlayer{{F1: u.F1, F2: 500, F3: 0}},
+		},
+	}); st != 0 {
+		t.Fatalf("aborted sortie right after cleared sortie tripped MinNormalBattleInterval: st=%d", st)
+	}
+
+	// 4. Attempting a SECOND cleared sortie (F3=1) within 15s of the first clear MUST still be rejected
+	// (confirming the intermediate abort did not reset or bypass the 15s clear cooldown).
+	if st, _ := callRPCTest(t, srv, "FastRetry", 1089, RegisterBattleNormalResult{
+		F1: u.F1,
+		F2: BattleNormalInfo{
+			F1: 5, F2: 5, F3: 1, F6: 25000,
+			F10: []BattleNormalInfoPerPlayer{{F1: u.F1}},
+		},
+	}); st == 0 {
+		t.Fatal("expected second cleared sortie within 15s MinNormalBattleInterval to be rejected")
+	}
+
+	// Verify final player Au: 100,000 - 1,500 - 1,000 + (25,000 - 2,500) - 500 = 119,500.
+	_, uib := callRPCTest(t, srv, "FastRetry", 1002, GetUserInfoByPlayerID{F1: u.F1})
+	var gotUI UserInfo
+	_ = UnmarshalProto(uib, &gotUI)
+	if gotUI.F11 != 119500 {
+		t.Fatalf("player Au = %d, want 119500", gotUI.F11)
 	}
 }
 

@@ -389,3 +389,201 @@ func TestMultiTitleLeaderboardsEndpoint(t *testing.T) {
 		t.Fatalf("acvd board 1 mismatch: %+v", s)
 	}
 }
+
+func TestOVRL10Player120HzMeshBurstAndKeepaliveExemption(t *testing.T) {
+	verifier := func(ticket, nonce []byte) (string, bool) {
+		if len(ticket) < 4+1+16 || !bytes.Equal(ticket[:4], []byte("TKT:")) {
+			return "", false
+		}
+		if !bytes.Equal(ticket[len(ticket)-16:], nonce) {
+			return "", false
+		}
+		id := string(ticket[4 : len(ticket)-17])
+		if ticket[len(ticket)-17] != ':' || id == "" {
+			return "", false
+		}
+		return id, true
+	}
+	makeTicket := func(npid string, nonce [16]byte) []byte {
+		var b []byte
+		b = append(b, []byte("TKT:"+npid+":")...)
+		b = append(b, nonce[:]...)
+		return b
+	}
+
+	srv, srvAddr := startOVRLTestServer(t, verifier)
+
+	const (
+		numPeers  = 10 // 4v4 + 2 Operators
+		numFrames = 120
+		roomID    = uint64(42120)
+		wantPerRx = (numPeers - 1) * numFrames
+		wantTotal = numPeers * wantPerRx // 10,800 relayed packets
+	)
+
+	names := [numPeers]string{
+		"AlphaOne", "AlphaTwo", "AlphaThree", "AlphaFour", "AlphaOper",
+		"BravoOne", "BravoTwo", "BravoThree", "BravoFour", "BravoOper",
+	}
+	conns := make([]*net.UDPConn, numPeers)
+	tokens := make([]uint64, numPeers)
+
+	for i := 0; i < numPeers; i++ {
+		c := dialOVRLUDP(t, srvAddr)
+		_ = c.SetReadBuffer(4 << 20)
+		_ = c.SetWriteBuffer(4 << 20)
+		conns[i] = c
+
+		var nonce [16]byte
+		copy(nonce[:5], "OVRL1")
+		nonce[5] = byte(i + 1)
+		if _, err := c.Write(buildOVRLReg(roomID, nonce, makeTicket(names[i], nonce))); err != nil {
+			t.Fatalf("REG write peer %d: %v", i, err)
+		}
+		ack, ok := readUDP(t, c, 2*time.Second)
+		if !ok || len(ack) != ovrlRegAckLen || ack[5] != ovrlTypeRegAck {
+			t.Fatalf("REG_ACK failed for peer %d (%s)", i, names[i])
+		}
+		tokens[i] = binary.BigEndian.Uint64(ack[6:14])
+	}
+
+	rxDataCounts := make([]int, numPeers)
+	bindAckChs := make([]chan []byte, numPeers)
+	var rxWG sync.WaitGroup
+	rxWG.Add(numPeers)
+
+	for i := 0; i < numPeers; i++ {
+		bindAckChs[i] = make(chan []byte, 16)
+		go func(idx int, c *net.UDPConn, bindCh chan<- []byte) {
+			defer rxWG.Done()
+			buf := make([]byte, 2048)
+			for rxDataCounts[idx] < wantPerRx {
+				_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
+				n, err := c.Read(buf)
+				if err != nil {
+					return
+				}
+				if n >= 6 && string(buf[:4]) == "OVRL" {
+					switch buf[5] {
+					case ovrlTypeData:
+						rxDataCounts[idx]++
+					case ovrlTypeBindAck:
+						cp := append([]byte(nil), buf[:n]...)
+						select {
+						case bindCh <- cp:
+						default:
+						}
+					}
+				}
+			}
+		}(i, conns[i], bindAckChs[i])
+	}
+
+	burstStart := time.Now()
+	var txWG sync.WaitGroup
+	txWG.Add(numPeers)
+	for i := 0; i < numPeers; i++ {
+		go func(src int) {
+			defer txWG.Done()
+			var payload [48]byte
+			copy(payload[:8], "ACV120HZ")
+			payload[8] = byte(src)
+			for frameIdx := 0; frameIdx < numFrames; frameIdx++ {
+				binary.BigEndian.PutUint32(payload[12:16], uint32(frameIdx))
+				for dst := 0; dst < numPeers; dst++ {
+					if dst == src {
+						continue
+					}
+					pkt := buildOVRLData(tokens[src], roomID, names[dst], payload[:])
+					if _, err := conns[src].Write(pkt); err != nil {
+						t.Errorf("peer %d write frame %d -> %d: %v", src, frameIdx, dst, err)
+						return
+					}
+				}
+				if frameIdx == numFrames/2 {
+					// Mid-burst OVRL BIND(KEEPALIVE) must succeed without being dropped.
+					_, _ = conns[src].Write(buildOVRLBind(tokens[src], ovrlBindKeepalive, 0))
+				}
+				// Pace 120 frames at ~3ms/frame (~360ms total, well inside a single 1s rate window)
+				// so instantaneous 10-peer frame bursts stay below Linux net.core.rmem_max (208 KiB) under -race.
+				time.Sleep(3 * time.Millisecond)
+			}
+		}(i)
+	}
+
+	txWG.Wait()
+	rxWG.Wait()
+	burstElapsed := time.Since(burstStart)
+
+	totalReceived := 0
+	for i, got := range rxDataCounts {
+		totalReceived += got
+		if got != wantPerRx {
+			t.Errorf("peer %d (%s) received %d/%d packets", i, names[i], got, wantPerRx)
+		}
+	}
+	if totalReceived != wantTotal {
+		t.Fatalf("10-player 120 Hz mesh received %d/%d packets (elapsed %v)", totalReceived, wantTotal, burstElapsed)
+	}
+
+	// Verify all 10 mid-burst BIND(KEEPALIVE) ACKs arrived.
+	for i := 0; i < numPeers; i++ {
+		select {
+		case ack := <-bindAckChs[i]:
+			if len(ack) != ovrlBindLen || ack[14] != ovrlBindKeepalive {
+				t.Fatalf("peer %d bad mid-burst BIND_ACK: %x", i, ack)
+			}
+		default:
+			if ack, ok := readUDP(t, conns[i], time.Second); !ok || len(ack) != ovrlBindLen || ack[5] != ovrlTypeBindAck {
+				t.Fatalf("peer %d missing mid-burst BIND(KEEPALIVE) ACK (ok=%v len=%d)", i, ok, len(ack))
+			}
+		}
+	}
+
+	// Check /api/stats telemetry counters after the 10,800-packet burst.
+	h := srv.Handler()
+	recStats := httptest.NewRecorder()
+	reqStats := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	reqStats.RemoteAddr = "127.0.0.1:12345"
+	h.ServeHTTP(recStats, reqStats)
+	if recStats.Code != http.StatusOK {
+		t.Fatalf("GET /api/stats status=%d", recStats.Code)
+	}
+	var st stats
+	if err := json.Unmarshal(recStats.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode /api/stats: %v", err)
+	}
+	if st.OVRLPacketsRelayed != wantTotal || st.OVRLRateDrops != 0 {
+		t.Fatalf("/api/stats OVRL telemetry = relayed:%d drops:%d, want relayed:%d drops:0",
+			st.OVRLPacketsRelayed, st.OVRLRateDrops, wantTotal)
+	}
+
+	// Now intentionally saturate peer 0's DATA traffic limiter past ovrlMaxPktsPerSecSes (3000 pps)
+	// and prove OVRL BIND(KEEPALIVE) and BIND(JOIN) STILL succeed under 100% data limiter saturation!
+	satPayload := []byte("saturate-data-limiter")
+	for k := 0; k < ovrlMaxPktsPerSecSes+50; k++ {
+		_, _ = conns[0].Write(buildOVRLData(tokens[0], roomID, names[1], satPayload))
+	}
+	// Drain any relayed packets on peer 1 briefly; verify ovrl_rate_drops incremented.
+	deadline := time.Now().Add(80 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, ok := readUDP(t, conns[1], 10*time.Millisecond); !ok {
+			break
+		}
+	}
+	if srv.ovrlRateDrops.Load() == 0 {
+		t.Fatal("expected ovrl_rate_drops > 0 after exceeding ovrlMaxPktsPerSecSes")
+	}
+
+	// Send BIND(KEEPALIVE) + BIND(JOIN) on the saturated peer 0 session -> MUST succeed immediately!
+	_, _ = conns[0].Write(buildOVRLBind(tokens[0], ovrlBindKeepalive, 0))
+	kaAck, ok := readUDP(t, conns[0], time.Second)
+	if !ok || len(kaAck) != ovrlBindLen || kaAck[5] != ovrlTypeBindAck || kaAck[14] != ovrlBindKeepalive {
+		t.Fatalf("OVRL BIND(KEEPALIVE) dropped under data traffic saturation: ok=%v ack=%x", ok, kaAck)
+	}
+	_, _ = conns[0].Write(buildOVRLBind(tokens[0], ovrlBindJoin, roomID+1))
+	joinAck, ok := readUDP(t, conns[0], time.Second)
+	if !ok || len(joinAck) != ovrlBindLen || joinAck[5] != ovrlTypeBindAck || joinAck[14] != ovrlBindJoin {
+		t.Fatalf("OVRL BIND(JOIN) dropped under data traffic saturation: ok=%v ack=%x", ok, joinAck)
+	}
+}

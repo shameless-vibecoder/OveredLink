@@ -10,6 +10,7 @@ services:
       - -server-name=${SERVER_NAME:-OveredLink}
       - -relay-only=${RELAY_ONLY:-true}
       - -independent=${INDEPENDENT:-true}
+      - -udp-per-second=${OVEREDLINK_UDP_PER_SECOND:-6000}
       - -world=${WORLD_ENABLE:-false}
       - -world-gate=${WORLD_LISTEN_GATE:-0.0.0.0:50017}
       - -world-game=${WORLD_LISTEN_GAME:-0.0.0.0:50018}
@@ -66,6 +67,7 @@ services:
     environment:
       GOMEMLIMIT: 128MiB
       GOGC: "50"
+      OVEREDLINK_UDP_PER_SECOND: ${OVEREDLINK_UDP_PER_SECOND:-6000}
 
   caddy:
     image: caddy:2-alpine

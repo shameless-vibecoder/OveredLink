@@ -60,9 +60,9 @@ const (
 	maxSessionsPerIdentity   = 2
 	maxPlayers               = 4096
 	maxTeams                 = 1024
-	maxUDPPacketsPerSecSess  = 200
+	maxUDPPacketsPerSecSess  = 600
 	maxBadCWCPerSecSess      = 100
-	maxRPCsPerSecSession     = 120
+	maxRPCsPerSecSession     = 240
 	maxQueuedSessionRPCBytes = 2 << 20
 	maxBlobBytes             = 256 << 10
 	unboundSessionTTL        = 30 * time.Second
@@ -622,6 +622,8 @@ func (s *Server) Start() error {
 		s.mu.Unlock()
 		return fmt.Errorf("acvd game listen %s: %w", s.cfg.GameAddr, err)
 	}
+	_ = gameUDP.SetReadBuffer(2 << 20)
+	_ = gameUDP.SetWriteBuffer(2 << 20)
 	s.gateLn = gateLn
 	s.authLn = authLn
 	s.gameUDP = gameUDP

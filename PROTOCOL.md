@@ -25,6 +25,7 @@ return NO_HELLO. All room and board access is scoped to the HELLO title ID.
 | KICK_MEMBER `16` | room:u64, target_member:u16 | OK `93` |
 | QUERY_PRESENCE `17` | count:u8 (<=64), names:fixed[16][count] | PRESENCE_LIST `97`: count:u8, entries[count] (`name:fixed[16], status:u8 (0=offline,1=online,2=in_room,3=in_match), room:u64, cur:u8, max:u8`) |
 | SEND_INVITE `18` | target_name:fixed[16], room:u64, payload:blob (<=256) | OK `93` (pushes INVITE_RECEIVED `A8` to target if online) |
+| SET_MEMBER_DATA `19` | room:u64, member_data:blob (or extended member metadata + member_data:blob) | OK `93` (merges member attrs & broadcasts MEMBER_DATA `A9` to room members) |
 | RECORD_SCORE `20` | board:u32, order:u8 (0=higher, 1=lower), score:s64, comment:blob | SCORE_RECORDED `B0`: current_rank:u32 |
 | GET_RANKING `21` | board:u32, start:u32 (one-based), count:u16 | RANKING `B1` (below) |
 | GET_RANKING_BY_ID `22` | board:u32, count:u16, names:fixed[16][count] | RANKING `B1`, in requested-name order; missing entries have rank=0 |
@@ -70,6 +71,7 @@ empty rankings without persisting scores.
 | STREAM_OFFER `A6` | stream:u32, from_user:u32, vport:u16 |
 | ROUTE `A7` | room:u64, peer_user:u32, flags:u8 (bit0 stream relay, bit1 UDP relay) |
 | INVITE_RECEIVED `A8` | from_user:u32, from_name:fixed[16], room:u64, cur:u8, max:u8, payload:blob |
+| MEMBER_DATA `A9` | room:u64, member:u16, team:u8, prev_team:u8, group_id:u8, flag_attr:u32, prev_flag_attr:u32, member_data:blob |
 
 ROOM_DATA goes to other room members; ROOM_MSG goes to all members for broadcast,
 including the sender, or only the target for unicast. On joins ROUTE flags are

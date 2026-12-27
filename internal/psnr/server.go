@@ -74,36 +74,62 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{Name: "OveredV", RelayOnly: true, IdleTimeout: 90 * time.Second, MaxConnections: 512, ConnectionsPerIP: 32, RequestsPerSecond: 60, UDPPacketsPerSecond: 1200, MatchFlag: 0x40000001}
+	return Config{Name: "OveredV", RelayOnly: true, IdleTimeout: 90 * time.Second, MaxConnections: 512, ConnectionsPerIP: 32, RequestsPerSecond: 60, UDPPacketsPerSecond: 6000, MatchFlag: 0x40000001}
 }
 
+const (
+	psnrMaxUDPPktsPerSecClient  = 3000
+	psnrMaxUDPBytesPerSecClient = 2 << 20
+)
+
 type client struct {
-	conn        net.Conn
-	queued      atomic.Int64
-	key         [32]byte
-	stop        chan struct{}
-	out         chan []byte
-	id, token   uint32
-	title, name string
-	ip          net.IP
-	port        uint16
-	udp         *net.UDPAddr
-	bcastAt     time.Time
-	bcastBytes  int
-	inviteAt    time.Time
-	inviteCount int
-	region      location
-	rooms       map[uint64]uint16
+	conn         net.Conn
+	queued       atomic.Int64
+	key          [32]byte
+	stop         chan struct{}
+	out          chan []byte
+	id, token    uint32
+	title, name  string
+	ip           net.IP
+	port         uint16
+	udp          *net.UDPAddr
+	udpRateAt    time.Time
+	udpRatePkts  int
+	udpRateBytes int
+	bcastAt      time.Time
+	bcastBytes   int
+	inviteAt     time.Time
+	inviteCount  int
+	region       location
+	rooms        map[uint64]uint16
 }
+
+func (c *client) allowUDP(now time.Time, nbytes int) bool {
+	if c.udpRateAt.IsZero() || now.Sub(c.udpRateAt) >= time.Second {
+		c.udpRateAt = now
+		c.udpRatePkts = 0
+		c.udpRateBytes = 0
+	}
+	if c.udpRatePkts >= psnrMaxUDPPktsPerSecClient || c.udpRateBytes+nbytes > psnrMaxUDPBytesPerSecClient {
+		return false
+	}
+	c.udpRatePkts++
+	c.udpRateBytes += nbytes
+	return true
+}
+
 type room struct {
-	id      uint64
-	title   string
-	owner   uint16
-	max     byte
-	flags   uint32
-	ext, in []byte
-	members map[uint16]*client
-	data    map[uint16][]byte
+	id          uint64
+	title       string
+	owner       uint16
+	max         byte
+	flags       uint32
+	ext, in     []byte
+	members     map[uint16]*client
+	data        map[uint16][]byte
+	memberTeam  map[uint16]byte
+	memberGroup map[uint16]byte
+	memberFlags map[uint16]uint32
 }
 type bucket struct {
 	at             time.Time
@@ -123,50 +149,54 @@ type stream struct {
 	cancelOnce   sync.Once
 }
 type Server struct {
-	cfg              Config
-	mu               sync.Mutex
-	users            map[uint32]*client
-	rooms            map[uint64]*room
-	scores           map[string]*board
-	streams          map[uint32]*stream
-	sockets          map[net.Conn]bool
-	limits           map[[32]byte]*bucket
-	lastLimitSweep   time.Time
-	bannedNames      map[string]int64
-	eventLog         []AdminLogEntry
-	salt             [32]byte
-	geo              []geoBlock
-	geoLocs          []location
-	geoDisjoint      bool
-	rpcnMu           sync.Mutex
-	rpcnCached       *rpcnStats
-	rpcnCachedAt     time.Time
-	rpcnPeersCached  []net.IP
-	rpcnPeersAt      time.Time
-	rpcnScoresCached map[string]rpcnScoreCacheEntry
-	releaseMu        sync.Mutex
-	releaseCached    clientReleaseInfo
-	releaseCachedAt  time.Time
-	releaseFailedAt  time.Time
-	releaseWait      chan struct{}
-	rpcnWeb          *rpcnWebStore
-	ovrl             *ovrlState
-	trustedProxies   []*net.IPNet
-	httpMu           sync.Mutex
-	httpLimits       map[[32]byte]*bucket
-	lastHTTPSweep    time.Time
-	announcement     *Announcement
-	nextUser         uint32
-	nextRoom         uint64
-	nextStream       uint32
-	start            time.Time
-	listener         net.Listener
-	udp              packetConn
-	ovrlRegCh        chan ovrlRegJob
-	ovrlBindCh       chan ovrlRegJob
-	ovrlRegStop      chan struct{}
-	closing          bool
-	wg               sync.WaitGroup
+	cfg                   Config
+	mu                    sync.Mutex
+	users                 map[uint32]*client
+	rooms                 map[uint64]*room
+	scores                map[string]*board
+	streams               map[uint32]*stream
+	sockets               map[net.Conn]bool
+	limits                map[[32]byte]*bucket
+	lastLimitSweep        time.Time
+	bannedNames           map[string]int64
+	eventLog              []AdminLogEntry
+	salt                  [32]byte
+	geo                   []geoBlock
+	geoLocs               []location
+	geoDisjoint           bool
+	rpcnMu                sync.Mutex
+	rpcnCached            *rpcnStats
+	rpcnCachedAt          time.Time
+	rpcnPeersCached       []net.IP
+	rpcnPeersAt           time.Time
+	rpcnScoresCached      map[string]rpcnScoreCacheEntry
+	releaseMu             sync.Mutex
+	releaseCached         clientReleaseInfo
+	releaseCachedAt       time.Time
+	releaseFailedAt       time.Time
+	releaseWait           chan struct{}
+	rpcnWeb               *rpcnWebStore
+	ovrl                  *ovrlRelay
+	ovrlPacketsRelayed    atomic.Uint64
+	ovrlRateDrops         atomic.Uint64
+	psnrUDPPacketsRelayed atomic.Uint64
+	psnrUDPRateDrops      atomic.Uint64
+	trustedProxies        []*net.IPNet
+	httpMu                sync.Mutex
+	httpLimits            map[[32]byte]*bucket
+	lastHTTPSweep         time.Time
+	announcement          *Announcement
+	nextUser              uint32
+	nextRoom              uint64
+	nextStream            uint32
+	start                 time.Time
+	listener              net.Listener
+	udp                   packetConn
+	ovrlRegCh             chan ovrlRegJob
+	ovrlBindCh            chan ovrlRegJob
+	ovrlRegStop           chan struct{}
+	closing               bool
+	wg                    sync.WaitGroup
 }
 
 func New(cfg Config) (*Server, error) {
@@ -183,7 +213,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.RequestsPerSecond = 60
 	}
 	if cfg.UDPPacketsPerSecond <= 0 {
-		cfg.UDPPacketsPerSecond = 1200
+		cfg.UDPPacketsPerSecond = 6000
 	}
 	worlds := make(map[string]WorldEndpointHooks, len(cfg.Worlds)+1)
 	for rawTitle, h := range cfg.Worlds {
@@ -326,6 +356,8 @@ func (s *Server) Start(addr string) error {
 		l.Close()
 		return errors.New("UDP bind failed")
 	}
+	_ = u.SetReadBuffer(4 << 20)
+	_ = u.SetWriteBuffer(4 << 20)
 	return s.startTransports(l, u)
 }
 
@@ -352,6 +384,12 @@ func (s *Server) startTransports(l net.Listener, u packetConn) error {
 	regCh := s.ovrlRegCh
 	bindCh := s.ovrlBindCh
 	regStop := s.ovrlRegStop
+	s.ovrl.mu.Lock()
+	s.ovrl.closing = false
+	s.ovrl.udp = u
+	s.ovrl.regCh = regCh
+	s.ovrl.bindCh = bindCh
+	s.ovrl.mu.Unlock()
 	s.wg.Add(2 + ovrlRegWorkers + ovrlBindWorkers)
 	s.mu.Unlock()
 	go s.acceptLoop()
@@ -376,6 +414,9 @@ func (s *Server) Close() error {
 	s.mu.Lock()
 	wasClosing := s.closing
 	s.closing = true
+	s.ovrl.mu.Lock()
+	s.ovrl.closing = true
+	s.ovrl.mu.Unlock()
 	if s.listener != nil {
 		s.listener.Close()
 	}

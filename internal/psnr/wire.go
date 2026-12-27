@@ -19,6 +19,7 @@ const (
 	KickMember     byte   = 0x16
 	QueryPresence  byte   = 0x17
 	SendInvite     byte   = 0x18
+	SetMemberData  byte   = 0x19
 	RecordScore    byte   = 0x20
 	GetRanking     byte   = 0x21
 	GetRankingByID byte   = 0x22
@@ -39,6 +40,7 @@ const (
 	StreamOffer    byte   = 0xa6
 	Route          byte   = 0xa7
 	InviteReceived byte   = 0xa8
+	MemberData     byte   = 0xa9
 	ScoreRecorded  byte   = 0xb0
 	Ranking        byte   = 0xb1
 	EBadRequest    uint32 = 1

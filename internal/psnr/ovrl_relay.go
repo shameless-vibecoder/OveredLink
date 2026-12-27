@@ -12,8 +12,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -64,9 +66,10 @@ const (
 	ovrlMaxPendingBindsSes  = 2
 	ovrlUsedNonceMax        = 65536
 	ovrlUsedNonceTTL        = 11 * time.Minute
-	ovrlMaxPktsPerSecSes    = 600
-	ovrlMaxBytesPerSecSes   = 512 << 10
-	ovrlMaxBytesPerSecPair  = 256 << 10
+	ovrlMaxBindsPerSecSes   = 32
+	ovrlMaxPktsPerSecSes    = 3000
+	ovrlMaxBytesPerSecSes   = 2 << 20
+	ovrlMaxBytesPerSecPair  = 512 << 10
 	ovrlSessionTTL          = 5 * time.Minute
 	ovrlSweepInterval       = 15 * time.Second
 	ovrlRoomCacheTTL        = 30 * time.Second
@@ -123,6 +126,8 @@ type ovrlSession struct {
 	roomOpGen    map[uint64]uint64
 	pendingBinds int
 	lastSeen     time.Time
+	bindWindow   time.Time
+	bindPkts     int
 	rateWindow   time.Time
 	ratePkts     int
 	rateBytes    int
@@ -163,7 +168,12 @@ type ovrlRegBucket struct {
 	count       int
 }
 
-type ovrlState struct {
+type ovrlRelay struct {
+	mu              sync.Mutex
+	closing         bool
+	udp             packetConn
+	regCh           chan ovrlRegJob
+	bindCh          chan ovrlRegJob
 	sessions        map[uint64]*ovrlSession
 	byNPID          map[ovrlPilotKey]*ovrlSession
 	regLimits       map[[32]byte]*ovrlRegBucket
@@ -175,8 +185,10 @@ type ovrlState struct {
 	lastSweep       time.Time
 }
 
-func newOVRLState() *ovrlState {
-	return &ovrlState{
+type ovrlState = ovrlRelay
+
+func newOVRLState() *ovrlRelay {
+	return &ovrlRelay{
 		sessions:        make(map[uint64]*ovrlSession),
 		byNPID:          make(map[ovrlPilotKey]*ovrlSession),
 		regLimits:       make(map[[32]byte]*ovrlRegBucket),
@@ -184,6 +196,13 @@ func newOVRLState() *ovrlState {
 		roomMemberCache: make(map[ovrlMemberKey]time.Time),
 		roomNegCache:    make(map[ovrlMemberKey]time.Time),
 	}
+}
+
+func (s *Server) ovrlUDPConnLocked() packetConn {
+	if s.ovrl.udp != nil {
+		return s.ovrl.udp
+	}
+	return s.udp
 }
 
 func cleanOVRLComID(raw string) string {
@@ -501,6 +520,18 @@ func (ses *ovrlSession) allowRoam(addr *net.UDPAddr, _ time.Time) bool {
 	return ses.udp.IP.Equal(addr.IP)
 }
 
+func (ses *ovrlSession) allowBind(now time.Time) bool {
+	if ses.bindWindow.IsZero() || now.Sub(ses.bindWindow) >= time.Second {
+		ses.bindWindow = now
+		ses.bindPkts = 0
+	}
+	if ses.bindPkts >= ovrlMaxBindsPerSecSes {
+		return false
+	}
+	ses.bindPkts++
+	return true
+}
+
 func (ses *ovrlSession) allowTraffic(now time.Time, nbytes int, dstKey string) bool {
 	if ses.rateWindow.IsZero() || now.Sub(ses.rateWindow) >= time.Second {
 		ses.rateWindow = now
@@ -598,16 +629,16 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 	var udpConn packetConn
 	sendAck := false
 
-	s.mu.Lock()
+	s.ovrl.mu.Lock()
 	ses := s.ovrl.sessions[job.token]
 	if ses != nil && ses.pendingBinds > 0 {
 		ses.pendingBinds--
 	}
-	if s.closing || s.udp == nil {
-		s.mu.Unlock()
+	udpConn = s.ovrlUDPConnLocked()
+	if s.ovrl.closing || udpConn == nil {
+		s.ovrl.mu.Unlock()
 		return
 	}
-	udpConn = s.udp
 	if authoritative {
 		if allowed {
 			s.ovrl.cacheRoomMemberLocked(job.comID, job.roomID, job.npidKey, now)
@@ -616,17 +647,17 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 		}
 	}
 	if ses == nil || ses.npidKey != job.npidKey || ses.comID != job.comID {
-		s.mu.Unlock()
+		s.ovrl.mu.Unlock()
 		return
 	}
 	// If a LEAVE arrived for THIS room while verification was in flight, never resurrect it.
 	if ses.roomGen(job.roomID) != job.opGen {
-		s.mu.Unlock()
+		s.ovrl.mu.Unlock()
 		return
 	}
 	if !allowed {
 		delete(ses.rooms, job.roomID)
-		s.mu.Unlock()
+		s.ovrl.mu.Unlock()
 		return
 	}
 	ackAddr := job.addr
@@ -642,22 +673,24 @@ func (s *Server) processOVRLBindJoin(job ovrlRegJob) {
 	}
 	ses.joinRoom(job.roomID, now)
 	sendAck = (job.kind == ovrlJobBindJoin)
-	s.mu.Unlock()
+	s.ovrl.mu.Unlock()
 
 	if sendAck {
-		var ack [ovrlBindLen]byte
-		copy(ack[0:4], "OVRL")
-		ack[4] = ovrlVersion
-		ack[5] = ovrlTypeBindAck
-		binary.BigEndian.PutUint64(ack[6:14], job.token)
-		ack[14] = ovrlBindJoin
-		binary.BigEndian.PutUint64(ack[15:23], job.roomID)
-		_, _ = udpConn.WriteToUDP(ack[:], ackAddr)
+		if ap, ok := udpAddrPort(ackAddr); ok {
+			var ack [ovrlBindLen]byte
+			copy(ack[0:4], "OVRL")
+			ack[4] = ovrlVersion
+			ack[5] = ovrlTypeBindAck
+			binary.BigEndian.PutUint64(ack[6:14], job.token)
+			ack[14] = ovrlBindJoin
+			binary.BigEndian.PutUint64(ack[15:23], job.roomID)
+			_, _ = writeUDPAddrPort(udpConn, ack[:], ap)
+		}
 	}
 }
 
 func (s *Server) processOVRLReg(job ovrlRegJob) {
-	// Run cryptographic ECDSA ticket verification outside s.mu and off udpLoop.
+	// Run cryptographic ECDSA ticket verification outside s.ovrl.mu and off udpLoop.
 	npid, comID, ok := s.verifyOVRLTicket(job.ticket, job.nonce[:])
 	if !ok || npid == "" || comID == "" {
 		return
@@ -679,12 +712,12 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 	var tok uint64
 	var udpConn packetConn
 
-	s.mu.Lock()
-	if s.closing || s.udp == nil {
-		s.mu.Unlock()
+	s.ovrl.mu.Lock()
+	udpConn = s.ovrlUDPConnLocked()
+	if s.ovrl.closing || udpConn == nil {
+		s.ovrl.mu.Unlock()
 		return
 	}
-	udpConn = s.udp
 	s.ovrl.sweepLocked(now)
 	if job.roomID != 0 && roomAuth {
 		if roomAllowed {
@@ -697,7 +730,7 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 	// Idempotent retry for same endpoint + same nonce; reject replay from any other address.
 	if prev := s.ovrl.byNPID[pilotKey]; prev != nil && prev.regNonce == job.nonce {
 		if !sameOVRLUDPAddr(prev.udp, job.addr) {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		prev.lastSeen = now
@@ -705,27 +738,27 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 			prev.joinRoom(job.roomID, now)
 		}
 		tok = prev.token
-		s.mu.Unlock()
+		s.ovrl.mu.Unlock()
 	} else {
 		if seenAt, used := s.ovrl.usedRegNonces[digest]; used && now.Sub(seenAt) <= ovrlUsedNonceTTL {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		prev := s.ovrl.byNPID[pilotKey]
 		// Check session capacity and replay-cache capacity BEFORE deleting prev so a failed
 		// REG at capacity never wipes an existing pilot's active session.
 		if prev == nil && len(s.ovrl.sessions) >= ovrlMaxSessions {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		var okTok bool
 		tok, okTok = randomOVRLToken(s.ovrl.sessions)
 		if !okTok {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		if !s.ovrl.recordUsedRegNonceLocked(digest, now) {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		if prev != nil {
@@ -747,16 +780,18 @@ func (s *Server) processOVRLReg(job ovrlRegJob) {
 		}
 		s.ovrl.sessions[tok] = ses
 		s.ovrl.byNPID[pilotKey] = ses
-		s.mu.Unlock()
+		s.ovrl.mu.Unlock()
 	}
 
-	var ack [ovrlRegAckLen]byte
-	copy(ack[0:4], "OVRL")
-	ack[4] = ovrlVersion
-	ack[5] = ovrlTypeRegAck
-	binary.BigEndian.PutUint64(ack[6:14], tok)
-	copy(ack[14:30], job.nonce[:])
-	_, _ = udpConn.WriteToUDP(ack[:], job.addr)
+	if ap, ok := udpAddrPort(job.addr); ok {
+		var ack [ovrlRegAckLen]byte
+		copy(ack[0:4], "OVRL")
+		ack[4] = ovrlVersion
+		ack[5] = ovrlTypeRegAck
+		binary.BigEndian.PutUint64(ack[6:14], tok)
+		copy(ack[14:30], job.nonce[:])
+		_, _ = writeUDPAddrPort(udpConn, ack[:], ap)
+	}
 }
 
 func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
@@ -781,13 +816,18 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 		}
 		k := s.key(addr.IP)
 
-		s.mu.Lock()
-		if s.closing || !s.ovrl.allowRegLocked(k, now) {
-			s.mu.Unlock()
+		s.ovrl.mu.Lock()
+		if s.ovrl.closing {
+			s.ovrl.mu.Unlock()
 			return
 		}
-		regCh := s.ovrlRegCh
-		s.mu.Unlock()
+		if !s.ovrl.allowRegLocked(k, now) {
+			s.ovrl.mu.Unlock()
+			s.ovrlRateDrops.Add(1)
+			return
+		}
+		regCh := s.ovrl.regCh
+		s.ovrl.mu.Unlock()
 
 		var job ovrlRegJob
 		job.kind = ovrlJobReg
@@ -801,6 +841,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 			case regCh <- job:
 			default:
 				// Queue full under flood; drop without stalling udpLoop.
+				s.ovrlRateDrops.Add(1)
 			}
 			return
 		}
@@ -820,18 +861,30 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 		needAsyncVerify := false
 		var bindJob ovrlRegJob
 		var bindCh chan ovrlRegJob
+		var udpConn packetConn
 		verifyActive := s.hasOVRLRoomVerify()
 
-		s.mu.Lock()
+		s.ovrl.mu.Lock()
+		udpConn = s.ovrlUDPConnLocked()
+		if s.ovrl.closing || udpConn == nil {
+			s.ovrl.mu.Unlock()
+			return
+		}
 		s.ovrl.sweepLocked(now)
 		// Authenticate token BEFORE rate-limiting so unknown packets never allocate limiter state.
+		// Exempt BIND control traffic from the data traffic limiter with its own dedicated control budget.
 		ses := s.ovrl.sessions[tok]
-		if ses == nil || !ses.allowTraffic(now, len(p), "") {
-			s.mu.Unlock()
+		if ses == nil {
+			s.ovrl.mu.Unlock()
+			return
+		}
+		if !ses.allowBind(now) {
+			s.ovrl.mu.Unlock()
+			s.ovrlRateDrops.Add(1)
 			return
 		}
 		if !ses.allowRoam(addr, now) {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		ses.updateUDP(addr)
@@ -840,19 +893,19 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 		case ovrlBindJoin:
 			if roomID != 0 {
 				if verifyActive && s.ovrl.isNegCachedRoomMemberLocked(ses.comID, roomID, ses.npidKey, now) {
-					s.mu.Unlock()
+					s.ovrl.mu.Unlock()
 					return
 				}
 				joinedAt, alreadyIn := ses.rooms[roomID]
 				needVerify := verifyActive && ((!alreadyIn || now.Sub(joinedAt) >= ovrlRoomLeaseRenewAfter) && !s.ovrl.isCachedRoomMemberLocked(ses.comID, roomID, ses.npidKey, now))
 				if needVerify {
 					if ses.pendingBinds >= ovrlMaxPendingBindsSes {
-						s.mu.Unlock()
+						s.ovrl.mu.Unlock()
 						return
 					}
 					ses.pendingBinds++
 					needAsyncVerify = true
-					bindCh = s.ovrlBindCh
+					bindCh = s.ovrl.bindCh
 					bindJob = ovrlRegJob{
 						kind:    ovrlJobBindJoin,
 						token:   tok,
@@ -881,7 +934,7 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 						} else {
 							ses.pendingBinds++
 							needAsyncVerify = true
-							bindCh = s.ovrlBindCh
+							bindCh = s.ovrl.bindCh
 							bindJob = ovrlRegJob{
 								kind:    ovrlJobBindRenew,
 								token:   tok,
@@ -899,18 +952,18 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 				}
 			}
 		}
-		s.mu.Unlock()
+		s.ovrl.mu.Unlock()
 
 		if needAsyncVerify {
 			if bindCh != nil {
 				select {
 				case bindCh <- bindJob:
 				default:
-					s.mu.Lock()
+					s.ovrl.mu.Lock()
 					if cur := s.ovrl.sessions[tok]; cur != nil && cur.pendingBinds > 0 {
 						cur.pendingBinds--
 					}
-					s.mu.Unlock()
+					s.ovrl.mu.Unlock()
 				}
 			} else {
 				s.processOVRLBindJoin(bindJob)
@@ -920,14 +973,16 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 			}
 		}
 
-		var ack [ovrlBindLen]byte
-		copy(ack[0:4], "OVRL")
-		ack[4] = ovrlVersion
-		ack[5] = ovrlTypeBindAck
-		binary.BigEndian.PutUint64(ack[6:14], tok)
-		ack[14] = op
-		binary.BigEndian.PutUint64(ack[15:23], roomID)
-		_, _ = s.udp.WriteToUDP(ack[:], addr)
+		if ap, ok := udpAddrPort(addr); ok {
+			var ack [ovrlBindLen]byte
+			copy(ack[0:4], "OVRL")
+			ack[4] = ovrlVersion
+			ack[5] = ovrlTypeBindAck
+			binary.BigEndian.PutUint64(ack[6:14], tok)
+			ack[14] = op
+			binary.BigEndian.PutUint64(ack[15:23], roomID)
+			_, _ = writeUDPAddrPort(udpConn, ack[:], ap)
+		}
 
 	case ovrlTypeData:
 		if len(p) <= ovrlDataInHdrLen {
@@ -946,44 +1001,59 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 		dstKey := strings.ToLower(dstNPID)
 		verifyActive := s.hasOVRLRoomVerify()
 
-		var dstAddr *net.UDPAddr
-		var srcNPID string
+		var dstAP netip.AddrPort
+		hasDst := false
+		var srcNPIDBuf [16]byte
+		var udpConn packetConn
 
-		s.mu.Lock()
+		s.ovrl.mu.Lock()
+		udpConn = s.ovrlUDPConnLocked()
+		if s.ovrl.closing || udpConn == nil {
+			s.ovrl.mu.Unlock()
+			return
+		}
 		s.ovrl.sweepLocked(now)
 		sender := s.ovrl.sessions[tok]
-		if sender == nil || !sender.allowTraffic(now, len(payload), dstKey) {
-			s.mu.Unlock()
+		if sender == nil {
+			s.ovrl.mu.Unlock()
+			return
+		}
+		if !sender.allowTraffic(now, len(payload), dstKey) {
+			s.ovrl.mu.Unlock()
+			s.ovrlRateDrops.Add(1)
 			return
 		}
 		if !sender.allowRoam(addr, now) {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		sender.updateUDP(addr)
 		sender.lastSeen = now
 		joinedAt, inRoom := sender.rooms[roomID]
 		if !inRoom {
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		if verifyActive && now.Sub(joinedAt) > ovrlRoomLeaseTTL {
 			delete(sender.rooms, roomID)
-			s.mu.Unlock()
+			s.ovrl.mu.Unlock()
 			return
 		}
 		dst := s.ovrl.byNPID[ovrlPilotKey{comID: sender.comID, npidKey: dstKey}]
 		if dst != nil && dst != sender && dst.comID == sender.comID && dst.udp != nil {
 			if dstJoinedAt, dstInRoom := dst.rooms[roomID]; dstInRoom {
 				if !verifyActive || now.Sub(dstJoinedAt) <= ovrlRoomLeaseTTL {
-					dstAddr = cloneUDPAddr(dst.udp)
-					srcNPID = sender.npid
+					if ap, ok := udpAddrPort(dst.udp); ok {
+						dstAP = ap
+						copy(srcNPIDBuf[:], sender.npid)
+						hasDst = true
+					}
 				}
 			}
 		}
-		s.mu.Unlock()
+		s.ovrl.mu.Unlock()
 
-		if dstAddr == nil {
+		if !hasDst {
 			return
 		}
 		var out [ovrlDataOutHdrLen + ovrlMaxPayloadLen]byte
@@ -991,8 +1061,10 @@ func (s *Server) handleOVRL(p []byte, addr *net.UDPAddr) {
 		out[4] = ovrlVersion
 		out[5] = ovrlTypeData
 		binary.BigEndian.PutUint64(out[6:14], roomID)
-		copy(out[14:30], srcNPID)
+		copy(out[14:30], srcNPIDBuf[:])
 		copy(out[ovrlDataOutHdrLen:], payload)
-		_, _ = s.udp.WriteToUDP(out[:ovrlDataOutHdrLen+len(payload)], dstAddr)
+		if _, err := writeUDPAddrPort(udpConn, out[:ovrlDataOutHdrLen+len(payload)], dstAP); err == nil {
+			s.ovrlPacketsRelayed.Add(1)
+		}
 	}
 }

@@ -461,10 +461,10 @@ func TestOVRLLeaveGenLeaseExpiryAndNonceCapNoEvict(t *testing.T) {
 	// Release the blocked JOIN verify — stale generation MUST NOT resurrect room 200!
 	close(gate)
 	time.Sleep(100 * time.Millisecond)
-	srv.mu.Lock()
+	srv.ovrl.mu.Lock()
 	sesA := srv.ovrl.sessions[tokA]
 	_, resurrected := sesA.rooms[200]
-	srv.mu.Unlock()
+	srv.ovrl.mu.Unlock()
 	if resurrected {
 		t.Fatal("stale async JOIN resurrected room 200 after LEAVE")
 	}
@@ -478,9 +478,9 @@ func TestOVRLLeaveGenLeaseExpiryAndNonceCapNoEvict(t *testing.T) {
 	if _, ok := readUDP(t, bob, time.Second); !ok {
 		t.Fatal("GenBob JOIN 201 failed")
 	}
-	srv.mu.Lock()
+	srv.ovrl.mu.Lock()
 	sesA.rooms[201] = time.Now().Add(-(ovrlRoomLeaseTTL + time.Second))
-	srv.mu.Unlock()
+	srv.ovrl.mu.Unlock()
 	_, _ = alice.Write(buildOVRLData(tokA, 201, "GenBob", []byte("expired-lease-data")))
 	if stray, ok := readUDP(t, bob, 150*time.Millisecond); ok {
 		t.Fatalf("DATA forwarded on expired room lease (%dB)", len(stray))
@@ -490,14 +490,14 @@ func TestOVRLLeaveGenLeaseExpiryAndNonceCapNoEvict(t *testing.T) {
 	live := time.Now().Add(3 * time.Minute)
 	var pinnedDigest [32]byte
 	pinnedDigest[0] = 0xAA
-	srv.mu.Lock()
+	srv.ovrl.mu.Lock()
 	srv.ovrl.usedRegNonces[pinnedDigest] = live
 	for i := 1; len(srv.ovrl.usedRegNonces) < ovrlUsedNonceMax; i++ {
 		var d [32]byte
 		binary.BigEndian.PutUint32(d[:4], uint32(i))
 		srv.ovrl.usedRegNonces[d] = live
 	}
-	srv.mu.Unlock()
+	srv.ovrl.mu.Unlock()
 
 	nNew := [16]byte{'O', 'V', 'R', 'L', '1', 99, 98, 97}
 	extra := dialOVRLUDP(t, srvAddr)
@@ -505,9 +505,9 @@ func TestOVRLLeaveGenLeaseExpiryAndNonceCapNoEvict(t *testing.T) {
 	if ack, ok := readUDP(t, extra, 150*time.Millisecond); ok {
 		t.Fatalf("REG succeeded when usedRegNonces was full of live entries (%dB)", len(ack))
 	}
-	srv.mu.Lock()
+	srv.ovrl.mu.Lock()
 	_, stillPinned := srv.ovrl.usedRegNonces[pinnedDigest]
-	srv.mu.Unlock()
+	srv.ovrl.mu.Unlock()
 	if !stillPinned {
 		t.Fatal("live entry in usedRegNonces was evicted before expiry!")
 	}

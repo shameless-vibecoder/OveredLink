@@ -63,9 +63,9 @@ const (
 	maxGateRecordSize        = 8192
 	maxGateTicketSize        = 4096
 	maxUDPDatagramSize       = 2048
-	maxUDPPacketsPerSecSess  = 200
+	maxUDPPacketsPerSecSess  = 600
 	maxBadCWCPerSecSess      = 100
-	maxRPCsPerSecSession     = 120
+	maxRPCsPerSecSession     = 240
 	maxQueuedSessionRPCBytes = 2 << 20 // cap total buffered RPC payload bytes per session
 	maxClientMessageSize     = 256 << 10
 	maxPlayerFieldBytes      = 128

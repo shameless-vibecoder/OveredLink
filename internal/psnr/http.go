@@ -188,19 +188,23 @@ type rpcnStats struct {
 	OnlinePilots int  `json:"online_pilots"`
 }
 type stats struct {
-	ServerName        string       `json:"server_name"`
-	Version           string       `json:"version"`
-	RelayOnly         bool         `json:"relay_only"`
-	Unranked          bool         `json:"unranked,omitempty"`
-	Independent       bool         `json:"independent,omitempty"`
-	UptimeSec         int64        `json:"uptime_sec"`
-	OnlinePilots      int          `json:"online_pilots"`
-	OpenRooms         int          `json:"open_rooms"`
-	ActiveMatches     int          `json:"active_matches"`
-	Rooms             []roomStatus `json:"rooms"`
-	LeaderboardsCount int          `json:"leaderboards_count"`
-	RPCN              *rpcnStats   `json:"rpcn,omitempty"`
-	World             any          `json:"world,omitempty"`
+	ServerName            string       `json:"server_name"`
+	Version               string       `json:"version"`
+	RelayOnly             bool         `json:"relay_only"`
+	Unranked              bool         `json:"unranked,omitempty"`
+	Independent           bool         `json:"independent,omitempty"`
+	UptimeSec             int64        `json:"uptime_sec"`
+	OnlinePilots          int          `json:"online_pilots"`
+	OpenRooms             int          `json:"open_rooms"`
+	ActiveMatches         int          `json:"active_matches"`
+	Rooms                 []roomStatus `json:"rooms"`
+	LeaderboardsCount     int          `json:"leaderboards_count"`
+	OVRLPacketsRelayed    uint64       `json:"ovrl_packets_relayed"`
+	OVRLRateDrops         uint64       `json:"ovrl_rate_drops"`
+	PSNRUDPPacketsRelayed uint64       `json:"psnr_udp_packets_relayed"`
+	PSNRUDPRateDrops      uint64       `json:"psnr_udp_rate_drops"`
+	RPCN                  *rpcnStats   `json:"rpcn,omitempty"`
+	World                 any          `json:"world,omitempty"`
 }
 type regionStatusV1 struct {
 	location
@@ -449,7 +453,21 @@ func (s *Server) snapshotStatsForTitle(title string) stats {
 		if s.cfg.Unranked {
 			lbCount = 0
 		}
-		st = stats{ServerName: s.cfg.Name, Version: "1.1.0", RelayOnly: s.cfg.RelayOnly, Unranked: s.cfg.Unranked, Independent: s.cfg.Unranked, UptimeSec: int64(time.Since(s.start).Seconds()), OnlinePilots: len(s.users), Rooms: make([]roomStatus, 0), LeaderboardsCount: lbCount}
+		st = stats{
+			ServerName:            s.cfg.Name,
+			Version:               "1.1.0",
+			RelayOnly:             s.cfg.RelayOnly,
+			Unranked:              s.cfg.Unranked,
+			Independent:           s.cfg.Unranked,
+			UptimeSec:             int64(time.Since(s.start).Seconds()),
+			OnlinePilots:          len(s.users),
+			Rooms:                 make([]roomStatus, 0),
+			LeaderboardsCount:     lbCount,
+			OVRLPacketsRelayed:    s.ovrlPacketsRelayed.Load(),
+			OVRLRateDrops:         s.ovrlRateDrops.Load(),
+			PSNRUDPPacketsRelayed: s.psnrUDPPacketsRelayed.Load(),
+			PSNRUDPRateDrops:      s.psnrUDPRateDrops.Load(),
+		}
 		for _, r := range s.rooms {
 			ownerName := ""
 			if owner := r.members[r.owner]; owner != nil {
@@ -503,8 +521,8 @@ func (s *Server) snapshotMap() mapStatus {
 		}
 		counts[key].peers++
 	}
-	s.mu.Lock()
 	if s.ovrl != nil && len(counts) > 0 {
+		s.ovrl.mu.Lock()
 		for _, ses := range s.ovrl.sessions {
 			if ses.udp == nil || time.Since(ses.lastSeen) > 2*ovrlSweepInterval {
 				continue
@@ -518,7 +536,9 @@ func (s *Server) snapshotMap() mapStatus {
 				}
 			}
 		}
+		s.ovrl.mu.Unlock()
 	}
+	s.mu.Lock()
 	mp := mapStatus{UpdatedUnix: time.Now().Unix(), UnrankedPilots: len(s.users), IndependentPilots: len(s.users), OveredPilots: len(overedPeers), TotalPilots: len(s.users) + len(overedPeers), Regions: make([]regionStatus, 0)}
 	regions := make(map[location]*regionStatus)
 	matches := make(map[uint32]bool)

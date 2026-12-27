@@ -181,6 +181,11 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	cfg := psnr.DefaultConfig()
 	cfg.Name = "OveredLink"
+	if rawUDP := strings.TrimSpace(os.Getenv("OVEREDLINK_UDP_PER_SECOND")); rawUDP != "" {
+		if n, err := strconv.Atoi(rawUDP); err == nil && n > 0 {
+			cfg.UDPPacketsPerSecond = n
+		}
+	}
 
 	addr := fs.String("listen", ":36100", "Independent PSNR TCP/UDP listen address (empty disables relay)")
 	httpAddr := fs.String("http", "127.0.0.1:36101", "Web UI & API HTTP listen address (empty disables)")
