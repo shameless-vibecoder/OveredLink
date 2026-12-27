@@ -1148,11 +1148,11 @@ func TestPSNRSetMemberDataBroadcastMergeAndErrors(t *testing.T) {
 	var m7Set enc
 	m7Set.n64(rid)
 	m7Set.b(0xFE)
-	m7Set.b(0x07)          // set team + group + flags
-	m7Set.b(1)             // team = 1
-	m7Set.b(3)             // group_id = 3
-	m7Set.n32(0xFFFFFFFF)  // flag_filter
-	m7Set.n32(0x00000042)  // flag_attr
+	m7Set.b(0x07)         // set team + group + flags
+	m7Set.b(1)            // team = 1
+	m7Set.b(3)            // group_id = 3
+	m7Set.n32(0xFFFFFFFF) // flag_filter
+	m7Set.n32(0x00000042) // flag_attr
 	m7Set.blob(fpsAttr)
 	peer7.call(SetMemberData, m7Set, OK)
 	p7Push := host.push(MemberData)
@@ -1165,7 +1165,7 @@ func TestPSNRSetMemberDataBroadcastMergeAndErrors(t *testing.T) {
 	m7ClearGrp.b(0xFE)
 	m7ClearGrp.b(0x02) // update group_id only
 	m7ClearGrp.b(0)
-	m7ClearGrp.b(0)    // group_id = 0
+	m7ClearGrp.b(0) // group_id = 0
 	m7ClearGrp.n32(0)
 	m7ClearGrp.n32(0)
 	m7ClearGrp.blob(nil)
