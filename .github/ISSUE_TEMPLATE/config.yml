@@ -1,8 +1,11 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: OveredV client issues
-    url: https://github.com/shameless-vibecoder/OveredV/issues
-    about: Report client gameplay, rendering, or installation problems.
-  - name: OveredLink portal
+  - name: Report an OveredV / OveredLink Bug or Feature Request
+    url: https://github.com/shameless-vibecoder/OveredV/issues/new/choose
+    about: Unified public issue tracker for OveredV gameplay, launcher, crossplay, World Mode, and feature requests.
+  - name: Feature Roadmap & Milestones (OveredV + OveredLink)
+    url: https://github.com/shameless-vibecoder/OveredV/milestones
+    about: Track active and planned milestones across OveredV and OveredLink in one place.
+  - name: OveredLink Live Portal
     url: https://overed.link
-    about: Connection setup, account management, and live network status.
+    about: Connection setup, account management, and live ACV / ACVD World Mode status.
