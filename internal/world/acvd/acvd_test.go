@@ -460,11 +460,23 @@ func TestEndToEndVerdictWarAndPersistence(t *testing.T) {
 	}
 
 	// 5. UNAC Upload + Emblem + Battle Result + Welcome Messages
+	// Retail RequestUploadAiInfo (0x0402) / RequestGetAiInfoResponse (0x0400):
+	//   1: uint32 slot, 2: string ai_name, 3: uint64 emblem_ugc_id, 4: bytes ai_data.
+	unacBrain := append([]byte("UNAC-BRAIN-DATA:"), bytes.Repeat([]byte{0xA5, 0x5A}, 256)...)
+	var badAI worldcore.ProtoWriter
+	badAI.Varint(1, 2)
+	badAI.Bytes(2, unacBrain) // oversized name in field 2 must be rejected
+	badAI.Varint(3, 0)
+	badAI.String(4, "Fatman-AI")
+	if _, ec := c1.callRPC(OpUploadAiInfo, []byte(badAI)); ec == 0 {
+		t.Fatal("expected UploadAiInfo with oversized field-2 name to fail")
+	}
+
 	var upAI worldcore.ProtoWriter
 	upAI.Varint(1, 2)
-	upAI.Bytes(2, []byte("UNAC-BRAIN-DATA"))
+	upAI.String(2, "Fatman-AI")
 	upAI.Varint(3, 0)
-	upAI.String(4, "Fatman-AI")
+	upAI.Bytes(4, unacBrain)
 	if _, ec := c1.callRPC(OpUploadAiInfo, []byte(upAI)); ec != 0 {
 		t.Fatalf("UploadAiInfo ec=%d", ec)
 	}
@@ -549,8 +561,21 @@ func TestEndToEndVerdictWarAndPersistence(t *testing.T) {
 	getAI.Varint(1, uint64(myInfo.PlayerID))
 	getAI.Varint(2, 2)
 	aiBody, ec := c3.callRPC(OpGetAiInfo, []byte(getAI))
-	if ec != 0 || !bytes.Contains(aiBody, []byte("UNAC-BRAIN-DATA")) {
-		t.Fatalf("reloaded UNAC data missing: ec=%d", ec)
+	if ec != 0 {
+		t.Fatalf("GetAiInfo ec=%d", ec)
+	}
+	aiFields, err := worldcore.ParseProto(aiBody)
+	if err != nil {
+		t.Fatalf("ParseProto(GetAiInfo): %v", err)
+	}
+	if gotSlot, _ := firstFieldVarint(aiFields, 1); gotSlot != 2 {
+		t.Fatalf("GetAiInfo slot=%d, want 2", gotSlot)
+	}
+	if gotName := string(firstFieldBytes(aiFields, 2)); gotName != "Fatman-AI" {
+		t.Fatalf("GetAiInfo field 2 (name)=%q, want Fatman-AI", gotName)
+	}
+	if gotData := firstFieldBytes(aiFields, 4); !bytes.Equal(gotData, unacBrain) {
+		t.Fatalf("GetAiInfo field 4 (data) mismatch: len=%d want=%d", len(gotData), len(unacBrain))
 	}
 	if _, err := srv2.ResetPlayerForUpload("RavenOne"); err != nil {
 		t.Fatalf("ResetPlayerForUpload: %v", err)

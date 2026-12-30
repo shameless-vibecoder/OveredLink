@@ -210,18 +210,19 @@ func (s *Server) handleUploadAiInfo(gs *gameSession, payload []byte) ([]byte, ui
 	if slot > 32 {
 		return nil, 1, 2
 	}
-	aiData := firstFieldBytes(fields, 2)
+	aiName := firstFieldBytes(fields, 2)
 	emblemUGC, _ := firstFieldVarint(fields, 3)
-	aiName := firstFieldBytes(fields, 4)
-	if len(aiData) > maxBlobBytes || len(aiName) > maxNameBytes {
+	aiData := firstFieldBytes(fields, 4)
+	if len(aiName) > maxNameBytes || len(aiData) > maxBlobBytes {
 		return nil, 1, 2
 	}
-	// Persist packed UNAC response proto directly under unac/p<pid>_s<slot>.bin.
+	// Persist packed RequestGetAiInfoResponse proto directly under unac/p<pid>_s<slot>.bin:
+	//   1: uint32 slot, 2: string ai_name, 3: uint64 emblem_ugc_id, 4: bytes ai_data.
 	var stored worldcore.ProtoWriter
 	stored.Varint(1, slot)
-	stored.Bytes(2, nonNilBytes(aiData))
+	stored.Bytes(2, nonNilBytes(aiName))
 	stored.Varint(3, emblemUGC)
-	stored.Bytes(4, nonNilBytes(aiName))
+	stored.Bytes(4, nonNilBytes(aiData))
 
 	s.mu.Lock()
 	if p := s.playersByID[gs.playerID]; p != nil {
