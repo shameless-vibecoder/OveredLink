@@ -49,3 +49,41 @@ func TestEmbeddedPortalCSP(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedPortalI18n(t *testing.T) {
+	b, err := Files.ReadFile("i18n.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(b)
+	for _, want := range []string{
+		"window.OveredI18n",
+		"LOCALES['zh-CN']",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("i18n.js missing %q", want)
+		}
+	}
+	for _, bad := range []string{
+		`\.innerHTML\s*=`,
+		`\beval\s*\(`,
+		`\bnew\s+Function\b`,
+	} {
+		if regexp.MustCompile(bad).MatchString(js) {
+			t.Errorf("i18n.js matches disallowed pattern %q", bad)
+		}
+	}
+	htmlBytes, err := Files.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	if !strings.Contains(html, `id="btn-lang-toggle"`) {
+		t.Error(`index.html missing id="btn-lang-toggle"`)
+	}
+	i18nIdx := strings.Index(html, `<script src="/i18n.js" defer></script>`)
+	appIdx := strings.Index(html, `<script src="/app.js" defer></script>`)
+	if i18nIdx < 0 || appIdx < 0 || i18nIdx >= appIdx {
+		t.Errorf("expected i18n.js script tag before app.js (i18n=%d app=%d)", i18nIdx, appIdx)
+	}
+}

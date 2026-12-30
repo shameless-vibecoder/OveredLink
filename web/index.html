@@ -30,8 +30,8 @@
     --cy-bg:rgba(84,212,247,.10);
     --ok:#4cd97b;
     --err:#ff5c57;
-    --mono:"JetBrains Mono","Fira Code",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-    --sans:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --mono:"JetBrains Mono","Fira Code",ui-monospace,SFMono-Regular,Menlo,Consolas,"Microsoft YaHei UI","PingFang SC","Noto Sans SC",monospace;
+    --sans:Inter,system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans SC",Roboto,sans-serif;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%}
@@ -123,6 +123,13 @@
     color:var(--cy);
     font-weight:700;
   }
+  .lang-btn{
+    cursor:pointer;
+    text-transform:none;
+    letter-spacing:.04em;
+    transition:border-color .14s,color .14s,background .14s;
+  }
+  .lang-btn:hover{border-color:var(--or);color:var(--or-hi);background:var(--panel)}
 
   /* Shareable Friend Invite Banner (?add=Pilot) — hidden unless active */
   .invite-bar{
@@ -705,6 +712,7 @@
     text-transform:uppercase;
   }
   .sub-hd span{color:var(--cy);font-weight:600}
+  .sub-hd > span[data-i18n]:not(#lb-source){color:inherit;font-weight:inherit}
   .rooms{display:flex;flex-direction:column;gap:6px}
   .room{
     display:flex;
@@ -1596,60 +1604,61 @@
 </head>
 <body>
 <main class="shell">
-  <header class="brand-bar" aria-label="OveredLink Network Header">
+  <header class="brand-bar" aria-label="OveredLink Network Header" data-i18n-aria="header.aria">
     <div class="brand-left">
       <svg class="brand-mark" viewBox="0 0 28 24" aria-hidden="true">
         <path d="M3 2 L14 22 L25 2" fill="none" stroke="#ff8a2a" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter"/>
       </svg>
       <span class="brand-title">OVERED.LINK</span>
-      <span class="brand-sub"><em>//</em>ARMORED CORE V &amp; VERDICT DAY</span>
+      <span class="brand-sub"><em>//</em><span data-i18n="header.sub">ARMORED CORE V &amp; VERDICT DAY</span></span>
     </div>
     <div class="brand-meta">
+      <button id="btn-lang-toggle" class="brand-pill lang-btn" type="button" aria-label="Switch language">中文</button>
       <span class="brand-pill">ACV 01.03 · ACVD 01.02</span>
       <span>OVEREDV × RPCS3 × OPEN CLIENTS</span>
     </div>
   </header>
 
   <!-- Operator Server Announcement / MOTD Banner (driven by /api/world/status) -->
-  <div id="motd-bar" class="motd-bar" role="status" aria-live="polite" aria-label="Server Announcement">
+  <div id="motd-bar" class="motd-bar" role="status" aria-live="polite" aria-label="Server Announcement" data-i18n-aria="motd.aria">
     <div class="motd-body">
-      <span id="motd-badge" class="motd-tag">NOTICE</span>
+      <span id="motd-badge" class="motd-tag" data-i18n="motd.level.info">NOTICE</span>
       <b id="motd-title" class="motd-title"></b>
       <span id="motd-msg" class="motd-msg"></span>
       <span id="motd-exp" class="motd-exp"></span>
     </div>
     <div class="motd-actions">
-      <a id="motd-link" class="btn motd-link" href="#" target="_blank" rel="noopener noreferrer">DETAILS</a>
-      <button id="btn-motd-dismiss" class="btn-ghost" type="button">DISMISS</button>
+      <a id="motd-link" class="btn motd-link" href="#" target="_blank" rel="noopener noreferrer" data-i18n="motd.details">DETAILS</a>
+      <button id="btn-motd-dismiss" class="btn-ghost" type="button" data-i18n="motd.dismiss">DISMISS</button>
     </div>
   </div>
 
   <!-- Shareable Friend Invite Banner (?add=PilotName) -->
-  <div id="invite-bar" class="invite-bar" role="region" aria-label="Friend Invite">
+  <div id="invite-bar" class="invite-bar" role="region" aria-label="Friend Invite" data-i18n-aria="invite.aria">
     <div>
-      FRIEND LINK: <b id="inv-pilot">—</b>
+      <span data-i18n="invite.prefix">FRIEND LINK: </span><b id="inv-pilot">—</b>
       <span id="inv-sub" class="inv-sub"></span>
     </div>
     <div class="invite-actions">
-      <button id="btn-inv-act" class="btn" type="button">ADD FRIEND</button>
-      <button id="btn-inv-dismiss" class="btn-ghost" type="button">DISMISS</button>
+      <button id="btn-inv-act" class="btn" type="button" data-i18n="invite.addFriend">ADD FRIEND</button>
+      <button id="btn-inv-dismiss" class="btn-ghost" type="button" data-i18n="invite.dismiss">DISMISS</button>
     </div>
   </div>
 
   <!-- Main 2-Panel Folder-Tabbed Console -->
-  <section class="console-grid" aria-label="OveredLink Console">
+  <section class="console-grid" aria-label="OveredLink Console" data-i18n-aria="console.aria">
 
     <!-- LEFT PANEL: 3 Physical Folder Tabs (PILOTS | WORLD WAR | LOBBIES) -->
     <div class="folder-panel left-panel">
-      <div class="folder-tabs left-tabs" role="tablist" aria-label="Network Views">
+      <div class="folder-tabs left-tabs" role="tablist" aria-label="Network Views" data-i18n-aria="ltabs.aria">
         <button id="ltab-pilots" class="ftab active" type="button" role="tab" aria-selected="true" aria-controls="lpane-pilots" data-ltab="pilots">
-          PILOTS <span class="ftab-badge" id="ltab-pilots-n"></span>
+          <span data-i18n="ltab.pilots">PILOTS</span> <span class="ftab-badge" id="ltab-pilots-n"></span>
         </button>
         <button id="ltab-world" class="ftab" type="button" role="tab" aria-selected="false" aria-controls="lpane-world" data-ltab="world" tabindex="-1">
-          WORLD WAR
+          <span data-i18n="ltab.world">WORLD WAR</span>
         </button>
         <button id="ltab-lobbies" class="ftab cy-accent" type="button" role="tab" aria-selected="false" aria-controls="lpane-lobbies" data-ltab="lobbies" tabindex="-1">
-          <span>LOBBIES &amp; LEADERBOARDS</span> <span class="ftab-badge" id="ltab-lobbies-n"></span>
+          <span data-i18n="ltab.lobbies">LOBBIES &amp; LEADERBOARDS</span> <span class="ftab-badge" id="ltab-lobbies-n"></span>
         </button>
       </div>
 
@@ -1657,40 +1666,40 @@
         <!-- Left Pane 1: Global Radar Map -->
         <div id="lpane-pilots" class="fpanel-pane active" role="tabpanel" aria-labelledby="ltab-pilots">
           <div class="radar-tools">
-            <div class="map-layers" role="group" aria-label="Map layer toggles">
-              <button type="button" class="layer-btn active" data-layer="pilots" aria-pressed="true">PILOTS</button>
-              <button type="button" class="layer-btn active" data-layer="fronts" aria-pressed="true">ACVD FRONTS</button>
-              <button type="button" class="layer-btn active" data-layer="bosses" aria-pressed="true">BOSSES</button>
-              <button type="button" class="layer-btn active" data-layer="city" aria-pressed="true">ACV CITY</button>
+            <div class="map-layers" role="group" aria-label="Map layer toggles" data-i18n-aria="map.layers.aria">
+              <button type="button" class="layer-btn active" data-layer="pilots" aria-pressed="true" data-i18n="map.layer.pilots">PILOTS</button>
+              <button type="button" class="layer-btn active" data-layer="fronts" aria-pressed="true" data-i18n="map.layer.fronts">ACVD FRONTS</button>
+              <button type="button" class="layer-btn active" data-layer="bosses" aria-pressed="true" data-i18n="map.layer.bosses">BOSSES</button>
+              <button type="button" class="layer-btn active" data-layer="city" aria-pressed="true" data-i18n="map.layer.city">ACV CITY</button>
             </div>
             <div class="map-hud-top">
               <span id="dot" class="dot"></span>
-              <b id="status">CONNECTING...</b>
-              <span id="net-meta">SYNCING</span>
+              <b id="status" data-i18n="map.status.connecting">CONNECTING...</b>
+              <span id="net-meta" data-i18n="map.status.syncing">SYNCING</span>
             </div>
           </div>
           <div class="map-stage" id="map-stage">
-            <canvas id="map" width="1280" height="640" aria-label="Pilot locations, ACVD Verdict War fronts and ACV City sectors. Select a marker for details."></canvas>
-            <div class="map-hint">SELECT MARKER FOR DETAILS</div>
+            <canvas id="map" width="1280" height="640" aria-label="Pilot locations, ACVD Verdict War fronts and ACV City sectors. Select a marker for details." data-i18n-aria="map.canvas.aria"></canvas>
+            <div class="map-hint" data-i18n="map.hint">SELECT MARKER FOR DETAILS</div>
             <div id="map-tooltip" class="map-tooltip" role="dialog" aria-hidden="true"></div>
           </div>
           <details id="mobile-city-drawer" class="mobile-city-drawer">
             <summary>
-              <span>THE CITY // ACV CONQUEST</span>
+              <span data-i18n="map.cityDrawer.title">THE CITY // ACV CONQUEST</span>
               <span id="mobile-city-count">—</span>
             </summary>
             <div id="mobile-city-grid" class="mobile-city-grid"></div>
           </details>
           <div class="map-hud-bot">
             <div class="legend">
-              <span><i class="lg-or"></i>Overed</span>
-              <span><i class="lg-cy"></i>Independent</span>
+              <span><i class="lg-or"></i><span data-i18n="map.legend.overed">Overed</span></span>
+              <span><i class="lg-cy"></i><span data-i18n="map.legend.independent">Independent</span></span>
               <span><b class="lg-flare-w">✦</b>ACV</span>
               <span><b class="lg-flare-r">✦</b>ACVD</span>
-              <span><b class="lg-boss">[◆]</b>Boss</span>
-              <span><i style="background:#ff5a36"></i>Sirius</span>
-              <span><i style="background:#38b6ff"></i>Venide</span>
-              <span><i style="background:#4cd97b"></i>Evergreen</span>
+              <span><b class="lg-boss">[◆]</b><span data-i18n="map.legend.boss">Boss</span></span>
+              <span><i style="background:#ff5a36"></i><span data-i18n="map.legend.sirius">Sirius</span></span>
+              <span><i style="background:#38b6ff"></i><span data-i18n="map.legend.venide">Venide</span></span>
+              <span><i style="background:#4cd97b"></i><span data-i18n="map.legend.evergreen">Evergreen</span></span>
             </div>
           </div>
         </div>
@@ -1698,22 +1707,22 @@
         <!-- Left Pane 2: World War (Conquest Map + Season/Boss/Teams) -->
         <div id="lpane-world" class="fpanel-pane" role="tabpanel" aria-labelledby="ltab-world">
           <div class="pane-scroll">
-            <div class="mini-tabs war-tabs" role="group" aria-label="World War game">
-              <button type="button" class="mini-tab" data-war="acv">ACV <span>The City · Conquest</span></button>
-              <button type="button" class="mini-tab" data-war="acvd">ACVD <span>Verdict War</span></button>
+            <div class="mini-tabs war-tabs" role="group" aria-label="World War game" data-i18n-aria="war.group.aria">
+              <button type="button" class="mini-tab" data-war="acv">ACV <span data-i18n="war.tab.acvSub">The City · Conquest</span></button>
+              <button type="button" class="mini-tab" data-war="acvd">ACVD <span data-i18n="war.tab.acvdSub">Verdict War</span></button>
             </div>
             <div id="war-guide" class="quiet"></div>
             <div class="terr-meta">
               <div class="terr-pill">
-                <span class="terr-k">Season</span>
-                <span class="terr-v or" id="tm-season">Checking...</span>
+                <span class="terr-k" data-i18n="war.pill.season">Season</span>
+                <span class="terr-v or" id="tm-season" data-i18n="war.pill.seasonChecking">Checking...</span>
               </div>
               <div class="terr-pill">
-                <span class="terr-k" id="tm-control">Claimed blocks</span>
+                <span class="terr-k" id="tm-control" data-i18n="war.pill.claimedBlocks">Claimed blocks</span>
                 <span class="terr-v cy" id="tm-counts">0 / 24</span>
               </div>
               <div class="terr-pill">
-                <span class="terr-k">Active bosses</span>
+                <span class="terr-k" data-i18n="war.pill.bosses">Active bosses</span>
                 <span class="terr-v" id="tm-boss">—</span>
               </div>
             </div>
@@ -1722,16 +1731,16 @@
 
             <div class="world-grid">
               <div class="w-box">
-                <h3>Season Status</h3>
-                <div id="w-season-info" class="quiet">Checking World Mode...</div>
+                <h3 data-i18n="war.box.seasonStatus">Season Status</h3>
+                <div id="w-season-info" class="quiet" data-i18n="war.box.seasonChecking">Checking World Mode...</div>
               </div>
               <div class="w-box">
-                <h3>Boss Rotation</h3>
-                <div id="w-boss-list" class="quiet">Checking schedule...</div>
+                <h3 data-i18n="war.box.bossRotation">Boss Rotation</h3>
+                <div id="w-boss-list" class="quiet" data-i18n="war.box.bossChecking">Checking schedule...</div>
               </div>
               <div class="w-box">
-                <h3 id="teams-title">Top teams</h3>
-                <div id="w-team-list" class="quiet">Checking roster...</div>
+                <h3 id="teams-title" data-i18n="war.box.topTeams">Top teams</h3>
+                <div id="w-team-list" class="quiet" data-i18n="war.box.topTeamsChecking">Checking roster...</div>
               </div>
             </div>
 
@@ -1744,30 +1753,30 @@
           <div class="pane-scroll">
             <div id="lobbies-split" class="lobbies-split">
               <div class="sub-col">
-                <div class="sub-hd">Independent lobbies <span id="ops-meta"></span></div>
-                <p class="quiet">Join Free Battle in OveredV without an account. Overed crossplay rooms appear in-game only.</p>
-                <div class="mini-tabs lobby-tabs" role="group" aria-label="Filter Independent lobbies">
-                  <button class="mini-tab active" type="button" data-room="all" aria-pressed="true">ALL</button>
+                <div class="sub-hd"><span data-i18n="lobbies.hd">Independent lobbies</span> <span id="ops-meta"></span></div>
+                <p class="quiet" data-i18n="lobbies.desc">Join Free Battle in OveredV without an account. Overed crossplay rooms appear in-game only.</p>
+                <div class="mini-tabs lobby-tabs" role="group" aria-label="Filter Independent lobbies" data-i18n-aria="lobbies.filter.aria">
+                  <button class="mini-tab active" type="button" data-room="all" aria-pressed="true" data-i18n="lobbies.filter.all">ALL</button>
                   <button class="mini-tab" type="button" data-room="acv" aria-pressed="false">ACV</button>
                   <button class="mini-tab" type="button" data-room="acvd" aria-pressed="false">ACVD</button>
                 </div>
-                <div id="rooms" class="rooms"><div class="quiet">Loading lobbies…</div></div>
+                <div id="rooms" class="rooms"><div class="quiet" data-i18n="lobbies.loading">Loading lobbies…</div></div>
               </div>
               <div id="lb-col" class="sub-col">
-                <div class="sub-hd">Leaderboards <span id="lb-source">Overed · RPCN</span></div>
-                <p class="quiet">Pilot scores by game. World Mode team standings appear under World War.</p>
-                <div class="mini-tabs" role="group" aria-label="Leaderboard game">
+                <div class="sub-hd"><span data-i18n="lb.hd">Leaderboards</span> <span id="lb-source" data-i18n="lb.source.overed">Overed · RPCN</span></div>
+                <p class="quiet" data-i18n="lb.desc">Pilot scores by game. World Mode team standings appear under World War.</p>
+                <div class="mini-tabs" role="group" aria-label="Leaderboard game" data-i18n-aria="lb.game.aria">
                   <button class="mini-tab" type="button" data-lb-title="acv">ACV</button>
                   <button class="mini-tab" type="button" data-lb-title="acvd">ACVD</button>
                 </div>
-                <div id="vd-boards" class="mini-tabs" role="group" aria-label="ACVD leaderboard">
-                  <button class="mini-tab" type="button" data-board="2">Hardcore</button>
-                  <button class="mini-tab" type="button" data-board="1">AC5 Total</button>
+                <div id="vd-boards" class="mini-tabs" role="group" aria-label="ACVD leaderboard" data-i18n-aria="lb.vdBoards.aria">
+                  <button class="mini-tab" type="button" data-board="2" data-i18n="lb.vdHardcore">Hardcore</button>
+                  <button class="mini-tab" type="button" data-board="1" data-i18n="lb.vdAc5Total">AC5 Total</button>
                 </div>
                 <b id="lb-board-label" aria-live="polite"></b>
-                <div class="score-head"><span>Rank / Pilot</span><span>Score ↓</span></div>
+                <div class="score-head"><span data-i18n="lb.scoreHeadLeft">Rank / Pilot</span><span data-i18n="lb.scoreHeadRight">Score ↓</span></div>
                 <div id="lb-list" class="rooms">
-                  <div class="quiet">Loading rankings...</div>
+                  <div class="quiet" data-i18n="lb.loading">Loading rankings...</div>
                 </div>
               </div>
             </div>
@@ -1778,15 +1787,15 @@
 
     <!-- RIGHT PANEL: 3 Physical Folder Tabs (PILOT | HOW TO CONNECT | DOWNLOAD) -->
     <div class="folder-panel right-panel" id="account-card">
-      <div class="folder-tabs right-tabs" role="tablist" aria-label="Pilot and Connection">
+      <div class="folder-tabs right-tabs" role="tablist" aria-label="Pilot and Connection" data-i18n-aria="rtabs.aria">
         <button id="rtab-pilot" class="ftab active" type="button" role="tab" aria-selected="true" aria-controls="rpane-pilot" data-rtab="pilot">
-          PILOT
+          <span data-i18n="rtab.pilot">PILOT</span>
         </button>
         <button id="rtab-connect" class="ftab" type="button" role="tab" aria-selected="false" aria-controls="rpane-connect" data-rtab="connect" tabindex="-1">
-          HOW TO CONNECT
+          <span data-i18n="rtab.connect">HOW TO CONNECT</span>
         </button>
         <button id="rtab-download" class="ftab cy-accent" type="button" role="tab" aria-selected="false" aria-controls="rpane-download" data-rtab="download" tabindex="-1">
-          DOWNLOAD
+          <span data-i18n="rtab.download">DOWNLOAD</span>
         </button>
       </div>
 
@@ -1796,11 +1805,11 @@
           <div class="pilot-pane">
 
             <div id="view-loading" class="pilot-center" style="align-items:center;text-align:center;gap:10px">
-              <div class="quiet">Checking Overed account…</div>
+              <div class="quiet" data-i18n="auth.checking">Checking Overed account…</div>
             </div>
 
             <div id="view-offline" class="pilot-center" style="display:none;text-align:center;gap:10px">
-              <div class="quiet">Accounts are disabled on this server. Choose Independent in OveredV to join Free Battle.</div>
+              <div class="quiet" data-i18n="auth.offline">Accounts are disabled on this server. Choose Independent in OveredV to join Free Battle.</div>
             </div>
 
             <!-- Signed-out Auth View -->
@@ -1817,113 +1826,113 @@
                 </div>
 
                 <div class="wf-row">
-                  <label class="wf-lbl" for="li-user">callsign</label>
+                  <label class="wf-lbl" for="li-user" data-i18n="auth.callsign">callsign</label>
                   <div class="wf-inp-wrap">
                     <input id="li-user" class="wf-inp" name="username" autocomplete="username" minlength="3" maxlength="16" required placeholder="Raven">
                   </div>
                 </div>
 
                 <div class="wf-row">
-                  <label class="wf-lbl" for="li-pass">password</label>
+                  <label class="wf-lbl" for="li-pass" data-i18n="auth.password">password</label>
                   <div class="wf-inp-wrap">
                     <input id="li-pass" class="wf-inp has-act" name="password" type="password" autocomplete="current-password" required placeholder="••••••••">
-                    <button class="inp-act pw-toggle" type="button" data-pw="li-pass" aria-label="Show password">SHOW</button>
+                    <button class="inp-act pw-toggle" type="button" data-pw="li-pass" aria-label="Show password" data-i18n="auth.show" data-i18n-aria="auth.showAria">SHOW</button>
                   </div>
                 </div>
 
                 <div id="tok-wrap" class="wf-row" style="display:none">
-                  <label class="wf-lbl" for="li-tok">code</label>
+                  <label class="wf-lbl" for="li-tok" data-i18n="auth.code">code</label>
                   <div class="wf-inp-wrap">
-                    <input id="li-tok" class="wf-inp has-act" name="token" autocomplete="one-time-code" maxlength="64" placeholder="Email code">
-                    <button id="btn-resend" class="inp-act" type="button">RESEND</button>
+                    <input id="li-tok" class="wf-inp has-act" name="token" autocomplete="one-time-code" maxlength="64" placeholder="Email code" data-i18n-placeholder="auth.emailCodePh">
+                    <button id="btn-resend" class="inp-act" type="button" data-i18n="auth.resend">RESEND</button>
                   </div>
                 </div>
 
                 <div class="wf-actions">
-                  <button class="btn-wf primary" type="submit" data-label="SIGN IN" data-busy="SIGNING IN...">SIGN IN</button>
-                  <button id="btn-go-register" class="btn-wf" type="button">REGISTER</button>
+                  <button class="btn-wf primary" type="submit" data-label="SIGN IN" data-busy="SIGNING IN..." data-i18n="auth.signIn" data-i18n-label="auth.signIn" data-i18n-busy="auth.signingIn">SIGN IN</button>
+                  <button id="btn-go-register" class="btn-wf" type="button" data-i18n="auth.register">REGISTER</button>
                 </div>
 
                 <div class="wf-sublinks">
-                  <button id="btn-go-recover" class="btn-link-subtle" type="button">recover account</button>
-                  <button id="btn-toggle-tok" class="btn-link-subtle" type="button">first-time code?</button>
+                  <button id="btn-go-recover" class="btn-link-subtle" type="button" data-i18n="auth.recover">recover account</button>
+                  <button id="btn-toggle-tok" class="btn-link-subtle" type="button" data-i18n="auth.firstTimeCode">first-time code?</button>
                 </div>
               </form>
 
               <!-- Subpane 2: Register -->
               <form id="pane-register" class="auth-subpane" autocomplete="on">
                 <div class="subview-hd">
-                  <b>Create OVERED Account</b>
-                  <button class="btn-back" type="button" data-auth-back="login">← SIGN IN</button>
+                  <b data-i18n="auth.createTitle">Create OVERED Account</b>
+                  <button class="btn-back" type="button" data-auth-back="login" data-i18n="auth.backSignIn">← SIGN IN</button>
                 </div>
 
                 <div class="wf-row">
-                  <label class="wf-lbl" for="rg-user">callsign</label>
+                  <label class="wf-lbl" for="rg-user" data-i18n="auth.callsign">callsign</label>
                   <div class="wf-inp-wrap">
                     <input id="rg-user" class="wf-inp" name="username" autocomplete="username" minlength="3" maxlength="16" pattern="[A-Za-z][A-Za-z0-9_-]{2,15}" required placeholder="Raven_01">
                   </div>
                 </div>
 
                 <div class="wf-row">
-                  <label class="wf-lbl" for="rg-email">email</label>
+                  <label class="wf-lbl" for="rg-email" data-i18n="auth.email">email</label>
                   <div class="wf-inp-wrap">
                     <input id="rg-email" class="wf-inp" name="email" type="email" autocomplete="email" maxlength="64" required placeholder="pilot@example.com">
                   </div>
                 </div>
 
                 <div class="wf-row">
-                  <label class="wf-lbl" for="rg-pass">password</label>
+                  <label class="wf-lbl" for="rg-pass" data-i18n="auth.password">password</label>
                   <div class="wf-inp-wrap">
-                    <input id="rg-pass" class="wf-inp has-act" name="password" type="password" autocomplete="new-password" minlength="6" maxlength="64" required placeholder="6+ characters">
-                    <button class="inp-act pw-toggle" type="button" data-pw="rg-pass" aria-label="Show password">SHOW</button>
+                    <input id="rg-pass" class="wf-inp has-act" name="password" type="password" autocomplete="new-password" minlength="6" maxlength="64" required placeholder="6+ characters" data-i18n-placeholder="auth.passHintPh">
+                    <button class="inp-act pw-toggle" type="button" data-pw="rg-pass" aria-label="Show password" data-i18n="auth.show" data-i18n-aria="auth.showAria">SHOW</button>
                   </div>
                 </div>
 
-                <div class="form-hint">Use 3–16 letters, digits, underscores or hyphens. Start with a letter. We’ll email a code to activate your ACV and ACVD account.</div>
+                <div class="form-hint" data-i18n="auth.registerHint">Use 3–16 letters, digits, underscores or hyphens. Start with a letter. We’ll email a code to activate your ACV and ACVD account.</div>
 
-                <button class="btn-wf primary" type="submit" data-label="CREATE ACCOUNT" data-busy="CREATING...">CREATE ACCOUNT</button>
+                <button class="btn-wf primary" type="submit" data-label="CREATE ACCOUNT" data-busy="CREATING..." data-i18n="auth.createBtn" data-i18n-label="auth.createBtn" data-i18n-busy="auth.creating">CREATE ACCOUNT</button>
               </form>
 
               <!-- Subpane 3: Recover Account -->
               <div id="pane-recover" class="auth-subpane">
                 <div class="subview-hd">
-                  <b>Recover Account</b>
-                  <button class="btn-back" type="button" data-auth-back="login">← SIGN IN</button>
+                  <b data-i18n="auth.recoverTitle">Recover Account</b>
+                  <button class="btn-back" type="button" data-auth-back="login" data-i18n="auth.backSignIn">← SIGN IN</button>
                 </div>
 
                 <form id="form-send-reset" style="display:flex;flex-direction:column;gap:8px">
-                  <div class="step-lbl">Step 1 · Send Reset Code</div>
+                  <div class="step-lbl" data-i18n="auth.step1">Step 1 · Send Reset Code</div>
                   <div class="wf-row">
-                    <label class="wf-lbl" for="rc-user">callsign</label>
+                    <label class="wf-lbl" for="rc-user" data-i18n="auth.callsign">callsign</label>
                     <div class="wf-inp-wrap">
                       <input id="rc-user" class="wf-inp" name="username" autocomplete="username" minlength="3" maxlength="16" required placeholder="Raven">
                     </div>
                   </div>
                   <div class="wf-row">
-                    <label class="wf-lbl" for="rc-email">email</label>
+                    <label class="wf-lbl" for="rc-email" data-i18n="auth.email">email</label>
                     <div class="wf-inp-wrap">
                       <input id="rc-email" class="wf-inp" name="email" type="email" autocomplete="email" maxlength="64" required placeholder="pilot@example.com">
                     </div>
                   </div>
-                  <button class="btn-wf" type="submit" data-label="SEND RESET CODE" data-busy="SENDING...">SEND RESET CODE</button>
+                  <button class="btn-wf" type="submit" data-label="SEND RESET CODE" data-busy="SENDING..." data-i18n="auth.sendReset" data-i18n-label="auth.sendReset" data-i18n-busy="auth.sending">SEND RESET CODE</button>
                 </form>
 
                 <form id="form-apply-reset" style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
-                  <div class="step-lbl">Step 2 · Set New Password</div>
+                  <div class="step-lbl" data-i18n="auth.step2">Step 2 · Set New Password</div>
                   <div class="wf-row">
-                    <label class="wf-lbl" for="rc-code">code</label>
+                    <label class="wf-lbl" for="rc-code" data-i18n="auth.code">code</label>
                     <div class="wf-inp-wrap">
-                      <input id="rc-code" class="wf-inp" name="token" autocomplete="one-time-code" maxlength="64" required placeholder="Code from email">
+                      <input id="rc-code" class="wf-inp" name="token" autocomplete="one-time-code" maxlength="64" required placeholder="Code from email" data-i18n-placeholder="auth.codeFromEmailPh">
                     </div>
                   </div>
                   <div class="wf-row">
-                    <label class="wf-lbl" for="rc-newpass">new pass</label>
+                    <label class="wf-lbl" for="rc-newpass" data-i18n="auth.newPass">new pass</label>
                     <div class="wf-inp-wrap">
-                      <input id="rc-newpass" class="wf-inp has-act" name="new_password" type="password" autocomplete="new-password" minlength="6" maxlength="64" required placeholder="New password">
-                      <button class="inp-act pw-toggle" type="button" data-pw="rc-newpass" aria-label="Show password">SHOW</button>
+                      <input id="rc-newpass" class="wf-inp has-act" name="new_password" type="password" autocomplete="new-password" minlength="6" maxlength="64" required placeholder="New password" data-i18n-placeholder="auth.newPassPh">
+                      <button class="inp-act pw-toggle" type="button" data-pw="rc-newpass" aria-label="Show password" data-i18n="auth.show" data-i18n-aria="auth.showAria">SHOW</button>
                     </div>
                   </div>
-                  <button class="btn-wf primary" type="submit" data-label="SET NEW PASSWORD" data-busy="UPDATING...">SET NEW PASSWORD</button>
+                  <button class="btn-wf primary" type="submit" data-label="SET NEW PASSWORD" data-busy="UPDATING..." data-i18n="auth.setNewPass" data-i18n-label="auth.setNewPass" data-i18n-busy="auth.updating">SET NEW PASSWORD</button>
                 </form>
               </div>
 
@@ -1935,38 +1944,38 @@
               <div class="pf-hero">
                 <div class="pf-crest">
                   <span class="pf-mono" id="pf-mono">OV</span>
-                  <span class="pf-etag" id="pf-emblem-tag">PILOT</span>
+                  <span class="pf-etag" id="pf-emblem-tag" data-i18n="pf.emblemTag">PILOT</span>
                 </div>
                 <div class="pf-id">
                   <div class="pf-name" id="pf-name">—</div>
                   <div class="pf-meta" id="pf-meta">@—</div>
                 </div>
-                <button id="btn-expand" class="expand-btn" type="button" title="Friends &amp; Settings" aria-label="Open Friends and Settings" hidden>+</button>
+                <button id="btn-expand" class="expand-btn" type="button" title="Friends &amp; Settings" aria-label="Open Friends and Settings" data-i18n-title="pf.expandTitle" data-i18n-aria="pf.expandAria" hidden>+</button>
               </div>
 
               <div class="pf-stats">
                 <div class="pf-stat">
-                  <span>ACV team</span>
-                  <b id="pf-team">No team</b>
+                  <span data-i18n="pf.acvTeam">ACV team</span>
+                  <b id="pf-team" data-i18n="pf.noTeam">No team</b>
                 </div>
                 <div class="pf-stat">
-                  <span>ACVD team</span>
+                  <span data-i18n="pf.acvdTeam">ACVD team</span>
                   <b id="pf-team-vd">—</b>
                 </div>
                 <div class="pf-stat">
-                  <span>Friends</span>
+                  <span data-i18n="pf.friends">Friends</span>
                   <b id="pf-friend-brief">0 online / 0</b>
                 </div>
                 <div class="pf-stat">
-                  <span>Requests</span>
-                  <b id="pf-req-brief">None</b>
+                  <span data-i18n="pf.requests">Requests</span>
+                  <b id="pf-req-brief" data-i18n="pf.none">None</b>
                 </div>
               </div>
 
               <div class="pf-actions">
-                <button id="btn-open-modal" class="btn-wf primary full" type="button">FRIENDS &amp; SETTINGS</button>
-                <button id="btn-copy-link" class="btn-wf" type="button">COPY FRIEND LINK</button>
-                <button id="btn-logout-quick" class="btn-wf" type="button">SIGN OUT</button>
+                <button id="btn-open-modal" class="btn-wf primary full" type="button" data-i18n="pf.openModal">FRIENDS &amp; SETTINGS</button>
+                <button id="btn-copy-link" class="btn-wf" type="button" data-i18n="pf.copyFriendLink">COPY FRIEND LINK</button>
+                <button id="btn-logout-quick" class="btn-wf" type="button" data-i18n="pf.signOut">SIGN OUT</button>
               </div>
               <div id="pf-card-msg" class="msg" role="status" aria-live="polite"></div>
             </div>
@@ -1976,126 +1985,126 @@
         <!-- Right Pane 2: HOW TO CONNECT -->
         <div id="rpane-connect" class="fpanel-pane" role="tabpanel" aria-labelledby="rtab-connect">
           <div class="pane-scroll">
-            <div class="mini-tabs" role="group" aria-label="Setup game">
+            <div class="mini-tabs" role="group" aria-label="Setup game" data-i18n-aria="conn.setupGame.aria">
               <button class="mini-tab" type="button" data-setup="acv">ACV · 01.03</button>
               <button class="mini-tab" type="button" data-setup="acvd">ACVD · 01.02</button>
             </div>
-            <div class="mini-tabs client-tabs" role="group" aria-label="Client platform">
-              <button class="mini-tab active" type="button" aria-pressed="true" data-conn="overedv">OVEREDV</button>
-              <button class="mini-tab" type="button" aria-pressed="false" data-conn="rpcs3">RPCS3</button>
-              <button class="mini-tab" type="button" aria-pressed="false" data-conn="interop">OTHER CLIENTS</button>
+            <div class="mini-tabs client-tabs" role="group" aria-label="Client platform" data-i18n-aria="conn.platform.aria">
+              <button class="mini-tab active" type="button" aria-pressed="true" data-conn="overedv" data-i18n="conn.overedvTab">OVEREDV</button>
+              <button class="mini-tab" type="button" aria-pressed="false" data-conn="rpcs3" data-i18n="conn.rpcs3Tab">RPCS3</button>
+              <button class="mini-tab" type="button" aria-pressed="false" data-conn="interop" data-i18n="conn.interopTab">OTHER CLIENTS</button>
             </div>
 
             <div id="conn-overedv" class="connect-pane active">
               <ol class="step-list">
-                <li>Install <button class="inline-link" type="button" data-go="download">OveredV</button>. The setup wizard checks your PS3 dump and installs the update for <b data-game="acv">Armored Core V (BLUS30516)</b><b data-game="acvd">Verdict Day (BLUS31194)</b>.</li>
-                <li>Choose the game in the Hub. For <b>Overed</b>, sign in with your OveredLink callsign. Choose <b>PLAY WORLD MODE</b> for <b data-game="acv">The City and team Conquest</b><b data-game="acvd">Verdict War and faction fronts</b> or <b>FREE BATTLE / CO-OP (OVERED)</b> for custom rooms.</li>
-                <li id="indep-step">For guest play, choose <b>INDEPENDENT</b>. Free Battle uses separate, unranked lobbies. No sign-in required.</li>
+                <li><span data-i18n="conn.overedv.s1a">Install </span><button class="inline-link" type="button" data-go="download">OveredV</button><span data-i18n="conn.overedv.s1b">. The setup wizard checks your PS3 dump and installs the update for </span><b data-game="acv" data-i18n="conn.game.acvFull">Armored Core V (BLUS30516)</b><b data-game="acvd" data-i18n="conn.game.acvdFull">Verdict Day (BLUS31194)</b><span data-i18n="conn.overedv.s1c">.</span></li>
+                <li><span data-i18n="conn.overedv.s2a">Choose the game in the Hub. For </span><b>Overed</b><span data-i18n="conn.overedv.s2b">, sign in with your OveredLink callsign. Choose </span><b data-i18n="conn.overedv.playWorld">PLAY WORLD MODE</b><span data-i18n="conn.overedv.s2c"> for </span><b data-game="acv" data-i18n="conn.overedv.worldAcv">The City and team Conquest</b><b data-game="acvd" data-i18n="conn.overedv.worldAcvd">Verdict War and faction fronts</b><span data-i18n="conn.overedv.s2d"> or </span><b>FREE BATTLE / CO-OP (OVERED)</b><span data-i18n="conn.overedv.s2e"> for custom rooms.</span></li>
+                <li id="indep-step"><span data-i18n="conn.overedv.s3a">For guest play, choose </span><b>INDEPENDENT</b><span data-i18n="conn.overedv.s3b">. Free Battle uses separate, unranked lobbies. No sign-in required.</span></li>
               </ol>
-              <div class="quiet">OveredV configures these servers automatically. No manual patches or keys required.</div>
+              <div class="quiet" data-i18n="conn.overedv.autoNote">OveredV configures these servers automatically. No manual patches or keys required.</div>
 
               <div class="addr-list">
                 <div class="addr-row">
                   <span class="addr-l"><span class="addr-tag">OVERED</span><code>v.overed.link:31313</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:31313" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row" data-game="acvd">
                   <span class="addr-l"><span class="addr-tag">ACVD WORLD</span><code>vd.overed.link:50011</code></span>
-                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row" data-game="acv">
                   <span class="addr-l"><span class="addr-tag">ACV WORLD</span><code>v.overed.link:50017</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row">
                   <span class="addr-l"><span class="addr-tag cy">INDEPENDENT</span><code>v.overed.link:36100</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:36100" data-i18n="common.copy">COPY</button>
                 </div>
               </div>
             </div>
 
             <div id="conn-rpcs3" class="connect-pane">
               <div class="rpcn-warn" data-game="acv">
-                <b>ACV — 1 World Mode Save per OveredLink Account</b><br> Sharing one account across two saves or two PCs with different <code>GPROG.DAT</code> files causes ACV to display &quot;Found save data on server&quot; and overwrite mismatched local progress. Back up every <code>dev_hdd0/home/00000001/savedata/BLUS30516*</code> folder (whole folder, e.g. <code>BLUS30516GAMEDAT0C8/</code>) before joining World Mode, copy the whole folder when moving machines, or register a separate account for a second pilot.
+                <b><span data-i18n="conn.rpcs3.warnPrefix">ACV — </span><span data-i18n="conn.rpcs3.warnTitle">1 World Mode Save per OveredLink Account</span></b><br><span data-i18n="conn.rpcs3.warn1"> Sharing one account across two saves or two PCs with different </span><code>GPROG.DAT</code><span data-i18n="conn.rpcs3.warn2"> files causes ACV to display &quot;Found save data on server&quot; and overwrite mismatched local progress. Back up every </span><code>dev_hdd0/home/00000001/savedata/BLUS30516*</code><span data-i18n="conn.rpcs3.warn3"> folder (whole folder, e.g. </span><code>BLUS30516GAMEDAT0C8/</code><span data-i18n="conn.rpcs3.warn4">) before joining World Mode, copy the whole folder when moving machines, or register a separate account for a second pilot.</span>
               </div>
               <div class="rpcn-note">
-                <b>Overed crossplay</b> uses its own RPCN server. Independent lobbies require OveredV.
+                <b data-i18n="conn.rpcs3.crossplayTitle">Overed crossplay</b><span data-i18n="conn.rpcs3.crossplayRest"> uses its own RPCN server. Independent lobbies require OveredV.</span>
               </div>
               <ol class="step-list">
-                <li>Register under <button class="inline-link" type="button" data-go="pilot">Pilot ID</button>. Your Overed login works for both games and is separate from public RPCN.</li>
-                <li>In RPCS3 open <b>Configuration → RPCN</b> or <b>Manage → Network Services → RPCN</b>. Under <b>Account → Hosts → Add</b>, enter <code>v.overed.link:31313</code>. Select that host and sign in with your callsign, password and email code.</li>
-                <li>Right-click <b data-game="acv">Armored Core V (BLUS30516 / BLES01440 / BLJS10150)</b><b data-game="acvd">Verdict Day (BLUS31194 / BLES01898 / BLJM61014 / PSN)</b>. Open <b>Create / Change Custom Configuration → Network</b>. Set Network Status to <b>Connected</b>, PSN Status to <b>RPCN</b> and DNS to <code>8.8.8.8</code>. Enable <b>UPnP</b>, leave IP/Hosts switches empty and save.</li>
+                <li><span data-i18n="conn.rpcs3.s1a">Register under </span><button class="inline-link" type="button" data-go="pilot" data-i18n="conn.rpcs3.s1Link">Pilot ID</button><span data-i18n="conn.rpcs3.s1b">. Your Overed login works for both games and is separate from public RPCN.</span></li>
+                <li><span data-i18n="conn.rpcs3.s2a">In RPCS3 open </span><b>Configuration → RPCN</b><span data-i18n="conn.rpcs3.s2b"> or </span><b>Manage → Network Services → RPCN</b><span data-i18n="conn.rpcs3.s2c">. Under </span><b>Account → Hosts → Add</b><span data-i18n="conn.rpcs3.s2d">, enter </span><code>v.overed.link:31313</code><span data-i18n="conn.rpcs3.s2e">. Select that host and sign in with your callsign, password and email code.</span></li>
+                <li><span data-i18n="conn.rpcs3.s3a">Right-click </span><b data-game="acv" data-i18n="conn.game.acvRegions">Armored Core V (BLUS30516 / BLES01440 / BLJS10150)</b><b data-game="acvd" data-i18n="conn.game.acvdRegions">Verdict Day (BLUS31194 / BLES01898 / BLJM61014 / PSN)</b><span data-i18n="conn.rpcs3.s3b">. Open </span><b>Create / Change Custom Configuration → Network</b><span data-i18n="conn.rpcs3.s3c">. Set Network Status to </span><b>Connected</b><span data-i18n="conn.rpcs3.s3d">, PSN Status to </span><b>RPCN</b><span data-i18n="conn.rpcs3.s3e"> and DNS to </span><code>8.8.8.8</code><span data-i18n="conn.rpcs3.s3f">. Enable </span><b>UPnP</b><span data-i18n="conn.rpcs3.s3g">, leave IP/Hosts switches empty and save.</span></li>
               </ol>
-              <div class="rpcn-note">RPCS3 uses direct P2P UDP 3658. If matches fail, check UPnP or port forwarding. Double NAT or carrier-grade NAT may prevent direct connections. OveredV supports relay play.</div>
+              <div class="rpcn-note" data-i18n="conn.rpcs3.p2p">RPCS3 uses direct P2P UDP 3658. If matches fail, check UPnP or port forwarding. Double NAT or carrier-grade NAT may prevent direct connections. OveredV supports relay play.</div>
               <div id="setup-files" class="setup-files">
-                <h3 class="sub-hd">Optional · World Mode files</h3>
-                <div class="mini-tabs" role="group" aria-label="RPCS3 patch and key game">
-                  <button class="mini-tab" type="button" data-setup="acv">ACV · The City</button>
-                  <button class="mini-tab" type="button" data-setup="acvd">ACVD · Verdict War</button>
+                <h3 class="sub-hd"><span data-i18n="conn.rpcs3.filesHd">Optional · World Mode files</span></h3>
+                <div class="mini-tabs" role="group" aria-label="RPCS3 patch and key game" data-i18n-aria="conn.rpcs3.filesAria">
+                  <button class="mini-tab" type="button" data-setup="acv" data-i18n="conn.rpcs3.tabAcv">ACV · The City</button>
+                  <button class="mini-tab" type="button" data-setup="acvd" data-i18n="conn.rpcs3.tabAcvd">ACVD · Verdict War</button>
                 </div>
-                <div class="quiet">Use unpacked game files. Import the selected game’s YML in <b>Manage → Game Patches</b>, enable the OveredLink patch and save. Back up <code>PS3_GAME/USRDIR/system/publickey.pem</code> and replace it with the key below. ACV and ACVD require different keys and patches.</div>
+                <div class="quiet"><span data-i18n="conn.rpcs3.files1">Use unpacked game files. Import the selected game’s YML in </span><b>Manage → Game Patches</b><span data-i18n="conn.rpcs3.files2">, enable the OveredLink patch and save. Back up </span><code>PS3_GAME/USRDIR/system/publickey.pem</code><span data-i18n="conn.rpcs3.files3"> and replace it with the key below. ACV and ACVD require different keys and patches.</span></div>
                 <div class="dl-row" data-game="acv">
-                  <a id="dl-rpcs3-patch" class="btn-sm" href="/api/world/rpcs3-patch?title=acv" download="overedlink_acv_world_patch.yml">ACV PATCH .YML</a>
-                  <a id="dl-rpcs3-pubkey" class="btn-sm" href="/api/world/pubkey?title=acv" download="publickey.pem">ACV PUBLIC KEY</a>
+                  <a id="dl-rpcs3-patch" class="btn-sm" href="/api/world/rpcs3-patch?title=acv" download="overedlink_acv_world_patch.yml" data-i18n="conn.rpcs3.dlPatchAcv">ACV PATCH .YML</a>
+                  <a id="dl-rpcs3-pubkey" class="btn-sm" href="/api/world/pubkey?title=acv" download="publickey.pem" data-i18n="conn.rpcs3.dlKeyAcv">ACV PUBLIC KEY</a>
                 </div>
                 <div class="dl-row" data-game="acvd">
-                  <a id="dl-rpcs3-patch-acvd" class="btn-sm" href="/api/world/rpcs3-patch?title=acvd" download="overedlink_acvd_world_patch.yml">ACVD PATCH .YML</a>
-                  <a id="dl-rpcs3-pubkey-acvd" class="btn-sm" href="/api/world/pubkey?title=acvd" download="publickey.pem">ACVD PUBLIC KEY</a>
+                  <a id="dl-rpcs3-patch-acvd" class="btn-sm" href="/api/world/rpcs3-patch?title=acvd" download="overedlink_acvd_world_patch.yml" data-i18n="conn.rpcs3.dlPatchAcvd">ACVD PATCH .YML</a>
+                  <a id="dl-rpcs3-pubkey-acvd" class="btn-sm" href="/api/world/pubkey?title=acvd" download="publickey.pem" data-i18n="conn.rpcs3.dlKeyAcvd">ACVD PUBLIC KEY</a>
                 </div>
 
               </div>
               <div class="addr-list">
                 <div class="addr-row">
                   <span class="addr-l"><span class="addr-tag">RPCN</span><code>v.overed.link:31313</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:31313" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row" data-game="acv">
                   <span class="addr-l"><span class="addr-tag">ACV WORLD</span><code>v.overed.link:50017</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row" data-game="acvd">
                   <span class="addr-l"><span class="addr-tag">ACVD WORLD</span><code>vd.overed.link:50011</code></span>
-                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011" data-i18n="common.copy">COPY</button>
                 </div>
               </div>
               <div class="rpcn-note">
-                Switch RPCS3 back to <code>np.rpcs3.net</code> for other games. OveredLink serves Armored Core only.
+                <span data-i18n="conn.rpcs3.switchBack1">Switch RPCS3 back to </span><code>np.rpcs3.net</code><span data-i18n="conn.rpcs3.switchBack2"> for other games. OveredLink serves Armored Core only.</span>
               </div>
             </div>
 
             <div id="conn-interop" class="connect-pane">
               <div class="rpcn-note">
-                <b>Open Cross-Client Network</b> — Any protocol-compatible client, static recompilation (e.g. <code>MechanizedRecomp</code>), or emulator is welcome to connect to <code>v.overed.link</code> &amp; <code>vd.overed.link</code> so the Gen-5 community stays united.
+                <b data-i18n="conn.interop.noteTitle">Open Cross-Client Network</b><span data-i18n="conn.interop.note1"> — Any protocol-compatible client, static recompilation (e.g. </span><code>MechanizedRecomp</code><span data-i18n="conn.interop.note2">), or emulator is welcome to connect to </span><code>v.overed.link</code><span data-i18n="conn.interop.note3"> &amp; </span><code>vd.overed.link</code><span data-i18n="conn.interop.note4"> so the Gen-5 community stays united.</span>
               </div>
               <ol class="step-list">
-                <li><b>Test locally during bring-up:</b> Self-host <a href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">OveredLink</a> locally while developing networking, then point players at <code>overed.link</code> once stable. PRs for <b>Xenia / Xbox 360</b> bridges are welcome.</li>
-                <li><b>Match title IDs &amp; updates:</b> Use <code data-game="acv">NPWR03050_00</code><code data-game="acvd">NPWR04749_00</code> with <b data-game="acv">ACV Update 01.03 (US/EU/JP)</b><b data-game="acvd">ACVD Update 01.02 + live HTTP regulation (US/EU/JP disc &amp; PSN)</b> and isolated World RSA keys.</li>
-                <li><b>Simulation &amp; fairness parity:</b> Enforce <code>30 / 60 / 90 FPS</code> dynamic-<code>dt</code> physics/cooldown parity with 30 Hz PS3 peers and lock out modified part regulations online.</li>
+                <li><b data-i18n="conn.interop.s1Title">Test locally during bring-up:</b><span data-i18n="conn.interop.s1a"> Self-host </span><a href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">OveredLink</a><span data-i18n="conn.interop.s1b"> locally while developing networking, then point players at </span><code>overed.link</code><span data-i18n="conn.interop.s1c"> once stable. PRs for </span><b data-i18n="conn.interop.s1Xenia">Xenia / Xbox 360</b><span data-i18n="conn.interop.s1d"> bridges are welcome.</span></li>
+                <li><b data-i18n="conn.interop.s2Title">Match title IDs &amp; updates:</b><span data-i18n="conn.interop.s2a"> Use </span><code data-game="acv">NPWR03050_00</code><code data-game="acvd">NPWR04749_00</code><span data-i18n="conn.interop.s2b"> with </span><b data-game="acv" data-i18n="conn.interop.s2Acv">ACV Update 01.03 (US/EU/JP)</b><b data-game="acvd" data-i18n="conn.interop.s2Acvd">ACVD Update 01.02 + live HTTP regulation (US/EU/JP disc &amp; PSN)</b><span data-i18n="conn.interop.s2c"> and isolated World RSA keys.</span></li>
+                <li><b data-i18n="conn.interop.s3Title">Simulation &amp; fairness parity:</b><span data-i18n="conn.interop.s3a"> Enforce </span><code>30 / 60 / 90 FPS</code><span data-i18n="conn.interop.s3b"> dynamic-</span><code>dt</code><span data-i18n="conn.interop.s3c"> physics/cooldown parity with 30 Hz PS3 peers and lock out modified part regulations online.</span></li>
               </ol>
               <div class="dl-row">
-                <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/blob/main/CLIENT_INTEROP.md" target="_blank" rel="noopener">CLIENT INTEROP SPEC →</a>
-                <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/blob/main/PROTOCOL.md" target="_blank" rel="noopener">WIRE PROTOCOL →</a>
+                <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/blob/main/CLIENT_INTEROP.md" target="_blank" rel="noopener" data-i18n="conn.interop.specLink">CLIENT INTEROP SPEC →</a>
+                <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/blob/main/PROTOCOL.md" target="_blank" rel="noopener" data-i18n="conn.interop.protoLink">WIRE PROTOCOL →</a>
               </div>
               <div class="addr-list">
                 <div class="addr-row">
                   <span class="addr-l"><span class="addr-tag">RPCN TLS</span><code>v.overed.link:31313</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:31313" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row" data-game="acv">
                   <span class="addr-l"><span class="addr-tag">ACV WORLD</span><code>v.overed.link:50017</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row" data-game="acvd">
                   <span class="addr-l"><span class="addr-tag">ACVD WORLD</span><code>vd.overed.link:50011</code></span>
-                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row" data-game="acvd">
                   <span class="addr-l"><span class="addr-tag">ACVD REG</span><code>http://vd.overed.link/regulation/contents_101.bin</code></span>
-                  <button class="copy-btn" type="button" data-copy="http://vd.overed.link/regulation/contents_101.bin">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="http://vd.overed.link/regulation/contents_101.bin" data-i18n="common.copy">COPY</button>
                 </div>
                 <div class="addr-row">
                   <span class="addr-l"><span class="addr-tag cy">PSNR / OVRL</span><code>v.overed.link:36100</code></span>
-                  <button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:36100" data-i18n="common.copy">COPY</button>
                 </div>
               </div>
             </div>
@@ -2105,53 +2114,53 @@
         <!-- Right Pane 3: DOWNLOAD & INFO -->
         <div id="rpane-download" class="fpanel-pane" role="tabpanel" aria-labelledby="rtab-download">
           <div class="pane-scroll">
-            <h3 class="sub-hd">OveredV client <span>ACV + ACVD</span></h3>
+            <h3 class="sub-hd"><span data-i18n="dl.hd">OveredV client</span> <span>ACV + ACVD</span></h3>
             <a id="dl-hero" class="dl-hero" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener">
-              DOWNLOAD OVEREDV (<span id="dl-ver">v0.9.13-beta</span>)
+              <span data-i18n="dl.heroPrefix">DOWNLOAD OVEREDV</span> (<span id="dl-ver">v0.9.13-beta</span>)
             </a>
 
             <div class="dl-links">
-              <a class="dl-link" href="https://github.com/shameless-vibecoder/OveredV" target="_blank" rel="noopener">CLIENT GITHUB</a>
-              <a class="dl-link" href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">SELF-HOST SERVER</a>
+              <a class="dl-link" href="https://github.com/shameless-vibecoder/OveredV" target="_blank" rel="noopener" data-i18n="dl.github">CLIENT GITHUB</a>
+              <a class="dl-link" href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener" data-i18n="dl.selfHost">SELF-HOST SERVER</a>
             </div>
 
-            <button class="btn-wf" type="button" data-guide="rpcs3">RPCS3 · Game patches &amp; keys →</button>
+            <button class="btn-wf" type="button" data-guide="rpcs3" data-i18n="dl.rpcs3Guide">RPCS3 · Game patches &amp; keys →</button>
             <div class="mode-grid">
               <div class="mode-box or">
                 <b>OVERED</b>
-                <p id="mode-world-desc">Sign in for crossplay, friends and World Mode in ACV and ACVD.</p>
+                <p id="mode-world-desc" data-i18n="dl.modeOveredDesc">Sign in for crossplay, friends and World Mode in ACV and ACVD.</p>
               </div>
               <div class="mode-box cy">
                 <b>INDEPENDENT</b>
-                <p>No account required. Instant IP-masked Free Battle lobbies for OveredV players.</p>
+                <p data-i18n="dl.modeIndepDesc">No account required. Instant IP-masked Free Battle lobbies for OveredV players.</p>
               </div>
             </div>
 
             <div class="req-box">
-              <b>Requirements</b>
-              <div>• Your own legal PS3 dump of <code>BLUS30516</code> (Armored Core V US) and/or <code>BLUS31194</code> (Armored Core: Verdict Day US)</div>
-              <div>• PS3 firmware <code>dev_flash</code> (<code>libsre.sprx</code>, <code>libspurs_jq.sprx</code> &amp; optional <code>flashMP3.pic</code> via RPCS3)</div>
-              <div>• Official updates (<code>01.03</code> for ACV, <code>01.02</code> for ACVD — auto-downloaded in OveredV Setup Wizard)</div>
+              <b data-i18n="dl.reqTitle">Requirements</b>
+              <div><span data-i18n="dl.req1a">• Your own legal PS3 dump of </span><code>BLUS30516</code><span data-i18n="dl.req1b"> (Armored Core V US) and/or </span><code>BLUS31194</code><span data-i18n="dl.req1c"> (Armored Core: Verdict Day US)</span></div>
+              <div><span data-i18n="dl.req2a">• PS3 firmware </span><code>dev_flash</code><span data-i18n="dl.req2b"> (</span><code>libsre.sprx</code>, <code>libspurs_jq.sprx</code><span data-i18n="dl.req2c"> &amp; optional </span><code>flashMP3.pic</code><span data-i18n="dl.req2d"> via RPCS3)</span></div>
+              <div><span data-i18n="dl.req3a">• Official updates (</span><code>01.03</code><span data-i18n="dl.req3b"> for ACV, </span><code>01.02</code><span data-i18n="dl.req3c"> for ACVD — auto-downloaded in OveredV Setup Wizard)</span></div>
             </div>
 
             <details class="faq">
-              <summary>How do the two wars differ?</summary>
-              <div id="faq-season-summary" class="faq-body">
+              <summary data-i18n="dl.faq1.q">How do the two wars differ?</summary>
+              <div id="faq-season-summary" class="faq-body" data-i18n="dl.faq1.a">
                 ACV teams fight for 24 blocks across eight sectors in The City. ACVD teams fight for three factions across seven Verdict War fronts. Each game has its own season and boss schedule. Select a game in World War to see the current rotation.
               </div>
             </details>
 
             <details class="faq">
-              <summary>Why a dedicated RPCN server?</summary>
-              <div class="faq-body">
+              <summary data-i18n="dl.faq2.q">Why a dedicated RPCN server?</summary>
+              <div class="faq-body" data-i18n="dl.faq2.a">
                 OveredLink runs the open-source RPCN stack on its own isolated host so OveredV and RPCS3 pilots share World Mode teams, conquest seasons, and web friend links without touching the main public RPCN database. OveredV automatically uses IP-masked relay routing. RPCS3 uses direct P2P UDP 3658.
               </div>
             </details>
 
             <details class="faq">
-              <summary>Can other recompilations or emulators connect?</summary>
+              <summary data-i18n="dl.faq3.q">Can other recompilations or emulators connect?</summary>
               <div class="faq-body">
-                Yes. Public <code>v.overed.link</code> and <code>vd.overed.link</code> servers are open to any protocol-compatible client, static recompilation (e.g. <code>MechanizedRecomp</code>), or emulator so the community isn’t split. Test against a local self-hosted OveredLink server during initial bring-up, respect <code>01.03</code> / <code>01.02</code> regulation and <code>30/60/90 FPS</code> dynamic-<code>dt</code> parity, and feel free to open PRs on <a href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">OveredLink</a> for Xenia / Xbox 360 bridges. See <a href="https://github.com/shameless-vibecoder/OveredLink/blob/main/CLIENT_INTEROP.md" target="_blank" rel="noopener">CLIENT_INTEROP.md</a>.
+                <span data-i18n="dl.faq3.a1">Yes. Public </span><code>v.overed.link</code><span data-i18n="dl.faq3.a2"> and </span><code>vd.overed.link</code><span data-i18n="dl.faq3.a3"> servers are open to any protocol-compatible client, static recompilation (e.g. </span><code>MechanizedRecomp</code><span data-i18n="dl.faq3.a4">), or emulator so the community isn’t split. Test against a local self-hosted OveredLink server during initial bring-up, respect </span><code>01.03</code><span data-i18n="dl.faq3.a5"> / </span><code>01.02</code><span data-i18n="dl.faq3.a6"> regulation and </span><code>30/60/90 FPS</code><span data-i18n="dl.faq3.a7"> dynamic-</span><code>dt</code><span data-i18n="dl.faq3.a8"> parity, and feel free to open PRs on </span><a href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">OveredLink</a><span data-i18n="dl.faq3.a9"> for Xenia / Xbox 360 bridges. See </span><a href="https://github.com/shameless-vibecoder/OveredLink/blob/main/CLIENT_INTEROP.md" target="_blank" rel="noopener">CLIENT_INTEROP.md</a><span data-i18n="dl.faq3.a10">.</span>
               </div>
             </details>
           </div>
@@ -2161,22 +2170,22 @@
 
   </section>
 
-  <section class="bottom-boxes" aria-label="Network status and shortcuts">
+  <section class="bottom-boxes" aria-label="Network status and shortcuts" data-i18n-aria="bottom.aria">
     <button class="status-box active" type="button" data-jump-ltab="pilots">
-      <span class="sb-top"><span class="sb-title"><span id="dot-overed" class="dot"></span>OVERED</span><span class="sb-tag">PILOT MAP ↗</span></span>
-      <span id="rpcn-summary" class="sb-val or">Checking…</span>
+      <span class="sb-top"><span class="sb-title"><span id="dot-overed" class="dot"></span>OVERED</span><span class="sb-tag" data-i18n="bottom.pilotsTag">PILOT MAP ↗</span></span>
+      <span id="rpcn-summary" class="sb-val or" data-i18n="bottom.checking">Checking…</span>
     </button>
     <button class="status-box" type="button" data-jump-ltab="world" data-jump-game="acv">
-      <span class="sb-top"><span class="sb-title"><span id="dot-world" class="dot"></span>ACV</span><span class="sb-tag">THE CITY ↗</span></span>
-      <span id="world-summary" class="sb-val or">Checking…</span>
+      <span class="sb-top"><span class="sb-title"><span id="dot-world" class="dot"></span>ACV</span><span class="sb-tag" data-i18n="bottom.cityTag">THE CITY ↗</span></span>
+      <span id="world-summary" class="sb-val or" data-i18n="bottom.checking">Checking…</span>
     </button>
     <button class="status-box" type="button" data-jump-ltab="world" data-jump-game="acvd">
-      <span class="sb-top"><span class="sb-title"><span id="dot-vd" class="dot"></span>ACVD</span><span class="sb-tag">VERDICT WAR ↗</span></span>
-      <span id="vd-summary" class="sb-val or">Checking…</span>
+      <span class="sb-top"><span class="sb-title"><span id="dot-vd" class="dot"></span>ACVD</span><span class="sb-tag" data-i18n="bottom.vdTag">VERDICT WAR ↗</span></span>
+      <span id="vd-summary" class="sb-val or" data-i18n="bottom.checking">Checking…</span>
     </button>
     <button class="status-box cy" type="button" data-jump-ltab="lobbies">
-      <span class="sb-top"><span class="sb-title"><span id="dot-indep" class="dot"></span>INDEPENDENT</span><span class="sb-tag">LOBBIES ↗</span></span>
-      <span id="psnr-summary" class="sb-val cy">Checking…</span>
+      <span class="sb-top"><span class="sb-title"><span id="dot-indep" class="dot"></span>INDEPENDENT</span><span class="sb-tag" data-i18n="bottom.lobbiesTag">LOBBIES ↗</span></span>
+      <span id="psnr-summary" class="sb-val cy" data-i18n="bottom.checking">Checking…</span>
     </button>
   </section>
 
@@ -2185,24 +2194,24 @@
     <span class="sep">·</span>
     <span id="uptime-meta">—</span>
     <span class="sep">·</span>
-    <span>ZERO IP LOGGING</span>
+    <span data-i18n="footer.zeroIp">ZERO IP LOGGING</span>
     <span class="sep">·</span>
-    <button id="btn-report-bug" class="btn-sm" type="button" aria-haspopup="dialog" aria-controls="bug-modal">REPORT A BUG</button>
+    <button id="btn-report-bug" class="btn-sm" type="button" aria-haspopup="dialog" aria-controls="bug-modal" data-i18n="footer.reportBug">REPORT A BUG</button>
   </footer>
 </main>
 
 <div id="bug-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bug-modal-title" tabindex="-1">
   <div class="modal">
     <div class="modal-hd">
-      <h2 id="bug-modal-title"><em>//</em>REPORT A BUG</h2>
-      <button id="btn-bug-close" class="btn-ghost" type="button" aria-label="Close bug report dialog">CLOSE</button>
+      <h2 id="bug-modal-title"><em>//</em><span data-i18n="bug.title">REPORT A BUG</span></h2>
+      <button id="btn-bug-close" class="btn-ghost" type="button" aria-label="Close bug report dialog" data-i18n="bug.close" data-i18n-aria="bug.closeAria">CLOSE</button>
     </div>
     <div class="modal-body">
-      <button id="btn-copy-diagnostics" class="btn-sm" type="button">1. COPY SAFE DIAGNOSTIC SNAPSHOT</button>
+      <button id="btn-copy-diagnostics" class="btn-sm" type="button" data-i18n="bug.copyBtn">1. COPY SAFE DIAGNOSTIC SNAPSHOT</button>
       <span id="bug-copy-status" role="status" aria-live="polite"></span>
-      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2A. OveredV Client Bug (opens GitHub)</a>
-      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">2B. OveredLink Server / Web Bug (opens GitHub)</a>
-      <p class="rpcn-note">Never include passwords, email verification codes, game files, or personal IP addresses.</p>
+      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer" data-i18n="bug.linkV">2A. OveredV Client Bug (opens GitHub)</a>
+      <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer" data-i18n="bug.linkLink">2B. OveredLink Server / Web Bug (opens GitHub)</a>
+      <p class="rpcn-note" data-i18n="bug.note">Never include passwords, email verification codes, game files, or personal IP addresses.</p>
     </div>
   </div>
 </div>
@@ -2211,12 +2220,12 @@
 <div id="pilot-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
   <div class="modal">
     <div class="modal-hd">
-      <h2 id="modal-title"><em>//</em>PILOT FRIENDS &amp; SETTINGS</h2>
-      <button id="btn-modal-close" class="btn-ghost" type="button" aria-label="Close modal">CLOSE</button>
+      <h2 id="modal-title"><em>//</em><span data-i18n="modal.title">PILOT FRIENDS &amp; SETTINGS</span></h2>
+      <button id="btn-modal-close" class="btn-ghost" type="button" aria-label="Close modal" data-i18n="modal.close" data-i18n-aria="modal.closeAria">CLOSE</button>
     </div>
     <div class="modal-tabs" role="tablist">
-      <button class="modal-tab active" type="button" role="tab" aria-selected="true" data-mtab="friends">FRIENDS</button>
-      <button class="modal-tab" type="button" role="tab" aria-selected="false" data-mtab="settings">SETTINGS</button>
+      <button class="modal-tab active" type="button" role="tab" aria-selected="true" data-mtab="friends" data-i18n="modal.tabFriends">FRIENDS</button>
+      <button class="modal-tab" type="button" role="tab" aria-selected="false" data-mtab="settings" data-i18n="modal.tabSettings">SETTINGS</button>
     </div>
     <div class="modal-body">
       <div id="pf-msg" class="msg" role="status" aria-live="polite"></div>
@@ -2225,18 +2234,18 @@
       <div id="mpane-friends" class="modal-pane active">
         <div class="share-box">
           <code id="pf-share-url">https://overed.link/?add=—</code>
-          <button id="btn-modal-copy-link" class="copy-btn" type="button">COPY LINK</button>
+          <button id="btn-modal-copy-link" class="copy-btn" type="button" data-i18n="modal.copyLink">COPY LINK</button>
         </div>
 
         <form id="form-add-friend" class="add-row">
-          <input id="fr-add" class="wf-inp" maxlength="16" placeholder="Add pilot callsign..." required aria-label="Pilot callsign to add">
-          <button class="btn" type="submit" data-label="ADD" data-busy="...">ADD</button>
+          <input id="fr-add" class="wf-inp" maxlength="16" placeholder="Add pilot callsign..." required aria-label="Pilot callsign to add" data-i18n-placeholder="modal.addPh" data-i18n-aria="modal.addAria">
+          <button class="btn" type="submit" data-label="ADD" data-busy="..." data-i18n="modal.add" data-i18n-label="modal.add">ADD</button>
         </form>
 
         <div id="pf-reqs" class="req-list"></div>
 
         <div class="friend-hd">
-          <span>Friends Roster</span>
+          <span data-i18n="modal.friendsRoster">Friends Roster</span>
           <span id="pf-friend-count">0 ONLINE / 0 TOTAL</span>
         </div>
         <div id="pf-friends" class="friend-list"></div>
@@ -2244,18 +2253,18 @@
 
       <!-- Modal Pane: Settings -->
       <div id="mpane-settings" class="modal-pane">
-        <div class="quiet" id="set-meta">Signed in.</div>
+        <div class="quiet" id="set-meta" data-i18n="modal.signedIn">Signed in.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button id="btn-goto-recover" class="btn-ghost" type="button">RESET PASSWORD</button>
-          <button id="btn-logout" class="btn-ghost" type="button">SIGN OUT</button>
+          <button id="btn-goto-recover" class="btn-ghost" type="button" data-i18n="modal.resetPass">RESET PASSWORD</button>
+          <button id="btn-logout" class="btn-ghost" type="button" data-i18n="modal.signOut">SIGN OUT</button>
         </div>
 
         <details class="danger-zone">
-          <summary>Delete Account</summary>
+          <summary data-i18n="modal.deleteSummary">Delete Account</summary>
           <form id="form-delete" style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-            <div class="quiet">Permanently deletes your OVERED login &amp; friends list on this RPCN server. Existing World Mode pilot/team records on the World server remain archived. Enter your password to confirm.</div>
-            <input id="del-pass" class="wf-inp" type="password" autocomplete="current-password" placeholder="Current password" required>
-            <button class="btn-danger" type="submit" data-label="DELETE ACCOUNT PERMANENTLY" data-busy="DELETING...">DELETE ACCOUNT PERMANENTLY</button>
+            <div class="quiet" data-i18n="modal.deleteWarn">Permanently deletes your OVERED login &amp; friends list on this RPCN server. Existing World Mode pilot/team records on the World server remain archived. Enter your password to confirm.</div>
+            <input id="del-pass" class="wf-inp" type="password" autocomplete="current-password" placeholder="Current password" required data-i18n-placeholder="modal.curPassPh">
+            <button class="btn-danger" type="submit" data-label="DELETE ACCOUNT PERMANENTLY" data-busy="DELETING..." data-i18n="modal.deleteBtn" data-i18n-label="modal.deleteBtn" data-i18n-busy="modal.deleting">DELETE ACCOUNT PERMANENTLY</button>
           </form>
         </details>
       </div>
@@ -2263,6 +2272,7 @@
   </div>
 </div>
 
+<script src="/i18n.js" defer></script>
 <script src="/app.js" defer></script>
 </body>
 </html>
