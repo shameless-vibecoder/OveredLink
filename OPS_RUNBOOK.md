@@ -28,7 +28,7 @@ Operational runbook for **`overed.link`**, **`v.overed.link`** (*Armored Core V*
 1. **Pre-deploy live traffic check** (defer restart if an active Free Battle match, Conquest arbitration, or Verdict War sortie is in progress):
    ```sh
    overedlink admin status --json
-   curl -fsS http://127.0.0.1:36101/api/status
+   curl -fsS http://127.0.0.1:36101/api/stats
    curl -fsS "http://127.0.0.1:36101/api/world/status?title=acv"
    curl -fsS "http://127.0.0.1:36101/api/world/status?title=acvd"
    ```
@@ -47,7 +47,7 @@ Operational runbook for **`overed.link`**, **`v.overed.link`** (*Armored Core V*
    systemctl is-active caddy overedv-mail-bridge overedv-rpcn overedv-server
    ```
 4. **Post-deploy health verification**:
-   - `GET /api/status`, `GET /api/world/status?title=acv`, `GET /api/world/status?title=acvd`
+   - `GET /api/stats`, `GET /api/world/status?title=acv`, `GET /api/world/status?title=acvd`
    - `GET /api/world/pubkey?title=acv`, `GET /api/world/pubkey?title=acvd`
    - `HEAD http://vd.overed.link/regulation/contents_101.bin` (`200 OK`)
 5. **Immediate rollback** (if any health check fails):
@@ -87,7 +87,7 @@ Operational runbook for **`overed.link`**, **`v.overed.link`** (*Armored Core V*
    - On-disk `world/state.json` and `world-acvd/state.json` evolve **additively only** (new optional JSON fields with safe zero defaults and automatic startup migration; corrupt JSON fails closed rather than overwriting player state).
    - ACVD Regulation CDN (`/regulation/contents_101.bin`, `/regulation/regulation.bnd`) MUST remain reachable over plain `http://vd.overed.link/regulation/...` in addition to `https://`, because PS3/RPCS3 `cellHttp` fetches regulation manifests over plain HTTP and verifies integrity via RSA-2048 X9.31 + AES-128-CBC + HMAC-SHA1.
 4. **HTTP Portal & Launcher Discovery APIs (`/api/*`)**:
-   - `/api/status`, `/api/map`, `/api/world/status?title=acv|acvd`, `/api/world/territories?title=acv|acvd`, `/api/world/pubkey?title=acv|acvd`, and `/api/world/rpcs3-patch?title=acv|acvd` evolve additively; existing JSON keys and query defaults (`title=acv` when omitted) are never removed without a major version bump.
+   - `/api/stats`, `/api/map`, `/api/world/status?title=acv|acvd`, `/api/world/territories?title=acv|acvd`, `/api/world/pubkey?title=acv|acvd`, and `/api/world/rpcs3-patch?title=acv|acvd` evolve additively; existing JSON keys and query defaults (`title=acv` when omitted) are never removed without a major version bump.
 
 ### 3.3 Rollout Order & Deprecation Notice Procedure
 
