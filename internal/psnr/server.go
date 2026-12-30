@@ -23,17 +23,18 @@ import (
 // territories, pilot card lookup, upload reset, Gate public key, and optional
 // RPCS3 game patch) into the shared portal without cross-title bleed.
 type WorldEndpointHooks struct {
-	Title         string
-	StatusFn      func() any
-	SeasonsFn     func() any
-	TerritoriesFn func() any
-	PilotLookupFn func(name string) any
-	ResetPlayerFn func(username string) (any, error)
-	PubKeyPEM     []byte
-	PublicHost    string
-	GatePort      uint16
-	PatchBuilder  func(host string, port uint16) (string, bool)
-	PatchFilename string
+	Title               string
+	StatusFn            func() any
+	SeasonsFn           func() any
+	TerritoriesFn       func() any
+	PilotLookupFn       func(name string) any
+	ResetPlayerFn       func(username string) (any, error)
+	RegulationDigestsFn func() (version uint32, digests [][20]byte)
+	PubKeyPEM           []byte
+	PublicHost          string
+	GatePort            uint16
+	PatchBuilder        func(host string, port uint16) (string, bool)
+	PatchFilename       string
 }
 
 type Config struct {
@@ -127,6 +128,7 @@ type room struct {
 	max         byte
 	flags       uint32
 	ext, in     []byte
+	ruleset     *CompetitiveRuleset
 	members     map[uint16]*client
 	data        map[uint16][]byte
 	memberTeam  map[uint16]byte

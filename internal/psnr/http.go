@@ -176,12 +176,14 @@ func (s *Server) locate(ip net.IP) location {
 }
 
 type roomStatus struct {
-	ID         uint64 `json:"id"`
-	Title      string `json:"title,omitempty"`
-	Owner      string `json:"owner"`
-	Players    int    `json:"players"`
-	MaxPlayers byte   `json:"max_players"`
-	Flags      uint32 `json:"flags"`
+	ID              uint64 `json:"id"`
+	Title           string `json:"title,omitempty"`
+	Owner           string `json:"owner"`
+	Players         int    `json:"players"`
+	MaxPlayers      byte   `json:"max_players"`
+	Flags           uint32 `json:"flags"`
+	Competitive     bool   `json:"competitive,omitempty"`
+	CompetitiveTier string `json:"competitive_tier,omitempty"`
 }
 type rpcnStats struct {
 	Online       bool `json:"online"`
@@ -473,7 +475,12 @@ func (s *Server) snapshotStatsForTitle(title string) stats {
 			if owner := r.members[r.owner]; owner != nil {
 				ownerName = owner.name
 			}
-			st.Rooms = append(st.Rooms, roomStatus{ID: r.id, Title: r.title, Owner: ownerName, Players: len(r.members), MaxPlayers: r.max, Flags: r.flags})
+			rs := roomStatus{ID: r.id, Title: r.title, Owner: ownerName, Players: len(r.members), MaxPlayers: r.max, Flags: r.flags}
+			if r.ruleset != nil {
+				rs.Competitive = true
+				rs.CompetitiveTier = r.ruleset.FPSTierLabel()
+			}
+			st.Rooms = append(st.Rooms, rs)
 			if s.cfg.MatchFlag != 0 && r.flags&s.cfg.MatchFlag != 0 {
 				st.ActiveMatches++
 			} else if len(r.members) < int(r.max) {
@@ -1141,6 +1148,17 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		jsonReply(w, r, s.worldStatusPayloadForTitle(title))
+	})
+	mux.HandleFunc("/api/competitive/ruleset", func(w http.ResponseWriter, r *http.Request) {
+		title, _, _, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
+			return
+		}
+		jsonReply(w, r, s.competitivePolicySnapshotForTitle(title))
 	})
 	mux.HandleFunc("/api/world/seasons", func(w http.ResponseWriter, r *http.Request) {
 		title, hooks, has, ok := s.resolveRequestWorld(r)

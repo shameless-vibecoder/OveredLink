@@ -424,8 +424,20 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 			fail(ELimit)
 			return
 		}
-		r := &room{title: c.title, max: max, flags: flags, ext: ext, in: in, members: make(map[uint16]*client), data: make(map[uint16][]byte)}
-		if !roomBudget(r, ext, in, mine) {
+		_, pinnedDigests := s.serverPinnedRegulationDigests(c.title)
+		rs, normFlags, normExt, err := ExtractAndNormalizeCompetitiveRoom(flags, ext, in, pinnedDigests)
+		if err != nil {
+			fail(ERefused)
+			return
+		}
+		if rs != nil {
+			if err := ValidateMemberForCompetitiveRoom(*rs, mine, pinnedDigests); err != nil {
+				fail(ERefused)
+				return
+			}
+		}
+		r := &room{title: c.title, max: max, flags: normFlags, ext: normExt, in: in, ruleset: rs, members: make(map[uint16]*client), data: make(map[uint16][]byte)}
+		if !roomBudget(r, normExt, in, mine) {
 			fail(ELimit)
 			return
 		}
@@ -500,6 +512,13 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 			fail(ELimit)
 			return
 		}
+		if r.ruleset != nil {
+			_, pinnedDigests := s.serverPinnedRegulationDigests(r.title)
+			if err := ValidateMemberForCompetitiveRoom(*r.ruleset, data, pinnedDigests); err != nil {
+				fail(ERefused)
+				return
+			}
+		}
 		s.joined(c, r, data, req)
 	case LeaveRoom, SetRoomData, SetMemberData, RoomMessage, KickMember:
 		id := d.n64()
@@ -535,22 +554,66 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 				fail(ENotOwner)
 				return
 			}
-			ext, in := r.ext, r.in
+			ext, in, newFlags := r.ext, r.in, r.flags
 			if which == 0 {
 				ext = data
 			}
 			if which == 1 {
 				in = data
 			}
-			if !roomBudget(r, ext, in, nil) {
+			if which == 2 {
+				newFlags = u32(data)
+			}
+			if r.ruleset != nil || (newFlags&CompetitiveRoomFlag) != 0 {
+				_, pinnedDigests := s.serverPinnedRegulationDigests(r.title)
+				locked := len(r.members) > 1 || (s.cfg.MatchFlag != 0 && (r.flags&s.cfg.MatchFlag) != 0)
+				if r.ruleset != nil && (newFlags&CompetitiveRoomFlag) == 0 {
+					fail(ERefused)
+					return
+				}
+				nextRS, normFlags, normExt, err := ExtractAndNormalizeCompetitiveRoom(newFlags, ext, in, pinnedDigests)
+				if err != nil || (r.ruleset != nil && nextRS == nil) {
+					fail(ERefused)
+					return
+				}
+				if locked && r.ruleset != nil && *nextRS != *r.ruleset {
+					fail(ERefused)
+					return
+				}
+				if nextRS != nil {
+					for mID := range r.members {
+						if err := ValidateMemberForCompetitiveRoom(*nextRS, r.data[mID], pinnedDigests); err != nil {
+							fail(ERefused)
+							return
+						}
+					}
+				}
+				ext = normExt
+				newFlags = normFlags
+				if !roomBudget(r, ext, in, nil) {
+					fail(ELimit)
+					return
+				}
+				r.ruleset = nextRS
+			} else if !roomBudget(r, ext, in, nil) {
 				fail(ELimit)
 				return
 			}
-			r.ext, r.in = ext, in
-			if which == 2 {
-				r.flags = u32(data)
+			r.ext, r.in, r.flags = ext, in, newFlags
+			var notify enc
+			notify.n64(id)
+			notify.b(which)
+			switch which {
+			case 0:
+				notify.blob(r.ext)
+			case 1:
+				notify.blob(r.in)
+			default:
+				var fb enc
+				fb.n32(r.flags)
+				notify.blob(fb)
 			}
-			s.broadcast(r, RoomData, p, c)
+			s.broadcast(r, RoomData, notify, c)
 		case SetMemberData:
 			var prevTeam, prevGroup byte
 			var prevFlags uint32
@@ -572,6 +635,13 @@ func (s *Server) request(c *client, t byte, req uint32, p []byte) {
 			if !ok {
 				fail(EBadRequest)
 				return
+			}
+			if r.ruleset != nil {
+				_, pinnedDigests := s.serverPinnedRegulationDigests(r.title)
+				if err := ValidateMemberForCompetitiveRoom(*r.ruleset, mergedAttrs, pinnedDigests); err != nil {
+					fail(ERefused)
+					return
+				}
 			}
 			n := 22 + len(r.ext) + len(r.in) + 31*int(r.max) + len(mergedAttrs)
 			for k, existing := range r.data {

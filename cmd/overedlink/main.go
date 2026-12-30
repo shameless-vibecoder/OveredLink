@@ -449,9 +449,17 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			TerritoriesFn: func() any { return acvdWS.TerritoriesSnapshot() },
 			PilotLookupFn: func(name string) any { return acvdWS.LookupPilotCard(name) },
 			ResetPlayerFn: func(username string) (any, error) { return acvdWS.ResetPlayerForUpload(username) },
-			PubKeyPEM:     acvdPubPEM,
-			PublicHost:    acvdPubHost,
-			GatePort:      acvdPubPort,
+			RegulationDigestsFn: func() (uint32, [][20]byte) {
+				if rh := acvdWS.RegulationHandler(); rh != nil {
+					if snap, err := rh.Load(); err == nil && snap != nil {
+						return snap.Version, append([][20]byte(nil), snap.DigestsSHA1...)
+					}
+				}
+				return 0, nil
+			},
+			PubKeyPEM:  acvdPubPEM,
+			PublicHost: acvdPubHost,
+			GatePort:   acvdPubPort,
 			PatchBuilder: func(h string, p uint16) (string, bool) {
 				return acvd.BuildRPCS3WorldPatch(h, p, acvdRegURL, acvdPubPEM)
 			},

@@ -71,8 +71,9 @@ To prevent desyncs, stat mismatches, or unfair simulation advantages in shared l
    - Retail PS3 simulation runs at fixed **30 Hz** (`dt = 1/30 s`).
    - Clients running at **60 FPS** or **90 FPS** online **must** decouple frame `dt` across Havok physics stepping, AC turn/movement velocities, Boost Charge, FCS lock-on accumulation, weapon reload/cooldown timers, damage-delay windows, and P2P network state-packet pacing so combat timing matches 30 Hz RPCS3 peers 1:1.
    - Public `overed.link` online modes support **`30 / 60 / 90 FPS`** (OveredLink's `PSNR` and `OVRL` relays size per-peer UDP token buckets for up to 90–120 Hz bursts without dropping packets). Uncapped or `> 90 FPS` modes (e.g. experimental 120 FPS) should remain restricted to offline play until full cross-rate netcode parity is qualified.
-3. **Client Identification:**
-   - No custom wire header is required. Standard `sceNpBasic` / RPCN presence strings (e.g., `"Armored Core: Verdict Day"`) and standard `sceNpMatching2` room/member binary attributes ensure full UI compatibility with RPCS3 and OveredV room lists.
+3. **Client Identification & Optional Competitive Room Ruleset:**
+   - No custom wire header is required for standard rooms. Standard `sceNpBasic` / RPCN presence strings (e.g., `"Armored Core: Verdict Day"`) and standard `sceNpMatching2` room/member binary attributes ensure full UI compatibility with RPCS3 and OveredV room lists.
+   - Rooms opting into OveredLink's **Competitive Ruleset** (`room.flags & 0x20000000` / `0x4F56` `OVCP` v1 ruleset + `0x4F57` `OVCA` v1 member attestation, discoverable via `GET /api/competitive/ruleset`) wire-lock agreed framerate tier (`30 / 60 / 90 FPS`), vanilla `0°` FOV, vanilla Scan Mode filter, hidden external aim reticle, and signed regulation SHA-1 parity. See **[`TRUST_MODEL.md`](TRUST_MODEL.md)** for the full binary specification and open-source trust boundary.
 
 ---
 
