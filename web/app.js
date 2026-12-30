@@ -39,6 +39,31 @@ let refreshing = false;
 let snapshotId = 0;
 let pilotLayout = null;
 let rafId = 0;
+let lastStats = null;
+let lastMap = null;
+let lastLb = null;
+let lastLbLoaded = false;
+let lastAnnouncement = null;
+let tokVisible = false;
+let tokTouched = false;
+
+function t(key, vars, fallback) {
+  if (window.OveredI18n) return window.OveredI18n.t(key, vars, fallback);
+  const s = fallback !== undefined ? String(fallback) : String(key);
+  return vars ? s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : '')) : s;
+}
+function trServer(msg) {
+  return window.OveredI18n ? window.OveredI18n.translateServerText(msg) : msg;
+}
+function trFaction(name) {
+  return window.OveredI18n ? window.OveredI18n.translateFaction(name) : name;
+}
+function trArea(name) {
+  return window.OveredI18n ? window.OveredI18n.translateArea(name) : name;
+}
+function trSeason(name) {
+  return window.OveredI18n ? window.OveredI18n.translateSeason(name) : name;
+}
 
 function isValidPilot(name) {
   return typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_-]{2,15}$/.test(name);
@@ -49,7 +74,7 @@ function shareUrlFor(username) {
 }
 
 async function copyText(text, btn, restoreLabel) {
-  const prev = restoreLabel || btn.textContent;
+  const getPrev = () => (typeof restoreLabel === 'function' ? restoreLabel() : (restoreLabel || btn.textContent));
   let ok = false;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -70,22 +95,28 @@ async function copyText(text, btn, restoreLabel) {
       ta.remove();
     } catch {}
   }
-  btn.textContent = ok ? 'COPIED' : 'FAILED';
-  setTimeout(() => { if (btn.isConnected) btn.textContent = prev; }, 1300);
+  btn.textContent = ok ? t('common.copied', null, 'COPIED') : t('common.failed', null, 'FAILED');
+  setTimeout(() => { if (btn.isConnected) btn.textContent = getPrev(); }, 1300);
+  return ok;
 }
 
 document.querySelectorAll('.copy-btn[data-copy]').forEach(btn => {
-  btn.addEventListener('click', () => copyText(btn.dataset.copy || '', btn, 'COPY'));
+  btn.addEventListener('click', () => copyText(btn.dataset.copy || '', btn, () => t('common.copy', null, 'COPY')));
 });
 
+function syncPwToggle(btn) {
+  const inp = $(btn.dataset.pw);
+  if (!inp) return;
+  const showing = inp.type === 'text';
+  btn.textContent = showing ? t('auth.hide', null, 'HIDE') : t('auth.show', null, 'SHOW');
+  btn.setAttribute('aria-label', showing ? t('auth.hideAria', null, 'Hide password') : t('auth.showAria', null, 'Show password'));
+}
 document.querySelectorAll('.pw-toggle').forEach(btn => {
   btn.addEventListener('click', () => {
     const inp = $(btn.dataset.pw);
     if (!inp) return;
-    const showing = inp.type === 'text';
-    inp.type = showing ? 'password' : 'text';
-    btn.textContent = showing ? 'SHOW' : 'HIDE';
-    btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+    inp.type = inp.type === 'text' ? 'password' : 'text';
+    syncPwToggle(btn);
   });
 });
 
@@ -258,8 +289,8 @@ bugModal.addEventListener('keydown', e => {
 });
 $('btn-copy-diagnostics').addEventListener('click', async () => {
   const btn = $('btn-copy-diagnostics');
-  await copyText(safeDiagnosticSnapshot(), btn, '1. COPY SAFE DIAGNOSTIC SNAPSHOT');
-  $('bug-copy-status').textContent = btn.textContent === 'COPIED' ? 'Snapshot copied.' : 'Copy failed. Try again.';
+  const ok = await copyText(safeDiagnosticSnapshot(), btn, () => t('bug.copyBtn', null, '1. COPY SAFE DIAGNOSTIC SNAPSHOT'));
+  $('bug-copy-status').textContent = ok ? t('bug.copied', null, 'Snapshot copied.') : t('bug.copyFailed', null, 'Copy failed. Try again.');
   if (bugModal.classList.contains('open')) btn.focus();
 });
 
@@ -333,7 +364,7 @@ $('btn-goto-recover').addEventListener('click', async () => {
     await apiPost('/api/rpcn/logout', {});
   } catch (err) {
     btn.disabled = false;
-    showMsg('pf-msg', 'Could not sign out before password reset: ' + friendlyErr(err), false);
+    showMsg('pf-msg', t('auth.signOutBeforeReset', { err: friendlyErr(err) }, 'Could not sign out before password reset: {err}'), false);
     return;
   }
   btn.disabled = false;
@@ -770,7 +801,7 @@ function renderMobileCityDrawer() {
   if (!grid) return;
   const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
   const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
-  cntEl.textContent = acvTerrData?.enabled ? `${acvClaimed}/${acvTotal} blocks` : '—';
+  cntEl.textContent = acvTerrData?.enabled ? t('map.blocksCount', { claimed: acvClaimed, total: acvTotal }, '{claimed}/{total} blocks') : '—';
   const focusIndex = Array.from(grid.children).indexOf(document.activeElement);
   const byId = new Map();
   if (acvTerrData && Array.isArray(acvTerrData.areas)) {
@@ -784,9 +815,9 @@ function renderMobileCityDrawer() {
     btn.type = 'button';
     btn.className = 'mobile-city-btn';
     const b = document.createElement('b');
-    b.textContent = byId.has(def.id) ? `${def.short} · ${area.claimed_blocks || 0}/${area.total_blocks || 3} blocks` : def.short;
+    b.textContent = byId.has(def.id) ? `${def.short} · ${t('map.blocksCount', { claimed: area.claimed_blocks || 0, total: area.total_blocks || 3 }, '{claimed}/{total} blocks')}` : def.short;
     const sp = document.createElement('div');
-    sp.textContent = area.name;
+    sp.textContent = trArea(area.name);
     btn.append(b, sp);
     if (mapLayers.bosses) {
       for (const boss of bossesFor(acvWorldData, def.id)) {
@@ -825,7 +856,7 @@ function renderMapTooltip(hit, isPinned) {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'map-tt-close';
-    closeBtn.setAttribute('aria-label', 'Close intel card');
+    closeBtn.setAttribute('aria-label', t('map.tt.close', null, 'Close intel card'));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => {
       pinnedTarget = null;
@@ -851,32 +882,33 @@ function renderMapTooltip(hit, isPinned) {
   if (hit.kind === 'vd') {
     const a = hit.area;
     const pal = vdFactionPalette(a.controlling_faction ?? 0);
-    code.textContent = `${a.code || ('FRONT-0' + a.id)} · ACVD VERDICT WAR`;
+    code.textContent = t('map.tt.vdCode', { code: a.code || ('FRONT-0' + a.id) }, '{code} · ACVD VERDICT WAR');
     badge.textContent = pal.abbr;
     badge.style.color = pal.hex;
     hd.append(code, rightWrap);
-    title.textContent = a.name || `Front ${a.id}`;
+    title.textContent = a.name ? trArea(a.name) : t('map.tt.frontFallback', { id: a.id }, 'Front {id}');
     tt.append(hd, title);
-    if (!hit.live) addRow('Front status', 'Unavailable');
+    if (!hit.live) addRow(t('map.tt.frontStatus', null, 'Front status'), t('map.tt.unavailable', null, 'Unavailable'));
     else {
-      addRow('Faction', a.faction_name || pal.name, pal.hex);
-      addRow('Frontline power', `${a.power ?? '—'} / 2000`, pal.hex);
-      if (a.frontline_base) addRow('Frontline base', `${a.frontline_base} / 8`);
-      if (a.base_ap != null) addRow('Base AP', `${a.base_ap} / 1000`);
+      addRow(t('map.tt.faction', null, 'Faction'), trFaction(a.faction_name || pal.name), pal.hex);
+      addRow(t('map.tt.frontPower', null, 'Frontline power'), `${a.power ?? '—'} / 2000`, pal.hex);
+      if (a.frontline_base) addRow(t('map.tt.frontBase', null, 'Frontline base'), `${a.frontline_base} / 8`);
+      if (a.base_ap != null) addRow(t('map.tt.baseAp', null, 'Base AP'), `${a.base_ap} / 1000`);
     }
     if (vdWorldData && vdWorldData.season && vdWorldData.season.number) {
-      addRow('Season', `S${vdWorldData.season.number}${vdWorldData.regulation_version ? ' · Reg v' + vdWorldData.regulation_version : ''}`);
+      const reg = vdWorldData.regulation_version ? t('map.tt.regVer', { ver: vdWorldData.regulation_version }, ' · Reg v{ver}') : '';
+      addRow(t('map.tt.season', null, 'Season'), `S${vdWorldData.season.number}${reg}`);
     }
   } else if (hit.kind === 'acv') {
     const a = hit.area;
-    code.textContent = `${a.code || ('SEC-0' + a.id)} · THE CITY (ACV)`;
-    badge.textContent = !hit.live ? 'NO DATA' : (a.contested ? 'CONTESTED' : (a.claimed_blocks > 0 ? 'CLAIMED' : 'OPEN'));
+    code.textContent = t('map.tt.acvCode', { code: a.code || ('SEC-0' + a.id) }, '{code} · THE CITY (ACV)');
+    badge.textContent = !hit.live ? t('map.tt.noData', null, 'NO DATA') : (a.contested ? t('map.tt.contested', null, 'CONTESTED') : (a.claimed_blocks > 0 ? t('map.tt.claimed', null, 'CLAIMED') : t('map.tt.open', null, 'OPEN')));
     badge.style.color = a.contested ? '#ff5a36' : (a.claimed_blocks > 0 ? '#ff8a2a' : '#8aa2b2');
     hd.append(code, rightWrap);
-    title.textContent = a.name || `Sector ${a.id}`;
+    title.textContent = a.name ? trArea(a.name) : t('map.tt.sectorFallback', { id: a.id }, 'Sector {id}');
     tt.append(hd, title);
-    if (hit.live) addRow('Claimed blocks', `${a.claimed_blocks || 0} / ${a.total_blocks || 3}`, '#ff8a2a');
-    if (hit.live) addRow('Leading team', a.leader_team ? (a.leader_team + (a.leader_tag ? ` [${a.leader_tag}]` : '')) : (a.claimed_blocks ? 'No leader' : 'Unclaimed'));
+    if (hit.live) addRow(t('map.tt.claimedBlocks', null, 'Claimed blocks'), `${a.claimed_blocks || 0} / ${a.total_blocks || 3}`, '#ff8a2a');
+    if (hit.live) addRow(t('map.tt.leadingTeam', null, 'Leading team'), a.leader_team ? (a.leader_team + (a.leader_tag ? ` [${a.leader_tag}]` : '')) : (a.claimed_blocks ? t('map.tt.noLeader', null, 'No leader') : t('map.tt.unclaimed', null, 'Unclaimed')));
     const blocks = Array.isArray(a.blocks) ? a.blocks : [];
     if (blocks.length) {
       const brow = document.createElement('div');
@@ -884,18 +916,19 @@ function renderMapTooltip(hit, isPinned) {
       for (const blk of blocks) {
         const bc = document.createElement('div');
         bc.className = 'map-tt-blk' + (blk.owner_team_id ? ' owned' : '');
-        bc.textContent = blk.owner_team_id ? `${blk.owner_team_tag || blk.owner_team_name || 'Held'} ${Math.round((blk.durability || 0) / 10)}%` : 'FREE';
+        bc.textContent = blk.owner_team_id ? `${blk.owner_team_tag || blk.owner_team_name || t('map.tt.held', null, 'Held')} ${Math.round((blk.durability || 0) / 10)}%` : t('map.tt.free', null, 'FREE');
         brow.append(bc);
       }
       tt.append(brow);
     }
   } else if (hit.kind === 'pilot') {
     const r = hit.region;
-    code.textContent = !mapAvailable ? 'LAST KNOWN LOCATION' : 'PILOT LOCATION';
-    badge.textContent = `${r.pilots || 0} PILOT${(r.pilots || 0) === 1 ? '' : 'S'}`;
+    code.textContent = !mapAvailable ? t('map.tt.lastKnown', null, 'LAST KNOWN LOCATION') : t('map.tt.pilotLoc', null, 'PILOT LOCATION');
+    const pN = r.pilots || 0;
+    badge.textContent = t('map.tt.pilotsBadge', { n: pN }, `${pN} PILOT${pN === 1 ? '' : 'S'}`);
     badge.style.color = '#ff8a2a';
     hd.append(code, rightWrap);
-    title.textContent = r.names.join(' + ') || 'Region unknown';
+    title.textContent = r.names.join(' + ') || t('map.tt.regionUnknown', null, 'Region unknown');
     tt.append(hd, title);
   }
 
@@ -915,13 +948,13 @@ function renderMapTooltip(hit, isPinned) {
       cta.type = 'button';
       cta.className = 'map-tt-cta';
       const game = hit.kind === 'vd' ? 'acvd' : 'acv';
-      cta.textContent = `VIEW ${game.toUpperCase()} WORLD WAR →`;
+      cta.textContent = t('map.tt.viewWar', { game: game.toUpperCase() }, 'VIEW {game} WORLD WAR →');
       cta.addEventListener('click', () => selectWar(game, hit.id));
       act.append(cta);
     } else {
       const ph = document.createElement('span');
       ph.className = 'map-tt-pinhint';
-      ph.textContent = 'Click to pin · Open in World War';
+      ph.textContent = t('map.tt.pinHint', null, 'Click to pin · Open in World War');
       act.append(ph);
     }
     tt.append(act);
@@ -1132,8 +1165,8 @@ function drawFrame(now) {
     ctx.fillStyle = 'rgba(255,138,42,0.14)';
     ctx.fillRect(cb.x + 1, cb.y + 1, cb.w - 2, 18);
     ctx.fillStyle = '#ff9d47';
-    ctx.font = 'bold 10.5px ui-monospace, monospace';
-    ctx.fillText('THE CITY // ACV', cb.x + 8, cb.y + 13);
+    ctx.font = 'bold 10.5px ui-monospace, "Microsoft YaHei UI", "PingFang SC", monospace';
+    ctx.fillText(t('map.inset.title', null, 'THE CITY // ACV'), cb.x + 8, cb.y + 13);
     const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
     const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
     ctx.fillStyle = '#c4d8e2';
@@ -1306,18 +1339,20 @@ ensureDrawLoop();
 
 /* --- Account & Pilot Card --- */
 function friendlyErr(err) {
-  if (!err) return 'Request failed. Please try again.';
-  if (err.fromServer && err.message) return err.message;
+  if (!err) return t('err.default', null, 'Request failed. Please try again.');
+  if (err.fromServer && err.message) return trServer(err.message);
   if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-    return 'Request timed out. Please try again in a moment.';
+    return t('err.timeout', null, 'Request timed out. Please try again in a moment.');
   }
-  return 'Network error — unable to reach server.';
+  return t('err.network', null, 'Network error — unable to reach server.');
 }
 function setBusy(btn, busy) {
   if (!btn) return;
   btn.disabled = busy;
   if (btn.dataset.label) {
-    btn.textContent = busy ? (btn.dataset.busy || 'WORKING...') : btn.dataset.label;
+    const busyLbl = btn.dataset.i18nBusy ? t(btn.dataset.i18nBusy, null, btn.dataset.busy || 'WORKING...') : (btn.dataset.busy || t('auth.working', null, 'WORKING...'));
+    const idleLbl = btn.dataset.i18nLabel ? t(btn.dataset.i18nLabel, null, btn.dataset.label) : btn.dataset.label;
+    btn.textContent = busy ? busyLbl : idleLbl;
   }
 }
 function showMsg(elId, text, ok) {
@@ -1327,10 +1362,12 @@ function showMsg(elId, text, ok) {
   el.className = 'msg' + (text ? (' show ' + (ok ? 'ok' : 'err')) : '');
 }
 function setTokenFieldVisible(show) {
+  tokVisible = !!show;
+  tokTouched = true;
   const box = $('tok-wrap');
   if (box) box.style.display = show ? 'grid' : 'none';
   const tog = $('btn-toggle-tok');
-  if (tog) tog.textContent = show ? 'Hide email code' : 'Enter email code';
+  if (tog) tog.textContent = show ? t('auth.hideEmailCode', null, 'Hide email code') : t('auth.enterEmailCode', null, 'Enter email code');
 }
 
 function selectTab(name) {
@@ -1373,25 +1410,26 @@ function updateInviteBanner() {
   $('inv-pilot').textContent = pendingFriendInvite.pilot;
   const parts = [];
   if (pendingFriendInvite.team_name) {
-    parts.push(`${homeTitle.toUpperCase()} TEAM: ${pendingFriendInvite.team_name}${pendingFriendInvite.team_tag ? ' [' + pendingFriendInvite.team_tag + ']' : ''}`);
+    const teamFull = `${pendingFriendInvite.team_name}${pendingFriendInvite.team_tag ? ' [' + pendingFriendInvite.team_tag + ']' : ''}`;
+    parts.push(t('invite.team', { game: homeTitle.toUpperCase(), team: teamFull }, '{game} TEAM: {team}'));
   }
-  if (pendingFriendInvite.online) parts.push('ONLINE NOW');
-  $('inv-sub').textContent = parts.length ? '· ' + parts.join(' · ') : '· OVERED PILOT';
+  if (pendingFriendInvite.online) parts.push(t('invite.onlineNow', null, 'ONLINE NOW'));
+  $('inv-sub').textContent = parts.length ? '· ' + parts.join(' · ') : '· ' + t('invite.overedPilot', null, 'OVERED PILOT');
 
   const act = $('btn-inv-act');
   if (!portalEnabled) {
-    act.textContent = 'PORTAL DISABLED';
+    act.textContent = t('invite.disabled', null, 'PORTAL DISABLED');
     act.disabled = true;
   } else if (currentAcct) {
     if (currentAcct.username.toLowerCase() === pendingFriendInvite.pilot.toLowerCase()) {
-      act.textContent = 'YOUR FRIEND LINK';
+      act.textContent = t('invite.self', null, 'YOUR FRIEND LINK');
       act.disabled = true;
     } else {
-      act.textContent = `ADD ${pendingFriendInvite.pilot.toUpperCase()}`;
+      act.textContent = t('invite.addPilot', { pilot: pendingFriendInvite.pilot.toUpperCase() }, 'ADD {pilot}');
       act.disabled = false;
     }
   } else {
-    act.textContent = 'SIGN IN TO ADD';
+    act.textContent = t('invite.signInToAdd', null, 'SIGN IN TO ADD');
     act.disabled = false;
   }
 }
@@ -1413,7 +1451,7 @@ $('btn-inv-act').addEventListener('click', async () => {
   const target = pendingFriendInvite.pilot;
   const act = $('btn-inv-act');
   act.disabled = true;
-  act.textContent = 'SENDING...';
+  act.textContent = t('invite.sending', null, 'SENDING...');
   try {
     const j = await apiPost('/api/rpcn/friends/add', { username: target });
     if (j.account) renderAccount(j.account, true);
@@ -1421,7 +1459,7 @@ $('btn-inv-act').addEventListener('click', async () => {
     updateInviteBanner();
     if (history.replaceState) history.replaceState(null, '', window.location.pathname);
     openPilotModal('friends');
-    showMsg('pf-msg', j.message || `Friend request sent to ${target}.`, true);
+    showMsg('pf-msg', j.message ? trServer(j.message) : t('pf.reqSentTo', { user: target }, 'Friend request sent to {user}.'), true);
   } catch (err) {
     act.disabled = false;
     updateInviteBanner();
@@ -1450,15 +1488,15 @@ async function checkInviteParam() {
 
 async function fetchOwnWorldCard(username, game) {
   const team = $(game === 'acvd' ? 'pf-team-vd' : 'pf-team');
-  team.textContent = 'Checking…';
+  team.textContent = t('pf.checking', null, 'Checking…');
   try {
     const info = await fetchJSON('/api/pilot?name=' + encodeURIComponent(username) + '&title=' + game);
     if (currentAcct?.username !== username) return;
     team.textContent = info?.team_name
       ? info.team_name + (info.team_tag ? ` [${info.team_tag}]` : '')
-      : 'No team';
+      : t('pf.noTeam', null, 'No team');
   } catch {
-    if (currentAcct?.username === username) team.textContent = 'Unavailable';
+    if (currentAcct?.username === username) team.textContent = t('pf.unavailable', null, 'Unavailable');
   }
 }
 
@@ -1492,7 +1530,7 @@ function renderAccount(acct, enabled) {
   $('pf-name').textContent = displayName;
   $('pf-meta').textContent = `@${acct.username} · ID #${acct.user_id}`;
   $('pf-mono').textContent = displayName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'OV';
-  $('set-meta').textContent = `Signed in as ${acct.username} (ID #${acct.user_id}).`;
+  $('set-meta').textContent = t('pf.setMeta', { user: acct.username, id: acct.user_id }, 'Signed in as {user} (ID #{id}).');
 
   const share = shareUrlFor(acct.username);
   $('pf-share-url').textContent = share;
@@ -1502,14 +1540,14 @@ function renderAccount(acct, enabled) {
   const outgoing = Array.isArray(acct.requests_sent) ? acct.requests_sent : [];
   const onlineN = friends.filter(f => f.online).length;
 
-  $('pf-friend-brief').textContent = `${onlineN} online / ${friends.length}`;
-  $('pf-friend-count').textContent = `${onlineN} ONLINE / ${friends.length} TOTAL`;
+  $('pf-friend-brief').textContent = t('pf.friendBrief', { on: onlineN, total: friends.length }, '{on} online / {total}');
+  $('pf-friend-count').textContent = t('pf.friendCount', { on: onlineN, total: friends.length }, '{on} ONLINE / {total} TOTAL');
   if (incoming.length) {
-    $('pf-req-brief').textContent = `${incoming.length} incoming`;
+    $('pf-req-brief').textContent = t('pf.reqIncoming', { n: incoming.length }, '{n} incoming');
   } else if (outgoing.length) {
-    $('pf-req-brief').textContent = `${outgoing.length} sent`;
+    $('pf-req-brief').textContent = t('pf.reqSent', { n: outgoing.length }, '{n} sent');
   } else {
-    $('pf-req-brief').textContent = 'None';
+    $('pf-req-brief').textContent = t('pf.none', null, 'None');
   }
 
   const fl = $('pf-friends');
@@ -1517,7 +1555,7 @@ function renderAccount(acct, enabled) {
   if (!friends.length) {
     const e = document.createElement('div');
     e.className = 'quiet';
-    e.textContent = 'No friends yet. Add a callsign above or share your Friend Link.';
+    e.textContent = t('pf.noFriends', null, 'No friends yet. Add a callsign above or share your Friend Link.');
     fl.append(e);
   } else {
     friends.sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || a.username.localeCompare(b.username));
@@ -1529,15 +1567,15 @@ function renderAccount(acct, enabled) {
       l.append(d, u);
       const r = document.createElement('span'); r.className = 'friend-r';
       const st = document.createElement('span'); st.className = 'friend-st';
-      st.textContent = f.online ? (f.title || f.status || 'ONLINE') : 'OFFLINE';
+      st.textContent = f.online ? (f.title || f.status || t('pf.online', null, 'ONLINE')) : t('pf.offline', null, 'OFFLINE');
       const rm = document.createElement('button');
       rm.type = 'button'; rm.className = 'btn-xs rm'; rm.textContent = '×';
-      rm.title = `Remove ${f.username}`;
-      rm.setAttribute('aria-label', `Remove ${f.username}`);
+      rm.title = t('pf.removeTitle', { user: f.username }, 'Remove {user}');
+      rm.setAttribute('aria-label', t('pf.removeTitle', { user: f.username }, 'Remove {user}'));
       rm.addEventListener('click', () => {
         if (!rm.classList.contains('armed')) {
           rm.classList.add('armed');
-          rm.textContent = 'REMOVE?';
+          rm.textContent = t('pf.removeConfirm', null, 'REMOVE?');
           setTimeout(() => { if (rm.isConnected && !rm.disabled) { rm.classList.remove('armed'); rm.textContent = '×'; } }, 3500);
           return;
         }
@@ -1554,14 +1592,14 @@ function renderAccount(acct, enabled) {
   for (const name of incoming) {
     const row = document.createElement('div'); row.className = 'req-row in';
     const left = document.createElement('span');
-    const tag = document.createElement('span'); tag.className = 'req-tag'; tag.textContent = 'INCOMING';
+    const tag = document.createElement('span'); tag.className = 'req-tag'; tag.textContent = t('pf.reqTagIn', null, 'INCOMING');
     left.append(tag, document.createTextNode(name));
     const btns = document.createElement('span'); btns.className = 'friend-r';
     const acc = document.createElement('button');
-    acc.type = 'button'; acc.className = 'btn-xs ok'; acc.textContent = 'ACCEPT';
+    acc.type = 'button'; acc.className = 'btn-xs ok'; acc.textContent = t('pf.accept', null, 'ACCEPT');
     acc.addEventListener('click', () => runFriendAction('/api/rpcn/friends/add', name, acc));
     const dec = document.createElement('button');
-    dec.type = 'button'; dec.className = 'btn-xs rm'; dec.textContent = 'DECLINE';
+    dec.type = 'button'; dec.className = 'btn-xs rm'; dec.textContent = t('pf.decline', null, 'DECLINE');
     dec.addEventListener('click', () => runFriendAction('/api/rpcn/friends/remove', name, dec));
     btns.append(acc, dec);
     row.append(left, btns);
@@ -1570,10 +1608,10 @@ function renderAccount(acct, enabled) {
   for (const name of outgoing) {
     const row = document.createElement('div'); row.className = 'req-row';
     const left = document.createElement('span');
-    const tag = document.createElement('span'); tag.className = 'req-tag'; tag.textContent = 'SENT';
+    const tag = document.createElement('span'); tag.className = 'req-tag'; tag.textContent = t('pf.reqTagSent', null, 'SENT');
     left.append(tag, document.createTextNode(name));
     const can = document.createElement('button');
-    can.type = 'button'; can.className = 'btn-xs rm'; can.textContent = 'CANCEL';
+    can.type = 'button'; can.className = 'btn-xs rm'; can.textContent = t('pf.cancel', null, 'CANCEL');
     can.addEventListener('click', () => runFriendAction('/api/rpcn/friends/remove', name, can));
     row.append(left, can);
     rq.append(row);
@@ -1586,11 +1624,11 @@ function renderAccount(acct, enabled) {
 
 $('btn-copy-link').addEventListener('click', () => {
   if (!currentAcct) return;
-  copyText(shareUrlFor(currentAcct.username), $('btn-copy-link'), 'COPY FRIEND LINK');
+  copyText(shareUrlFor(currentAcct.username), $('btn-copy-link'), () => t('pf.copyFriendLink', null, 'COPY FRIEND LINK'));
 });
 $('btn-modal-copy-link').addEventListener('click', () => {
   if (!currentAcct) return;
-  copyText(shareUrlFor(currentAcct.username), $('btn-modal-copy-link'), 'COPY LINK');
+  copyText(shareUrlFor(currentAcct.username), $('btn-modal-copy-link'), () => t('modal.copyLink', null, 'COPY LINK'));
 });
 
 async function runFriendAction(endpoint, username, btn) {
@@ -1600,7 +1638,7 @@ async function runFriendAction(endpoint, username, btn) {
   try {
     const j = await apiPost(endpoint, { username });
     if (j.account) renderAccount(j.account, true);
-    showMsg('pf-msg', j.message || 'Friends updated.', true);
+    showMsg('pf-msg', j.message ? trServer(j.message) : t('pf.friendsUpdated', null, 'Friends updated.'), true);
   } catch (err) {
     showMsg('pf-msg', friendlyErr(err), false);
     if (btn && btn.isConnected) btn.disabled = false;
@@ -1618,7 +1656,7 @@ async function apiPost(url, payload) {
   let j = {};
   try { j = await res.json(); } catch {}
   if (!res.ok || j.ok === false) {
-    const err = new Error(j.error || `Server error (${res.status})`);
+    const err = new Error(j.error || t('err.serverStatus', { status: res.status }, 'Server error ({status})'));
     err.fromServer = !!j.error;
     err.data = j;
     throw err;
@@ -1634,7 +1672,7 @@ async function loadSession() {
     renderAccount(j.authenticated ? j.account : null, j.enabled !== false);
   } catch {
     renderAccount(null, true);
-    showMsg('auth-msg', 'Session check failed. You can still sign in.', false);
+    showMsg('auth-msg', t('auth.sessionCheckFailed', null, 'Session check failed. You can still sign in.'), false);
   }
 }
 
@@ -1665,16 +1703,16 @@ $('pane-login').addEventListener('submit', async e => {
 
 $('btn-resend').addEventListener('click', async () => {
   const u = $('li-user').value.trim(), p = $('li-pass').value;
-  if (!u || !p) { showMsg('auth-msg', 'Enter your callsign and password first.', false); return; }
+  if (!u || !p) { showMsg('auth-msg', t('auth.needCredsFirst', null, 'Enter your callsign and password first.'), false); return; }
   const btn = $('btn-resend');
-  btn.disabled = true; btn.textContent = 'SENDING...';
+  btn.disabled = true; btn.textContent = t('auth.resending', null, 'SENDING...');
   try {
     const j = await apiPost('/api/rpcn/resend-token', { username: u, password: p });
-    showMsg('auth-msg', j.message || 'Verification code resent.', true);
+    showMsg('auth-msg', j.message ? trServer(j.message) : t('auth.codeResent', null, 'Verification code resent.'), true);
   } catch (err) {
     showMsg('auth-msg', friendlyErr(err), false);
   } finally {
-    btn.disabled = false; btn.textContent = 'RESEND';
+    btn.disabled = false; btn.textContent = t('auth.resend', null, 'RESEND');
   }
 });
 
@@ -1688,7 +1726,7 @@ $('pane-register').addEventListener('submit', async e => {
     $('li-user').value = u; $('li-pass').value = p; $('rg-pass').value = '';
     selectTab('login');
     setTokenFieldVisible(true);
-    showMsg('auth-msg', j.message || 'Account created — enter the verification code emailed to you.', true);
+    showMsg('auth-msg', j.message ? trServer(j.message) : t('auth.acctCreated', null, 'Account created — enter the verification code emailed to you.'), true);
     $('li-tok').focus();
   } catch (err) {
     showMsg('auth-msg', friendlyErr(err), false);
@@ -1706,7 +1744,7 @@ $('form-send-reset').addEventListener('submit', async e => {
       username: $('rc-user').value.trim(),
       email: $('rc-email').value.trim()
     });
-    showMsg('auth-msg', j.message || 'If an account matches, a reset code was sent.', true);
+    showMsg('auth-msg', j.message ? trServer(j.message) : t('auth.resetSent', null, 'If an account matches, a reset code was sent.'), true);
     $('rc-code').focus();
   } catch (err) {
     showMsg('auth-msg', friendlyErr(err), false);
@@ -1719,7 +1757,7 @@ $('form-apply-reset').addEventListener('submit', async e => {
   e.preventDefault();
   const btn = e.target.querySelector('button[type="submit"]');
   const u = $('rc-user').value.trim();
-  if (!u) { showMsg('auth-msg', 'Enter your callsign in Step 1 above first.', false); $('rc-user').focus(); return; }
+  if (!u) { showMsg('auth-msg', t('auth.needCallsignStep1', null, 'Enter your callsign in Step 1 above first.'), false); $('rc-user').focus(); return; }
   setBusy(btn, true); showMsg('auth-msg', '', false);
   try {
     const j = await apiPost('/api/rpcn/reset-password', {
@@ -1731,7 +1769,7 @@ $('form-apply-reset').addEventListener('submit', async e => {
     $('li-user').value = u;
     selectTab('login');
     setTokenFieldVisible(false);
-    showMsg('auth-msg', j.message || 'Password updated.', true);
+    showMsg('auth-msg', j.message ? trServer(j.message) : t('auth.passUpdated', null, 'Password updated.'), true);
   } catch (err) {
     showMsg('auth-msg', friendlyErr(err), false);
   } finally {
@@ -1750,7 +1788,7 @@ $('form-add-friend').addEventListener('submit', async e => {
     const j = await apiPost('/api/rpcn/friends/add', { username: u });
     inp.value = '';
     if (j.account) renderAccount(j.account, true);
-    showMsg('pf-msg', j.message || `Friend request sent to ${u}.`, true);
+    showMsg('pf-msg', j.message ? trServer(j.message) : t('pf.reqSentTo', { user: u }, 'Friend request sent to {user}.'), true);
   } catch (err) {
     showMsg('pf-msg', friendlyErr(err), false);
   } finally {
@@ -1772,9 +1810,9 @@ async function doLogout() {
     $('del-pass').value = '';
     closePilotModal();
     renderAccount(null, true);
-    showMsg('auth-msg', 'Signed out.', true);
+    showMsg('auth-msg', t('auth.signedOut', null, 'Signed out.'), true);
   } catch (err) {
-    const msg = 'Sign out failed: ' + friendlyErr(err);
+    const msg = t('auth.signOutFailed', { err: friendlyErr(err) }, 'Sign out failed: {err}');
     if ($('pilot-modal').classList.contains('open')) {
       showMsg('pf-msg', msg, false);
     } else {
@@ -1792,7 +1830,7 @@ $('btn-logout-quick').addEventListener('click', doLogout);
 $('form-delete').addEventListener('submit', async e => {
   e.preventDefault();
   if (!currentAcct) return;
-  if (!confirm(`Permanently delete OVERED account "${currentAcct.username}"? This cannot be undone.`)) return;
+  if (!confirm(t('auth.deleteConfirm', { user: currentAcct.username }, 'Permanently delete OVERED account "{user}"? This cannot be undone.'))) return;
   const btn = e.target.querySelector('button[type="submit"]');
   setBusy(btn, true); showMsg('pf-msg', '', false);
   try {
@@ -1804,7 +1842,7 @@ $('form-delete').addEventListener('submit', async e => {
     showMsg('pf-msg', '', false);
     closePilotModal();
     renderAccount(null, true);
-    showMsg('auth-msg', j.message || 'Account deleted.', true);
+    showMsg('auth-msg', j.message ? trServer(j.message) : t('auth.acctDeleted', null, 'Account deleted.'), true);
   } catch (err) {
     showMsg('pf-msg', friendlyErr(err), false);
   } finally {
@@ -1818,20 +1856,25 @@ function fmtUptime(sec) {
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  if (d > 0) return `UP ${d}D ${h}H`;
-  if (h > 0) return `UP ${h}H ${m}M`;
-  return `UP ${m}M`;
+  if (d > 0) return t('footer.uptimeD', { d, h }, 'UP {d}D {h}H');
+  if (h > 0) return t('footer.uptimeH', { h, m }, 'UP {h}H {m}M');
+  return t('footer.uptimeM', { m }, 'UP {m}M');
 }
-function fmtCountdown(endUnix) {
+function fmtCountdown(endUnix, compact = false) {
   if (!endUnix || endUnix <= 0) return '—';
   const diff = Math.floor(endUnix - Date.now() / 1000);
-  if (diff <= 0) return 'ending soon';
+  if (diff <= 0) return t('time.endingSoon', null, 'ending soon');
   const d = Math.floor(diff / 86400);
   const h = Math.floor((diff % 86400) / 3600);
   const m = Math.floor((diff % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h left`;
-  if (h > 0) return `${h}h ${m}m left`;
-  return `${Math.max(1, m)}m left`;
+  if (compact) {
+    if (d > 0) return t('time.dLeft', { d, h }, '{d}d {h}h left').replace(' left', '').replace('剩余 ', '');
+    if (h > 0) return t('time.hLeft', { h, m }, '{h}h {m}m left').replace(' left', '').replace('剩余 ', '');
+    return t('time.mLeft', { m: Math.max(1, m) }, '{m}m left').replace(' left', '').replace('剩余 ', '');
+  }
+  if (d > 0) return t('time.dLeft', { d, h }, '{d}d {h}h left');
+  if (h > 0) return t('time.hLeft', { h, m }, '{h}h {m}m left');
+  return t('time.mLeft', { m: Math.max(1, m) }, '{m}m left');
 }
 
 function selectWar(game, areaId = null) {
@@ -1853,29 +1896,29 @@ function renderWar() {
   const world = vd ? vdWorldData : acvWorldData;
   const terr = vd ? vdTerrData : acvTerrData;
   markChoice('war', warTitle);
-  $('tm-control').textContent = vd ? 'Fronts held' : 'Claimed blocks';
-  $('teams-title').textContent = vd ? 'ACVD teams · points' : 'ACV teams · blocks';
+  $('tm-control').textContent = vd ? t('war.pill.frontsHeld', null, 'Fronts held') : t('war.pill.claimedBlocks', null, 'Claimed blocks');
+  $('teams-title').textContent = vd ? t('war.teams.acvd', null, 'ACVD teams · points') : t('war.teams.acv', null, 'ACV teams · blocks');
   $('war-guide').textContent = vd
-    ? 'Armored Core: Verdict Day · Three factions fight for seven fronts. Bars show frontline power out of 2,000.'
-    : 'Armored Core V · Teams claim 24 blocks across eight sectors. Each bar shows one block’s durability.';
+    ? t('war.guide.acvd', null, 'Armored Core: Verdict Day · Three factions fight for seven fronts. Bars show frontline power out of 2,000.')
+    : t('war.guide.acv', null, 'Armored Core V · Teams claim 24 blocks across eight sectors. Each bar shows one block’s durability.');
   renderWorldOps(world);
   renderConquestMap(terr, world);
 }
 
-function renderConquestMap(t, worldData) {
+function renderConquestMap(tData, worldData) {
   const grid = $('sector-grid');
   const feed = $('headline-feed');
   if (!grid || !feed) return;
   grid.replaceChildren();
   feed.replaceChildren();
 
-  if (!t || t.enabled === false || !Array.isArray(t.areas) || !t.areas.length) {
+  if (!tData || tData.enabled === false || !Array.isArray(tData.areas) || !tData.areas.length) {
     const q = document.createElement('div');
     q.className = 'quiet';
-    if (worldData?.enabled) $('tm-counts').textContent = 'Unavailable';
-    q.textContent = !worldsLoaded ? 'Loading territories…' : worldData?.enabled === false
-      ? `${warTitle.toUpperCase()} World Mode is disabled on this server.`
-      : `${warTitle.toUpperCase()} territory data is unavailable.`;
+    if (worldData?.enabled) $('tm-counts').textContent = t('war.unavailable', null, 'Unavailable');
+    q.textContent = !worldsLoaded ? t('war.loadingTerr', null, 'Loading territories…') : worldData?.enabled === false
+      ? t('war.worldDisabled', { game: warTitle.toUpperCase() }, '{game} World Mode is disabled on this server.')
+      : t('war.terrUnavailable', { game: warTitle.toUpperCase() }, '{game} territory data is unavailable.');
     grid.append(q);
     return;
   }
@@ -1892,31 +1935,33 @@ function renderConquestMap(t, worldData) {
   }
 
   if (warTitle === 'acvd') {
-    const sN = t.sirius_areas || 0;
-    const vN = t.venide_areas || 0;
-    const eN = t.evergreen_areas || 0;
-    $('tm-counts').textContent = `Sirius ${sN} · Venide ${vN} · Evergreen ${eN}`;
+    const sN = tData.sirius_areas || 0;
+    const vN = tData.venide_areas || 0;
+    const eN = tData.evergreen_areas || 0;
+    $('tm-counts').textContent = t('war.factionCounts', { s: sN, v: vN, e: eN }, 'Sirius {s} · Venide {v} · Evergreen {e}');
     const factionStyle = id => vdFactionPalette(id).hex;
-    for (const area of t.areas) {
+    for (const area of tData.areas) {
       const card = document.createElement('div');
       card.className = 'sector-card';
       card.style.borderColor = factionStyle(area.controlling_faction);
       const hd = document.createElement('div'); hd.className = 'sector-hd';
       const code = document.createElement('span'); code.className = 'sector-code'; code.textContent = area.code || `FRONT-0${area.id}`;
       const pwr = Math.max(0, Math.min(2000, area.power || 0));
-      const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${pwr} power`;
+      const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = t('war.vdPower', { pwr }, '{pwr} power');
       hd.append(code, cnt);
 
-      const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = area.name || `Front ${area.id}`;
+      const dispName = area.name ? trArea(area.name) : t('map.tt.frontFallback', { id: area.id }, 'Front {id}');
+      const dispFaction = trFaction(area.faction_name || vdFactionPalette(area.controlling_faction).name);
+      const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = dispName;
       const own = document.createElement('div');
       own.className = 'sector-owner';
       own.style.color = factionStyle(area.controlling_faction);
-      own.textContent = area.faction_name || vdFactionPalette(area.controlling_faction).name;
+      own.textContent = dispFaction;
 
       const pips = document.createElement('div'); pips.className = 'blk-pips';
       const pip = document.createElement('div'); pip.className = 'blk-pip';
       pip.style.flex = '1';
-      pip.title = `${area.name}: ${area.faction_name || 'Unaligned'} (Power ${pwr}/2000)`;
+      pip.title = t('war.vdPipTitle', { name: dispName, faction: trFaction(area.faction_name || 'Unaligned'), pwr }, '{name}: {faction} (Power {pwr}/2000)');
       const fill = document.createElement('div');
       fill.className = 'blk-pip-fill';
       fill.style.width = `${Math.round((pwr / 2000) * 100)}%`;
@@ -1928,20 +1973,20 @@ function renderConquestMap(t, worldData) {
       appendSector(card, area);
     }
     const empty = document.createElement('div'); empty.className = 'quiet';
-    const regVer = worldData?.regulation_version ? ` · Regulation v${worldData.regulation_version}` : '';
-    empty.textContent = worldData?.enabled ? `Special Sorties · ${worldData.boss_catalog_count || 8} bosses in rotation${regVer}` : 'Verdict War schedule unavailable.';
+    const regVer = worldData?.regulation_version ? t('war.vdRegVer', { ver: worldData.regulation_version }, ' · Regulation v{ver}') : '';
+    empty.textContent = worldData?.enabled ? t('war.vdScheduleNote', { n: worldData.boss_catalog_count || 8, reg: regVer }, 'Special Sorties · {n} bosses in rotation{reg}') : t('war.vdScheduleUnavailable', null, 'Verdict War schedule unavailable.');
     feed.append(empty);
     return;
   }
 
-  const totalB = t.total_blocks || 24;
-  const claimedB = t.claimed_blocks || 0;
-  const contestedB = t.contested || 0;
+  const totalB = tData.total_blocks || 24;
+  const claimedB = tData.claimed_blocks || 0;
+  const contestedB = tData.contested || 0;
   $('tm-counts').textContent = contestedB > 0
-    ? `${claimedB} / ${totalB} (${contestedB} contested)`
-    : `${claimedB} / ${totalB} blocks`;
+    ? t('war.acvBlocksContested', { claimed: claimedB, total: totalB, contested: contestedB }, '{claimed} / {total} ({contested} contested)')
+    : t('war.acvBlocksSummary', { claimed: claimedB, total: totalB }, '{claimed} / {total} blocks');
 
-  for (const area of t.areas) {
+  for (const area of tData.areas) {
     const card = document.createElement('div');
     card.className = 'sector-card'
       + (area.contested ? ' contested' : (area.claimed_blocks > 0 ? ' claimed' : ''));
@@ -1950,12 +1995,12 @@ function renderConquestMap(t, worldData) {
     const cnt = document.createElement('span'); cnt.className = 'sector-cnt'; cnt.textContent = `${area.claimed_blocks || 0}/${area.total_blocks || 3}`;
     hd.append(code, cnt);
 
-    const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = area.name || `Sector ${area.id}`;
+    const nm = document.createElement('div'); nm.className = 'sector-name'; nm.textContent = area.name ? trArea(area.name) : t('map.tt.sectorFallback', { id: area.id }, 'Sector {id}');
     const own = document.createElement('div');
     own.className = 'sector-owner' + (area.leader_team ? ' or' : '');
     own.textContent = area.leader_team
       ? (area.leader_team + (area.leader_tag ? ` [${area.leader_tag}]` : ''))
-      : (area.claimed_blocks ? 'No clear leader' : 'Unclaimed sector');
+      : (area.claimed_blocks ? t('war.noClearLeader', null, 'No clear leader') : t('war.unclaimedSector', null, 'Unclaimed sector'));
 
     const pips = document.createElement('div'); pips.className = 'blk-pips';
     const blocks = Array.isArray(area.blocks) ? area.blocks : [];
@@ -1964,7 +2009,12 @@ function renderConquestMap(t, worldData) {
       const isClaimed = !!(blk.owner_team_id && blk.owner_team_id > 0);
       pip.className = 'blk-pip' + (blk.contested ? ' contested' : (isClaimed ? '' : ' unclaimed'));
       const durPct = Math.max(0, Math.min(100, Math.round(((blk.durability || 0) / 1000) * 100)));
-      pip.title = `${blk.name || ('Block #' + blk.id)}: ${blk.owner_team_name || 'Unclaimed'} (${durPct}% durability${blk.contested ? ', CONTESTED' : ''})`;
+      pip.title = t('war.blockPipTitle', {
+        name: blk.name || t('war.blockFallback', { id: blk.id }, 'Block #{id}'),
+        owner: blk.owner_team_name || t('map.tt.unclaimed', null, 'Unclaimed'),
+        pct: durPct,
+        contested: blk.contested ? t('war.blockContestedTag', null, ', CONTESTED') : ''
+      }, '{name}: {owner} ({pct}% durability{contested})');
       if (isClaimed) {
         const fill = document.createElement('div');
         fill.className = 'blk-pip-fill';
@@ -1973,17 +2023,17 @@ function renderConquestMap(t, worldData) {
       }
       pips.append(pip);
     }
-    if (area.contested) cnt.textContent += ' · Contested';
+    if (area.contested) cnt.textContent += t('war.sectorContested', null, ' · Contested');
     card.append(hd, nm, own, pips);
     appendSector(card, area);
   }
 
-  const headlines = Array.isArray(t.headlines) ? t.headlines.slice(0, 3) : [];
+  const headlines = Array.isArray(tData.headlines) ? tData.headlines.slice(0, 3) : [];
   if (headlines.length) {
     for (const h of headlines) {
       const item = document.createElement('div'); item.className = 'headline-item';
       const txt = document.createElement('span');
-      const tag = document.createElement('b'); tag.textContent = (h.title || 'CONQUEST') + ': ';
+      const tag = document.createElement('b'); tag.textContent = (h.title || t('war.headlineDefault', null, 'CONQUEST')) + ': ';
       txt.append(tag, document.createTextNode(h.summary || ''));
       const age = document.createElement('span'); age.className = 'quiet';
       age.textContent = h.created_unix ? new Date(h.created_unix * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
@@ -1992,7 +2042,7 @@ function renderConquestMap(t, worldData) {
     }
   } else {
     const empty = document.createElement('div'); empty.className = 'quiet';
-    empty.textContent = 'No territory battles logged yet this season. Join World Mode on OveredV or RPCS3 to claim blocks.';
+    empty.textContent = t('war.noBattles', null, 'No territory battles logged yet this season. Join World Mode on OveredV or RPCS3 to claim blocks.');
     feed.append(empty);
   }
 }
@@ -2009,7 +2059,7 @@ function renderWorldOps(worldData) {
   const bBox = $('w-boss-list');
   const tBox = $('w-team-list');
   if (!worldData?.enabled) {
-    const state = !worldsLoaded ? 'Loading…' : worldData ? 'Disabled' : 'Unavailable';
+    const state = !worldsLoaded ? t('war.loading', null, 'Loading…') : worldData ? t('war.disabled', null, 'Disabled') : t('war.unavailable', null, 'Unavailable');
     for (const id of ['tm-season', 'tm-counts', 'tm-boss', 'w-season-info', 'w-boss-list', 'w-team-list']) {
       $(id).textContent = state;
     }
@@ -2022,37 +2072,43 @@ function renderWorldOps(worldData) {
   const weekendSurgeOn = worldData.all_boss_weekend !== false;
   const publishBosses = worldData.publish_bosses !== false;
 
-  const seasLabel = `${seas.name || 'Season ' + (seas.number || 1)}${isFinale ? ' FINALE' : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
+  const seasName = seas.name ? trSeason(seas.name) : t('war.seasonName', { n: seas.number || 1 }, 'Season {n}');
+  const seasLabel = `${seasName}${isFinale ? ' ' + t('war.finale', null, 'FINALE') : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
   $('tm-season').textContent = seasLabel;
   sBox.replaceChildren();
   const s1 = document.createElement('div');
   s1.style.fontWeight = '700'; s1.style.color = '#ff8a2a';
-  s1.textContent = seas.name || `Season ${seas.number || 1}`;
+  s1.textContent = seasName;
   if (isFinale) {
-    const fb = document.createElement('span'); fb.className = 'fp-tag finale'; fb.textContent = 'FINALE';
+    const fb = document.createElement('span'); fb.className = 'fp-tag finale'; fb.textContent = t('war.finale', null, 'FINALE');
     s1.append(fb);
   }
   const s2 = document.createElement('div'); s2.className = 'quiet';
-  const resetStr = seas.end_unix ? ` · resets ${fmtUTCStamp(seas.end_unix)}` : '';
+  const resetStr = seas.end_unix ? t('war.resetsAt', { ts: fmtUTCStamp(seas.end_unix) }, ' · resets {ts}') : '';
   s2.textContent = `${fmtCountdown(seas.end_unix || 0)}${resetStr}`;
   sBox.append(s1, s2);
   if (isFinale) {
     const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
     s3.style.color = '#ff8a2a';
     s3.textContent = publishBosses
-      ? `Season Finale · All ${bossCatalogCount} World Bosses Active`
-      : 'Season Finale · Boss Missions Paused In-Game';
+      ? t('war.finaleAllBosses', { n: bossCatalogCount }, 'Season Finale · All {n} World Bosses Active')
+      : t('war.finalePaused', null, 'Season Finale · Boss Missions Paused In-Game');
     sBox.append(s3);
   }
   const s4 = document.createElement('div'); s4.className = 'quiet'; s4.style.marginTop = '4px';
   const mercN = worldData.active_mercenaries || 0;
   const sessN = worldData.active_sessions || 0;
-  s4.textContent = `${worldData.registered_pilots || 0} registered pilots · ${worldData.teams || 0} teams · ${mercN} mercenaries · ${sessN} sessions`;
+  s4.textContent = t('war.worldStats', {
+    pilots: worldData.registered_pilots || 0,
+    teams: worldData.teams || 0,
+    merc: mercN,
+    sess: sessN
+  }, '{pilots} registered pilots · {teams} teams · {merc} mercenaries · {sess} sessions');
   sBox.append(s4);
   if (Array.isArray(worldData.hall_of_fame) && worldData.hall_of_fame.length) {
     const last = worldData.hall_of_fame[worldData.hall_of_fame.length - 1];
     const h = document.createElement('div'); h.className = 'quiet'; h.style.marginTop = '6px';
-    h.textContent = `Prev winner (${last.name}): ${last.top_team || 'None'}`;
+    h.textContent = t('war.prevWinner', { season: trSeason(last.name), team: last.top_team || t('war.none', null, 'None') }, 'Prev winner ({season}): {team}');
     sBox.append(h);
   }
 
@@ -2060,17 +2116,18 @@ function renderWorldOps(worldData) {
   const upcoming = Array.isArray(worldData.upcoming_bosses) ? worldData.upcoming_bosses : [];
   const bMode = worldData.boss_schedule_mode || '';
   if (!publishBosses) {
-    $('tm-boss').textContent = 'Paused';
+    $('tm-boss').textContent = t('war.bossPaused', null, 'Paused');
   } else if (bMode === 'finale') {
-    $('tm-boss').textContent = `FINALE — ALL ${active.length} BOSSES`;
+    $('tm-boss').textContent = t('war.bossFinaleAll', { n: active.length }, 'FINALE — ALL {n} BOSSES');
   } else if (bMode === 'weekend_surge') {
-    $('tm-boss').textContent = `WEEKEND SURGE (${active.length})`;
+    $('tm-boss').textContent = t('war.bossWeekendSurge', { n: active.length }, 'WEEKEND SURGE ({n})');
   } else if (active.length > 1) {
-    $('tm-boss').textContent = `${active.length} active`;
+    $('tm-boss').textContent = t('war.bossActiveCount', { n: active.length }, '{n} active');
   } else if (active[0]) {
-    $('tm-boss').textContent = active[0].area_name ? `${active[0].name} · ${active[0].area_name}` : active[0].name;
+    const aName = active[0].area_name ? trArea(active[0].area_name) : '';
+    $('tm-boss').textContent = aName ? `${active[0].name} · ${aName}` : active[0].name;
   } else {
-    $('tm-boss').textContent = 'None';
+    $('tm-boss').textContent = t('war.none', null, 'None');
   }
   bBox.replaceChildren();
   if (!publishBosses) {
@@ -2078,7 +2135,7 @@ function renderWorldOps(worldData) {
     pauseNote.className = 'quiet';
     pauseNote.style.color = '#f5b841';
     pauseNote.style.marginBottom = '4px';
-    pauseNote.textContent = 'Boss missions are paused. Scheduled encounters appear below.';
+    pauseNote.textContent = t('war.bossPausedNote', null, 'Boss missions are paused. Scheduled encounters appear below.');
     bBox.append(pauseNote);
   }
   const sharedTimer = active.length > 1 && active.every(b => b.end_unix && b.end_unix === active[0].end_unix);
@@ -2086,30 +2143,31 @@ function renderWorldOps(worldData) {
     const hdr = document.createElement('div'); hdr.className = 'boss-surge-hdr';
     const lbl = document.createElement('span');
     if (!publishBosses) {
-      lbl.textContent = `PAUSED · ${active.length} SCHEDULED`;
+      lbl.textContent = t('war.bossHdrPaused', { n: active.length }, 'PAUSED · {n} SCHEDULED');
     } else {
-      lbl.textContent = bMode === 'finale' ? `FINALE · ALL ${active.length} ACTIVE`
-        : bMode === 'weekend_surge' ? `WEEKEND SURGE · ALL ${active.length}`
-        : `${active.length} BOSSES ACTIVE`;
+      lbl.textContent = bMode === 'finale' ? t('war.bossHdrFinale', { n: active.length }, 'FINALE · ALL {n} ACTIVE')
+        : bMode === 'weekend_surge' ? t('war.bossHdrSurge', { n: active.length }, 'WEEKEND SURGE · ALL {n}')
+        : t('war.bossHdrMulti', { n: active.length }, '{n} BOSSES ACTIVE');
     }
     const tm = document.createElement('span'); tm.className = publishBosses ? 'r-tag live' : 'r-tag';
-    tm.textContent = publishBosses ? fmtCountdown(active[0].end_unix) : 'PAUSED';
+    tm.textContent = publishBosses ? fmtCountdown(active[0].end_unix) : t('war.tagPaused', null, 'PAUSED');
     hdr.append(lbl, tm);
     bBox.append(hdr);
   }
   for (const b of active) {
     const row = document.createElement('div'); row.className = 'boss-row';
     const n = document.createElement('span'); n.className = publishBosses ? 'boss-name' : 'boss-name upcoming';
+    const aName = b.area_name ? trArea(b.area_name) : '';
     n.textContent = b.name;
-    n.title = b.area_name ? `${b.name} (${b.area_name})` : b.name;
+    n.title = aName ? `${b.name} (${aName})` : b.name;
     if (sharedTimer) {
       const area = document.createElement('span'); area.className = 'boss-time';
-      area.textContent = b.area_name || (publishBosses ? 'LIVE' : 'PAUSED');
+      area.textContent = aName || (publishBosses ? t('war.tagLive', null, 'LIVE') : t('war.tagPaused', null, 'PAUSED'));
       row.append(n, area);
     } else {
-      n.textContent = b.area_name ? `${b.name} (${b.area_name})` : b.name;
+      n.textContent = aName ? `${b.name} (${aName})` : b.name;
       const tm = document.createElement('span'); tm.className = publishBosses ? 'r-tag live' : 'r-tag';
-      tm.textContent = publishBosses ? fmtCountdown(b.end_unix) : 'PAUSED';
+      tm.textContent = publishBosses ? fmtCountdown(b.end_unix) : t('war.tagPaused', null, 'PAUSED');
       row.append(n, tm);
     }
     bBox.append(row);
@@ -2117,29 +2175,30 @@ function renderWorldOps(worldData) {
   for (const b of upcoming) {
     const row = document.createElement('div'); row.className = 'boss-row';
     const n = document.createElement('span'); n.className = 'boss-name upcoming';
-    const nextPrefix = (bMode === 'weekly' || bMode === 'weekend_surge') ? 'Next Monday · ' : 'Next · ';
-    const fullNext = nextPrefix + b.name + (b.area_name ? ` (${b.area_name})` : '');
+    const aName = b.area_name ? trArea(b.area_name) : '';
+    const nextPrefix = (bMode === 'weekly' || bMode === 'weekend_surge') ? t('war.nextMon', null, 'Next Monday · ') : t('war.next', null, 'Next · ');
+    const fullNext = nextPrefix + b.name + (aName ? ` (${aName})` : '');
     n.textContent = fullNext;
     n.title = fullNext;
     const tm = document.createElement('span'); tm.className = 'boss-time';
-    tm.textContent = 'in ' + fmtCountdown(b.start_unix).replace(' left', '');
+    tm.textContent = t('war.startsIn', { time: fmtCountdown(b.start_unix, true) }, 'in {time}');
     row.append(n, tm); bBox.append(row);
   }
   if (warTitle === 'acv' && publishBosses && bMode === 'weekly' && active.length === 1) {
     const hint = document.createElement('div'); hint.className = 'quiet'; hint.style.marginTop = '4px';
     hint.textContent = weekendSurgeOn
-      ? `Mon-Fri featured boss · All ${bossCatalogCount} unlock Sat-Sun 00:00Z`
-      : 'Mon-Fri featured boss · Weekly rotation';
+      ? t('war.weeklySurgeHint', { n: bossCatalogCount }, 'Mon-Fri featured boss · All {n} unlock Sat-Sun 00:00Z')
+      : t('war.weeklyHint', null, 'Mon-Fri featured boss · Weekly rotation');
     bBox.append(hint);
   }
   if (!active.length && !upcoming.length) {
-    bBox.textContent = 'No scheduled bosses.';
+    bBox.textContent = t('war.noBosses', null, 'No scheduled bosses.');
   }
 
   const teams = Array.isArray(worldData.top_teams) ? worldData.top_teams : [];
   tBox.replaceChildren();
   if (!teams.length) {
-    tBox.textContent = 'No team standings available.';
+    tBox.textContent = t('war.noTeams', null, 'No team standings available.');
   } else {
     for (const tm of teams) {
       const row = document.createElement('div'); row.className = 'boss-row';
@@ -2147,8 +2206,8 @@ function renderWorldOps(worldData) {
       n.textContent = tm.name + (tm.tag ? ` [${tm.tag}]` : '');
       const c = document.createElement('span'); c.className = 'boss-time';
       c.textContent = warTitle === 'acvd'
-        ? `${tm.points || 0} pts · ${tm.wins || 0} wins`
-        : `${tm.blocks || 0} blocks · ${tm.wins || 0} wins`;
+        ? t('war.teamScoreAcvd', { pts: tm.points || 0, wins: tm.wins || 0 }, '{pts} pts · {wins} wins')
+        : t('war.teamScoreAcv', { blocks: tm.blocks || 0, wins: tm.wins || 0 }, '{blocks} blocks · {wins} wins');
       row.append(n, c); tBox.append(row);
     }
   }
@@ -2157,33 +2216,30 @@ function renderWorldOps(worldData) {
 let activeLbTitle = homeTitle;
 let vdBoard = '2';
 let lbRequest = 0;
-async function refreshLeaderboard(clear = false) {
-  const request = ++lbRequest;
+function renderLeaderboardUI(lb, loaded) {
   const vd = activeLbTitle === 'acvd';
   const board = vd ? vdBoard : '1';
-  const label = vd ? (board === '2' ? 'ACVD · Hardcore' : 'ACVD · AC5 Total') : 'ACV · Pilot scores';
+  const label = vd
+    ? (board === '2' ? t('lb.label.acvd2', null, 'ACVD · Hardcore') : t('lb.label.acvd1', null, 'ACVD · AC5 Total'))
+    : t('lb.label.acv1', null, 'ACV · Pilot scores');
   const el = $('lb-list');
   markChoice('lb-title', activeLbTitle);
   markChoice('board', board);
   $('vd-boards').hidden = !vd;
-  $('lb-board-label').textContent = `${label} · Board ${board}`;
-  if (clear) {
+  $('lb-board-label').textContent = label + t('lb.boardSuffix', { n: board }, ' · Board {n}');
+  if (!loaded) {
     $('lb-source').textContent = '';
-    el.textContent = 'Loading scores…';
+    el.textContent = t('lb.loadingScores', null, 'Loading scores…');
+    return;
   }
-  let lb;
-  try {
-    lb = await fetchJSON(`/api/leaderboards?title=${activeLbTitle}&board=${board}`);
-  } catch {}
-  if (request !== lbRequest) return;
-  $('lb-source').textContent = !lb?.enabled ? '' : lb.source === 'psnr' ? 'Local server' : 'Overed · RPCN';
+  $('lb-source').textContent = !lb?.enabled ? '' : lb.source === 'psnr' ? t('lb.source.local', null, 'Local server') : t('lb.source.overed', null, 'Overed · RPCN');
   el.replaceChildren();
   const entries = lb?.entries || [];
   if (!lb?.enabled || !entries.length) {
     const d = document.createElement('div'); d.className = 'quiet';
-    d.textContent = !lb ? 'Could not load scores. Retrying automatically.'
-      : !lb.enabled ? 'Rankings are disabled on this server. Independent lobbies are unranked.'
-      : `No scores reported for ${label}.`;
+    d.textContent = !lb ? t('lb.loadFailed', null, 'Could not load scores. Retrying automatically.')
+      : !lb.enabled ? t('lb.disabled', null, 'Rankings are disabled on this server. Independent lobbies are unranked.')
+      : t('lb.empty', { label }, 'No scores reported for {label}.');
     el.append(d);
     return;
   }
@@ -2197,6 +2253,23 @@ async function refreshLeaderboard(clear = false) {
     row.append(left, sc);
     el.append(row);
   }
+}
+async function refreshLeaderboard(clear = false) {
+  const request = ++lbRequest;
+  const vd = activeLbTitle === 'acvd';
+  const board = vd ? vdBoard : '1';
+  if (clear) {
+    lastLbLoaded = false;
+    renderLeaderboardUI(null, false);
+  }
+  let lb;
+  try {
+    lb = await fetchJSON(`/api/leaderboards?title=${activeLbTitle}&board=${board}`);
+  } catch {}
+  if (request !== lbRequest) return;
+  lastLb = lb || null;
+  lastLbLoaded = true;
+  renderLeaderboardUI(lastLb, true);
 }
 
 bindChoice('lb-title', title => {
@@ -2232,9 +2305,10 @@ function renderRooms() {
     const row = document.createElement('div'); row.className = 'room';
     const left = document.createElement('div');
     const b = document.createElement('b');
-    b.textContent = `${roomGame(r.title).toUpperCase() || 'Unknown game'} · Room #${r.id}`;
+    const g = roomGame(r.title).toUpperCase() || t('lobbies.unknownGame', null, 'Unknown game');
+    b.textContent = t('lobbies.roomTitle', { game: g, id: r.id }, '{game} · Room #{id}');
     const sm = document.createElement('small');
-    sm.textContent = `Host ${r.owner || '—'} · ${r.players}/${r.max_players} pilots`;
+    sm.textContent = t('lobbies.roomMeta', { owner: r.owner || '—', players: r.players, max: r.max_players }, 'Host {owner} · {players}/{max} pilots');
     left.append(b, sm);
     const tag = document.createElement('span');
     const live = (r.flags & 0x40000001) !== 0;
@@ -2242,14 +2316,16 @@ function renderRooms() {
     if (live) matches++;
     else if (!full) open++;
     tag.className = 'r-tag' + (live ? ' live' : '');
-    tag.textContent = live ? 'IN MATCH' : full ? 'FULL' : 'OPEN';
+    tag.textContent = live ? t('lobbies.tagMatch', null, 'IN MATCH') : full ? t('lobbies.tagFull', null, 'FULL') : t('lobbies.tagOpen', null, 'OPEN');
     row.append(left, tag);
     list.append(row);
   }
-  $('ops-meta').textContent = `${open} open · ${matches} in match`;
+  $('ops-meta').textContent = t('lobbies.opsMeta', { open, match: matches }, '{open} open · {match} in match');
   if (!rooms.length) {
     const msg = document.createElement('div'); msg.className = 'quiet';
-    msg.textContent = `No ${roomFilter === 'all' ? '' : roomFilter.toUpperCase() + ' '}Independent rooms right now.`;
+    msg.textContent = roomFilter === 'all'
+      ? t('lobbies.emptyAll', null, 'No Independent rooms right now.')
+      : t('lobbies.emptyGame', { game: roomFilter.toUpperCase() }, 'No {game} Independent rooms right now.');
     list.append(msg);
   }
 }
@@ -2260,12 +2336,62 @@ function updateWarCard(game, world, terr) {
   const summary = $(vd ? 'vd-summary' : 'world-summary');
   dot.className = !world ? 'dot err' : world.enabled ? 'dot or' : 'dot';
   if (!world?.enabled) {
-    summary.textContent = world ? 'Disabled' : 'Unavailable';
+    summary.textContent = world ? t('war.disabled', null, 'Disabled') : t('war.unavailable', null, 'Unavailable');
     return;
   }
-  const control = !terr?.enabled ? 'Territories unavailable' : vd
-    ? `${world.teams || 0} teams` : `${terr.claimed_blocks || 0}/${terr.total_blocks || 24} blocks`;
-  summary.textContent = `Season ${world.season?.number || '—'} · ${control}`;
+  const control = !terr?.enabled ? t('bottom.terrUnavailable', null, 'Territories unavailable') : vd
+    ? t('bottom.vdTeams', { n: world.teams || 0 }, '{n} teams')
+    : t('bottom.acvBlocks', { claimed: terr.claimed_blocks || 0, total: terr.total_blocks || 24 }, '{claimed}/{total} blocks');
+  summary.textContent = t('bottom.seasonSummary', { n: world.season?.number || '—', control }, 'Season {n} · {control}');
+}
+
+function applyTelemetryUI(m, s) {
+  const rpcnN = s?.rpcn?.online ? s.rpcn.online_pilots : (m?.overed_pilots || 0);
+  const indepN = s?.online_pilots ?? m?.independent_pilots ?? m?.unranked_pilots ?? 0;
+  const total = s ? rpcnN + indepN : m?.total_pilots ?? (rpcnN + indepN);
+  $('ltab-pilots-n').textContent = total > 0 ? String(total) : '';
+  $('ltab-lobbies-n').textContent = s?.open_rooms ? t('ltab.openCount', { n: s.open_rooms }, '{n} OPEN') : '';
+  roomStats = s || null;
+  if (s) {
+    $('dot-overed').className = s.rpcn ? (s.rpcn.online ? 'dot on' : 'dot err') : 'dot warn';
+    $('dot-indep').className = 'dot cy';
+    $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
+    $('rpcn-summary').textContent = s.rpcn ? (s.rpcn.online ? t('bottom.overedOnline', { n: rpcnN }, '{n} online · Crossplay') : t('bottom.overedOffline', null, 'Offline')) : t('bottom.notConfigured', null, 'Not configured');
+    $('psnr-summary').textContent = t('bottom.indepSummary', { n: indepN, rooms: s.open_rooms || 0 }, '{n} online · {rooms} open');
+    $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase();
+    $('mode').textContent = s.relay_only ? t('footer.relayMode', null, ' · IP-MASKED RELAY') : '';
+    renderRooms();
+  } else {
+    $('dot-overed').className = $('dot-indep').className = 'dot warn';
+    $('rpcn-summary').textContent = $('psnr-summary').textContent = t('bottom.statusUnavailable', null, 'Status unavailable');
+    $('uptime-meta').textContent = '—';
+    $('ops-meta').textContent = '';
+    $('rooms').textContent = t('lobbies.unavailable', null, 'Lobby list unavailable. Retrying automatically.');
+  }
+
+  if (!m) {
+    $('dot').className = lastSyncAt ? 'dot warn' : 'dot err';
+    $('status').textContent = lastSyncAt ? t('map.status.stale', null, 'STALE MAP') : t('map.status.offline', null, 'MAP OFFLINE');
+    $('net-meta').textContent = lastSyncAt ? t('map.status.last', { time: lastSyncAt.toLocaleTimeString() }, 'LAST {time}') : '';
+    if (!lastSyncAt && $('regions')) $('regions').textContent = t('err.regionsUnavailable', null, 'Pilot locations unavailable.');
+    return;
+  }
+  $('dot').className = 'dot on';
+  $('status').textContent = t('map.status.online', { n: total }, '{n} ONLINE');
+  $('net-meta').textContent = lastSyncAt ? lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  if ($('regions')) {
+    if (m.regions && m.regions.length) {
+      $('regions').textContent = m.regions.map(r => {
+        const groups = pilotGroups(r).map(g => {
+          const mode = g.mode === 'overed' ? 'Overed' : 'Independent';
+          return `${g.count} ${mode} ${g.title?.toUpperCase() || t('err.gameUnknown', null, '(game unknown)')}`;
+        });
+        return `${r.region} · ${groups.join(' + ') || r.pilots}`;
+      }).join(' · ');
+    } else {
+      $('regions').textContent = total ? t('err.noLocations', null, 'Online pilots have no reported locations.') : t('err.noPilots', null, 'No pilots on radar right now.');
+    }
+  }
 }
 
 async function fetchJSON(url) {
@@ -2320,55 +2446,13 @@ async function refresh() {
     const m = rMap.value;
     mapAvailable = !!m;
     const s = rStats.value;
-    const rpcnN = s?.rpcn?.online ? s.rpcn.online_pilots : (m?.overed_pilots || 0);
-    const indepN = s?.online_pilots ?? m?.independent_pilots ?? m?.unranked_pilots ?? 0;
-    const total = s ? rpcnN + indepN : m?.total_pilots ?? (rpcnN + indepN);
-    $('ltab-pilots-n').textContent = total > 0 ? String(total) : '';
-    $('ltab-lobbies-n').textContent = s?.open_rooms ? `${s.open_rooms} OPEN` : '';
-    roomStats = s || null;
-    if (s) {
-      $('dot-overed').className = s.rpcn ? (s.rpcn.online ? 'dot on' : 'dot err') : 'dot warn';
-      $('dot-indep').className = 'dot cy';
-      $('uptime-meta').textContent = fmtUptime(s.uptime_sec);
-      $('rpcn-summary').textContent = s.rpcn ? (s.rpcn.online ? `${rpcnN} online · Crossplay` : 'Offline') : 'Not configured';
-      $('psnr-summary').textContent = `${indepN} online · ${s.open_rooms || 0} open`;
-      $('name').textContent = (s.server_name || 'OVERED.LINK').toUpperCase();
-      $('mode').textContent = s.relay_only ? ' · IP-MASKED RELAY' : '';
-      renderRooms();
-    } else {
-      $('dot-overed').className = $('dot-indep').className = 'dot warn';
-      $('rpcn-summary').textContent = $('psnr-summary').textContent = 'Status unavailable';
-      $('uptime-meta').textContent = '—';
-      $('ops-meta').textContent = '';
-      $('rooms').textContent = 'Lobby list unavailable. Retrying automatically.';
+    lastMap = m || null;
+    lastStats = s || null;
+    if (m) {
+      data = m;
+      lastSyncAt = new Date();
     }
-
-    if (!m) {
-      $('dot').className = lastSyncAt ? 'dot warn' : 'dot err';
-      $('status').textContent = lastSyncAt ? 'STALE MAP' : 'MAP OFFLINE';
-      $('net-meta').textContent = lastSyncAt ? 'LAST ' + lastSyncAt.toLocaleTimeString() : '';
-      if (!lastSyncAt && $('regions')) $('regions').textContent = 'Pilot locations unavailable.';
-      ensureDrawLoop();
-      return;
-    }
-    data = m;
-    lastSyncAt = new Date();
-    $('dot').className = 'dot on';
-    $('status').textContent = `${total} ONLINE`;
-    $('net-meta').textContent = lastSyncAt.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-    if ($('regions')) {
-      if (m.regions && m.regions.length) {
-        $('regions').textContent = m.regions.map(r => {
-          const groups = pilotGroups(r).map(g => {
-            const mode = g.mode === 'overed' ? 'Overed' : 'Independent';
-            return `${g.count} ${mode} ${g.title?.toUpperCase() || '(game unknown)'}`;
-          });
-          return `${r.region} · ${groups.join(' + ') || r.pilots}`;
-        }).join(' · ');
-      } else {
-        $('regions').textContent = total ? 'Online pilots have no reported locations.' : 'No pilots on radar right now.';
-      }
-    }
+    applyTelemetryUI(lastMap, lastStats);
     ensureDrawLoop();
   } finally {
     refreshing = false;
@@ -2386,11 +2470,12 @@ function fmtMotdRemaining(expUnix) {
   if (!expUnix || expUnix <= 0) return '';
   const rem = Math.floor(expUnix - Date.now() / 1000);
   if (rem <= 0) return '';
-  if (rem >= 86400) return `ENDS IN ${Math.floor(rem / 86400)}D ${Math.floor((rem % 86400) / 3600)}H`;
-  if (rem >= 3600) return `ENDS IN ${Math.floor(rem / 3600)}H ${Math.floor((rem % 3600) / 60)}M`;
-  return `ENDS IN ${Math.max(1, Math.floor(rem / 60))}M`;
+  if (rem >= 86400) return t('time.motdD', { d: Math.floor(rem / 86400), h: Math.floor((rem % 86400) / 3600) }, 'ENDS IN {d}D {h}H');
+  if (rem >= 3600) return t('time.motdH', { h: Math.floor(rem / 3600), m: Math.floor((rem % 3600) / 60) }, 'ENDS IN {h}H {m}M');
+  return t('time.motdM', { m: Math.max(1, Math.floor(rem / 60)) }, 'ENDS IN {m}M');
 }
 function renderAnnouncement(ann) {
+  lastAnnouncement = ann || null;
   const bar = $('motd-bar');
   if (!bar) return;
   if (!ann || typeof ann.message !== 'string' || !ann.message.trim()) {
@@ -2410,7 +2495,12 @@ function renderAnnouncement(ann) {
     return;
   }
   const lvl = (ann.level === 'event' || ann.level === 'warn' || ann.level === 'maint') ? ann.level : 'info';
-  const labels = { info: 'NOTICE', event: 'EVENT', warn: 'ALERT', maint: 'MAINTENANCE' };
+  const labels = {
+    info: t('motd.level.info', null, 'NOTICE'),
+    event: t('motd.level.event', null, 'EVENT'),
+    warn: t('motd.level.warn', null, 'ALERT'),
+    maint: t('motd.level.maint', null, 'MAINTENANCE')
+  };
   bar.className = `motd-bar show motd-${lvl}`;
   $('motd-badge').textContent = labels[lvl];
   const titleEl = $('motd-title');
@@ -2456,6 +2546,25 @@ async function loadClientRelease() {
     }
   } catch {}
 }
+
+document.addEventListener('overedlink:langchange', () => {
+  document.querySelectorAll('.pw-toggle').forEach(syncPwToggle);
+  if (tokTouched) setTokenFieldVisible(tokVisible);
+  renderWar();
+  renderMobileCityDrawer();
+  if (worldsLoaded || lastStats || lastMap) {
+    updateWarCard('acv', acvWorldData, acvTerrData);
+    updateWarCard('acvd', vdWorldData, vdTerrData);
+    applyTelemetryUI(lastMap, lastStats);
+  }
+  renderLeaderboardUI(lastLb, lastLbLoaded);
+  if (lastAnnouncement) renderAnnouncement(lastAnnouncement);
+  if (currentAcct) renderAccount(currentAcct, portalEnabled);
+  else updateInviteBanner();
+  if (pinnedTarget) renderMapTooltip(pinnedTarget, true);
+  else if (hoveredTarget) renderMapTooltip(hoveredTarget, false);
+  ensureDrawLoop();
+});
 
 checkInviteParam();
 loadSession();
