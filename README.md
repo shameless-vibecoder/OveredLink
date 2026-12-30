@@ -1,6 +1,6 @@
 # OveredLink
 
-Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](https://github.com/shameless-vibecoder/OveredV)** (*Armored Core V* `BETA` & *Armored Core: Verdict Day* `ALPHA` native PC port) and **RPCS3** crossplay (`overed.link` / `v.overed.link` / `vd.overed.link`), with long-term room for *Armored Core 4* / *For Answer*.
+Unified, self-hostable multiplayer & World Mode server stack for **[OveredV](https://github.com/shameless-vibecoder/OveredV)** (*Armored Core V* `BETA` & *Armored Core: Verdict Day* `ALPHA` native PC port), **RPCS3**, and **any protocol-compatible community recompilation or emulator** (`overed.link` / `v.overed.link` / `vd.overed.link`), with long-term room for *Armored Core 4* / *For Answer* and Xbox 360 / Xenia bridges.
 
 **Zero external Go dependencies.** Single static binary (`overedlink`) using only the Go standard library, with an embedded web portal (`overed.link` UI), IP-private **Independent** relay, clean-room **ACVSV World Mode** (`:50017/:50018`) & **ACVD Verdict War World Mode** (`:50011/:50012` + signed Regulation CDN) servers, optional localhost **SMTP-to-Resend** mail bridge, and AGPLv3 **RPCN** patch series.
 
@@ -162,11 +162,25 @@ RPCS3 (`0.0.43+`) players can play directly alongside native OveredV players on 
    - **Important:** Never mix ACV and ACVD `publickey.pem` files — each game has its own isolated RSA-2048 keypair (`world-keys/` vs `world-acvd-keys/`).
    - **Self-Hosting ACVD Regulation CDN:** OveredLink ships zero copyrighted regulation files. Copy your legally-extracted `regulation.bnd` (or retail `REGU.DAT`) to `<data-dir>/world-acvd/regulation.bnd` (or pass `-acvd-world-regulation`) and start with `-acvd-world`. OveredLink parses `serversystemparam.bin` and signs `/regulation/contents_101.bin` and `/regulation/regulation.bnd` on-the-fly with `world-acvd-keys/PrivateKey.pem`.
 3. **Independent Mode (`v.overed.link:36100`):**
-   - **OveredV-only.** RPCS3's `PSN Status` only supports `RPCN` (not OveredV's no-account `psnr` forced-relay protocol). To crossplay between RPCS3 and OveredV, use **OVERED** above.
+   - **OveredV & `psnr`-capable clients.** Stock RPCS3's `PSN Status` only supports `RPCN` (not OveredLink's no-account `psnr` forced-relay protocol; see [`PROTOCOL.md`](PROTOCOL.md)). To crossplay with RPCS3, use **OVERED** above.
 
 ---
 
-## 5. Save Safety & Persistence
+## 5. Open Client & Emulator Interoperability (`CLIENT_INTEROP.md`)
+
+Public `overed.link` servers (`v.overed.link` and `vd.overed.link`) are **open to any protocol-compatible client, static recompilation, or emulator** — OveredV, RPCS3, other community recompilations (such as [MechanizedRecomp](https://github.com/Dimi-Sama/MechanizedRecomp)), and future Xenia / Xbox 360 bridges — so the Gen-5 *Armored Core* community can play together on one network.
+
+- **Full Technical Spec:** See **[`CLIENT_INTEROP.md`](CLIENT_INTEROP.md)** (and **[`PROTOCOL.md`](PROTOCOL.md)** for `psnr` / HTTP / ACVSV wire layouts).
+- **Quick Compatibility Checklist for Third-Party Clients:**
+  - **Develop locally first:** Test new networking implementations against a local self-hosted `./overedlink serve` / `scripts/full-stack.sh up` instance before pointing players at `v.overed.link` / `vd.overed.link`.
+  - **Endpoints:** `v.overed.link:31313` (RPCN v34 TLS; `3657/udp`), `v.overed.link:50017` + `:50018/udp` (ACV World, keeping `Network.EnvironmentID = 50011`), `vd.overed.link:50011` + `:50012/udp` + plain-HTTP `http://vd.overed.link/regulation/contents_101.bin` (ACVD Verdict War), and `v.overed.link:36100` (`PSNR` Independent + `OVRL` v1 ticket-authenticated UDP relay).
+  - **NP Comm & Service IDs:** `NPWR03050_00` (`UP0700-BLUS30516_00`, `EP0700-BLES01440_00`, `JP0506-BLJS10150_00`) for ACV; `NPWR04749_00` (`UP0700-BLUS31194_00`, `EP0700-BLES01898_00`, `JP0506-BLJM61014_00`, `UP0700-NPUB31245_00`, `EP0700-NPEB01440_00`, `JP0506-NPJB00370_00`) for ACVD.
+  - **Regulation & FPS Fairness:** Require **ACV Update `01.03`** / **ACVD Update `01.02` + live server regulation**, lock out modified part stats or cheats online, and enforce **30 / 60 / 90 FPS** dynamic-`dt` simulation parity (`1:1` speed/cooldowns/lock-on with 30 Hz PS3/RPCS3).
+  - **Xenia / Xbox 360 Bridges:** Pull requests adding Xbox 360 / Xenia protocol hooks to `OveredLink` are welcome.
+
+---
+
+## 6. Save Safety & Persistence
 
 - World state persists atomically (`fsync` + rename, coalesced off the UDP game loop with monotonic generation ordering and synchronous shutdown flush) under `<data-dir>/world/` (`state.json`, `acdata/<id>.bin`, `emblems/<id>.bin`, `team_emblems/<id>.bin`, `ugc/<id>.bin`, `land/<id>.bin`) with a unique `world_epoch` per instance.
 - Corrupt `state.json` fails closed at startup rather than silently serving empty profiles.
@@ -204,7 +218,7 @@ Restore file ownership and modes (`0600` files, `0700` directories) to match the
 
 ---
 
-## 6. Testing
+## 7. Testing
 
 ```sh
 go vet ./...

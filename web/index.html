@@ -1006,6 +1006,9 @@
     background:var(--bg-deep);
     flex-shrink:0;
   }
+  .mini-tabs.client-tabs{
+    grid-template-columns:repeat(3,minmax(0,1fr));
+  }
   .mini-tab{
     padding:10px 8px;
     border:none;
@@ -1603,7 +1606,7 @@
     </div>
     <div class="brand-meta">
       <span class="brand-pill">ACV 01.03 · ACVD 01.02</span>
-      <span>OVEREDV × RPCS3</span>
+      <span>OVEREDV × RPCS3 × OPEN CLIENTS</span>
     </div>
   </header>
 
@@ -1977,9 +1980,10 @@
               <button class="mini-tab" type="button" data-setup="acv">ACV · 01.03</button>
               <button class="mini-tab" type="button" data-setup="acvd">ACVD · 01.02</button>
             </div>
-            <div class="mini-tabs" role="group" aria-label="Client platform">
-              <button class="mini-tab active" type="button" aria-pressed="true" data-conn="overedv">OVEREDV CLIENT</button>
-              <button class="mini-tab" type="button" aria-pressed="false" data-conn="rpcs3">RPCS3 EMULATOR</button>
+            <div class="mini-tabs client-tabs" role="group" aria-label="Client platform">
+              <button class="mini-tab active" type="button" aria-pressed="true" data-conn="overedv">OVEREDV</button>
+              <button class="mini-tab" type="button" aria-pressed="false" data-conn="rpcs3">RPCS3</button>
+              <button class="mini-tab" type="button" aria-pressed="false" data-conn="interop">OTHER CLIENTS</button>
             </div>
 
             <div id="conn-overedv" class="connect-pane active">
@@ -2058,6 +2062,43 @@
                 Switch RPCS3 back to <code>np.rpcs3.net</code> for other games. OveredLink serves Armored Core only.
               </div>
             </div>
+
+            <div id="conn-interop" class="connect-pane">
+              <div class="rpcn-note">
+                <b>Open Cross-Client Network</b> — Any protocol-compatible client, static recompilation (e.g. <code>MechanizedRecomp</code>), or emulator is welcome to connect to <code>v.overed.link</code> &amp; <code>vd.overed.link</code> so the Gen-5 community stays united.
+              </div>
+              <ol class="step-list">
+                <li><b>Test locally during bring-up:</b> Self-host <a href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">OveredLink</a> locally while developing networking, then point players at <code>overed.link</code> once stable. PRs for <b>Xenia / Xbox 360</b> bridges are welcome.</li>
+                <li><b>Match title IDs &amp; updates:</b> Use <code data-game="acv">NPWR03050_00</code><code data-game="acvd">NPWR04749_00</code> with <b data-game="acv">ACV Update 01.03 (US/EU/JP)</b><b data-game="acvd">ACVD Update 01.02 + live HTTP regulation (US/EU/JP disc &amp; PSN)</b> and isolated World RSA keys.</li>
+                <li><b>Simulation &amp; fairness parity:</b> Enforce <code>30 / 60 / 90 FPS</code> dynamic-<code>dt</code> physics/cooldown parity with 30 Hz PS3 peers and lock out modified part regulations online.</li>
+              </ol>
+              <div class="dl-row">
+                <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/blob/main/CLIENT_INTEROP.md" target="_blank" rel="noopener">CLIENT INTEROP SPEC →</a>
+                <a class="btn-sm" href="https://github.com/shameless-vibecoder/OveredLink/blob/main/PROTOCOL.md" target="_blank" rel="noopener">WIRE PROTOCOL →</a>
+              </div>
+              <div class="addr-list">
+                <div class="addr-row">
+                  <span class="addr-l"><span class="addr-tag">RPCN TLS</span><code>v.overed.link:31313</code></span>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:31313">COPY</button>
+                </div>
+                <div class="addr-row" data-game="acv">
+                  <span class="addr-l"><span class="addr-tag">ACV WORLD</span><code>v.overed.link:50017</code></span>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:50017">COPY</button>
+                </div>
+                <div class="addr-row" data-game="acvd">
+                  <span class="addr-l"><span class="addr-tag">ACVD WORLD</span><code>vd.overed.link:50011</code></span>
+                  <button class="copy-btn" type="button" data-copy="vd.overed.link:50011">COPY</button>
+                </div>
+                <div class="addr-row" data-game="acvd">
+                  <span class="addr-l"><span class="addr-tag">ACVD REG</span><code>http://vd.overed.link/regulation/contents_101.bin</code></span>
+                  <button class="copy-btn" type="button" data-copy="http://vd.overed.link/regulation/contents_101.bin">COPY</button>
+                </div>
+                <div class="addr-row">
+                  <span class="addr-l"><span class="addr-tag cy">PSNR / OVRL</span><code>v.overed.link:36100</code></span>
+                  <button class="copy-btn" type="button" data-copy="v.overed.link:36100">COPY</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -2066,7 +2107,7 @@
           <div class="pane-scroll">
             <h3 class="sub-hd">OveredV client <span>ACV + ACVD</span></h3>
             <a id="dl-hero" class="dl-hero" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener">
-              DOWNLOAD OVEREDV (<span id="dl-ver">v0.9.2-beta</span>)
+              DOWNLOAD OVEREDV (<span id="dl-ver">v0.9.13-beta</span>)
             </a>
 
             <div class="dl-links">
@@ -2104,6 +2145,13 @@
               <summary>Why a dedicated RPCN server?</summary>
               <div class="faq-body">
                 OveredLink runs the open-source RPCN stack on its own isolated host so OveredV and RPCS3 pilots share World Mode teams, conquest seasons, and web friend links without touching the main public RPCN database. OveredV automatically uses IP-masked relay routing. RPCS3 uses direct P2P UDP 3658.
+              </div>
+            </details>
+
+            <details class="faq">
+              <summary>Can other recompilations or emulators connect?</summary>
+              <div class="faq-body">
+                Yes. Public <code>v.overed.link</code> and <code>vd.overed.link</code> servers are open to any protocol-compatible client, static recompilation (e.g. <code>MechanizedRecomp</code>), or emulator so the community isn’t split. Test against a local self-hosted OveredLink server during initial bring-up, respect <code>01.03</code> / <code>01.02</code> regulation and <code>30/60/90 FPS</code> dynamic-<code>dt</code> parity, and feel free to open PRs on <a href="https://github.com/shameless-vibecoder/OveredLink" target="_blank" rel="noopener">OveredLink</a> for Xenia / Xbox 360 bridges. See <a href="https://github.com/shameless-vibecoder/OveredLink/blob/main/CLIENT_INTEROP.md" target="_blank" rel="noopener">CLIENT_INTEROP.md</a>.
               </div>
             </details>
           </div>

@@ -51,6 +51,59 @@ func TestPreM4DeploymentConfigAndPortalParity(t *testing.T) {
 	if !strings.Contains(string(htmlBytes), wantSpan) {
 		t.Errorf("web/index.html fallback tag out of sync with defaultClientReleaseTag %q", defaultClientReleaseTag)
 	}
+
+	// Verify open third-party client/emulator policy & technical connection spec (#74)
+	// stay published and synchronized across CLIENT_INTEROP.md, README.md, and web/index.html.
+	interopBytes, err := os.ReadFile(filepath.Join(repoRoot, "CLIENT_INTEROP.md"))
+	if err != nil {
+		t.Fatalf("read CLIENT_INTEROP.md: %v", err)
+	}
+	interopTxt := string(interopBytes)
+	for _, id := range wantIDs {
+		if !strings.Contains(interopTxt, id) {
+			t.Errorf("CLIENT_INTEROP.md is missing service ID %q", id)
+		}
+	}
+	for _, token := range []string{
+		"NPWR03050_00",
+		"NPWR04749_00",
+		"v.overed.link:31313",
+		"v.overed.link:50017",
+		"v.overed.link:50018",
+		"vd.overed.link:50011",
+		"vd.overed.link:50012",
+		"v.overed.link:36100",
+		"http://vd.overed.link/regulation/contents_101.bin",
+		"01.03",
+		"01.02",
+		"30 / 60 / 90 FPS",
+		"BLUS30516GAMEDAT0C8",
+		"MechanizedRecomp",
+		"Xenia",
+	} {
+		if !strings.Contains(interopTxt, token) {
+			t.Errorf("CLIENT_INTEROP.md missing required interop spec token %q", token)
+		}
+	}
+	readmeBytes, err := os.ReadFile(filepath.Join(repoRoot, "README.md"))
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	if !strings.Contains(string(readmeBytes), "CLIENT_INTEROP.md") {
+		t.Errorf("README.md must link to CLIENT_INTEROP.md")
+	}
+	htmlTxt := string(htmlBytes)
+	for _, webToken := range []string{
+		`data-conn="interop"`,
+		`id="conn-interop"`,
+		`CLIENT_INTEROP.md`,
+		`MechanizedRecomp`,
+		`Xenia`,
+	} {
+		if !strings.Contains(htmlTxt, webToken) {
+			t.Errorf("web/index.html missing open client interop token %q", webToken)
+		}
+	}
 }
 
 func TestPreM4LeaderboardsHTTPValidationAndRPCNSource(t *testing.T) {
