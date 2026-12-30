@@ -279,6 +279,11 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 	if keyDir == "" {
 		keyDir = filepath.Join(cfg.DataDir, "world-keys")
 	}
+	acvdKeyDir := strings.TrimSpace(*acvdWorldKeyDir)
+	if acvdKeyDir == "" {
+		acvdKeyDir = filepath.Join(cfg.DataDir, "world-acvd-keys")
+	}
+	acvdRegPath := strings.TrimSpace(*acvdWorldRegulation)
 
 	// Initialize shared ticket public key and OVRL v1 relay verifier independently of
 	// embedded ACV World Mode so standalone relay or ACVD-only nodes still authenticate OVRL.
@@ -342,10 +347,6 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		if ip := net.ParseIP(adv); ip == nil || ip.To4() == nil || ip.IsUnspecified() {
 			return fmt.Errorf("invalid -acvd-world-advertise %q: concrete IPv4 required", adv)
 		}
-		acvdKeyDir := strings.TrimSpace(*acvdWorldKeyDir)
-		if acvdKeyDir == "" {
-			acvdKeyDir = filepath.Join(cfg.DataDir, "world-acvd-keys")
-		}
 		acvdPriv, err := world.LoadOrGenerateKey(acvdKeyDir)
 		if err != nil {
 			return fmt.Errorf("acvd world key init: %w", err)
@@ -378,7 +379,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			AdvertiseIPv4:           adv,
 			PrivateKey:              acvdPriv,
 			DataDir:                 filepath.Join(cfg.DataDir, "world-acvd"),
-			RegulationPath:          strings.TrimSpace(*acvdWorldRegulation),
+			RegulationPath:          acvdRegPath,
 			RegulationPublicBaseURL: regBaseURL,
 			SeasonDays:              *worldSeasonDays,
 			BossRotateHours:         *worldBossHours,
@@ -647,10 +648,12 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		acvdWorldDir := filepath.Join(cfg.DataDir, "world-acvd")
 		if acvdWS != nil {
 			bcfg.ExtraWorlds = append(bcfg.ExtraWorlds, backup.WorldSource{
-				Title:         worldcore.TitleACVD,
-				ArchivePrefix: "world-acvd",
-				Dir:           acvdWorldDir,
-				BlobDirs:      []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
+				Title:          worldcore.TitleACVD,
+				ArchivePrefix:  "world-acvd",
+				Dir:            acvdWorldDir,
+				KeyDir:         acvdKeyDir,
+				RegulationPath: acvdRegPath,
+				BlobDirs:       []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
 				Quiesce: func(read func(flushErr error) error) error {
 					var readErr error
 					qErr := acvdWS.QuiesceStore(func() error {
@@ -665,10 +668,12 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			})
 		} else if info, statErr := os.Stat(filepath.Join(acvdWorldDir, "state.json")); statErr == nil && info.Mode().IsRegular() {
 			bcfg.ExtraWorlds = append(bcfg.ExtraWorlds, backup.WorldSource{
-				Title:         worldcore.TitleACVD,
-				ArchivePrefix: "world-acvd",
-				Dir:           acvdWorldDir,
-				BlobDirs:      []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
+				Title:          worldcore.TitleACVD,
+				ArchivePrefix:  "world-acvd",
+				Dir:            acvdWorldDir,
+				KeyDir:         acvdKeyDir,
+				RegulationPath: acvdRegPath,
+				BlobDirs:       []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
 			})
 		}
 		bak, err = backup.New(bcfg)

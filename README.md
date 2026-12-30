@@ -192,26 +192,31 @@ Public `overed.link` servers (`v.overed.link` and `vd.overed.link`) are **open t
 
 - **Location:** `<data-dir>/backups/auto/overedlink-<UTC timestamp>.tar.gz` (archives `0600`; the directory is created `0700`). Change it with `-backup-dir`; an existing directory, including a symlink to another volume, is used with its permissions unchanged.
 - **Consistency:** pending World writes are flushed and World disk writes are held for the moment the World files are read, so `state.json` and its blobs always match each other.
-- **Contents:** `world/state.json` and every World blob (`acdata/`, `emblems/`, `team_emblems/`, `ugc/`, `land/`), `scores.json`, `bans.json`, and — when `-rpcn-db` is set — a consistent online copy of the RPCN accounts database (`rpcn/rpcn.db`, taken with `sqlite3 .backup` and checked with `PRAGMA integrity_check`; needs the `sqlite3` CLI on `PATH`).
+- **Contents:** `world/state.json` and every ACV World blob (`acdata/`, `emblems/`, `team_emblems/`, `ugc/`, `land/`), `world-acvd/state.json` + `world-acvd/regulation.bnd` + every ACVD Verdict War blob (`acdata/`, `emblems/`, `team_emblems/`, `unac/`, `missions/`, `land/`, `screenshots/`), `scores.json`, `bans.json`, `announcement.json`, and — when `-rpcn-db` is set — a consistent online copy of the RPCN accounts database (`rpcn/rpcn.db`, taken with `sqlite3 .backup` and checked with `PRAGMA integrity_check`; needs the `sqlite3` CLI on `PATH`).
 - **Integrity:** every archive ends with a `MANIFEST.json` listing each file's size and SHA-256. The server reads each new archive back and checks it against the manifest before publishing it; an archive that fails is discarded. Re-check any archive at any time, on any machine, with `overedlink admin backup verify <file.tar.gz>`.
 - **Retention:** the newest 14 snapshots are always kept, plus the newest snapshot of each of the 8 most recent ISO weeks that have one (`-backup-keep`, `-backup-keep-weekly`). Pruning runs only after a new snapshot has been published and only touches files named `overedlink-<timestamp>.tar.gz`.
 - **Schedule:** `-backup-interval 24h` (minimum `1m`, `0` disables the schedule). After a restart the next run is due one interval after the newest existing snapshot; a failed run is retried within the hour.
 - **Monitoring:** `overedlink admin backup status`, the admin TUI Backups tab, `overedlink admin logs 20 backup`, and the `snapshots` object in `overedlink admin status --json` show the last good snapshot, the last error, and the next run. A snapshot that could not include the RPCN database is still published, flagged `INCOMPLETE` with the reason.
-- **Not included by default:** `world-keys/` (the World Gate private key) and admin credentials. Pass `-backup-include-keys` to add the key directory — archives then contain a private key, so treat them accordingly — or keep one separate offline copy of `world-keys/`. RPCN's own keys and `rpcn.cfg` live outside OveredLink and need their own backup.
-- **Off-host copies:** snapshots sit on the same disk as the live data. They protect against corruption and bad changes, not against losing the disk or the host; copy `backups/auto/` elsewhere on a schedule (`rsync`, `rclone`, or a provider volume via `-backup-dir`).
+- **Not included by default:** `world-keys/` (ACV World Gate private key), `world-acvd-keys/` (ACVD Verdict War Gate & Regulation CDN signing private key), and admin credentials. Pass `-backup-include-keys` to archive both isolated key directories (`world-keys/` and `world-acvd-keys/`) — archives then contain private keys, so treat them accordingly — or keep separate offline copies. RPCN's own keys and `rpcn.cfg` live outside OveredLink and need their own backup.
+- **Off-host copies:** snapshots sit on the same disk as the live data. They protect against corruption and bad changes, not against losing the disk or the host; copy `backups/auto/` elsewhere on a schedule (`rsync`, `rclone`, `scripts/pull-snapshots.sh`, or a provider volume via `-backup-dir`).
+- **Full Production Ops, Disaster-Recovery & Protocol Version-Skew Runbook:** See **[`OPS_RUNBOOK.md`](OPS_RUNBOOK.md)** (and **[`SECURITY.md`](SECURITY.md)** for private vulnerability disclosure).
 
-**Restore** (server stopped):
+**Restore** (both `overedlink` and `rpcn` stopped; see [`OPS_RUNBOOK.md`](OPS_RUNBOOK.md) Section 4.3 for the full checklist):
 
 ```bash
 overedlink admin backup verify overedlink-<timestamp>.tar.gz
 mkdir -m 0700 /tmp/restore
 tar -xzf overedlink-<timestamp>.tar.gz -C /tmp/restore
-mv <data-dir>/world <data-dir>/world.before-restore   # keep the old state; never merge into it
-mkdir -m 0700 <data-dir>/world
-cp -a /tmp/restore/world/. <data-dir>/world/          # World state + blobs
-cp -a /tmp/restore/scores.json /tmp/restore/bans.json <data-dir>/ 2>/dev/null
-cp /tmp/restore/rpcn/rpcn.db /var/lib/rpcn/db/rpcn.db   # with RPCN stopped; remove stale rpcn.db-wal / rpcn.db-shm first
-cp -a /tmp/restore/world-keys/. <key-dir>/            # only present with -backup-include-keys
+mv <data-dir>/world <data-dir>/world.before-restore               # keep old state; never merge into it
+[ -d <data-dir>/world-acvd ] && mv <data-dir>/world-acvd <data-dir>/world-acvd.before-restore
+mkdir -m 0700 <data-dir>/world <data-dir>/world-acvd
+cp -a /tmp/restore/world/. <data-dir>/world/                      # ACV Conquest state + blobs
+[ -d /tmp/restore/world-acvd ] && cp -a /tmp/restore/world-acvd/. <data-dir>/world-acvd/  # ACVD Verdict War + regulation.bnd
+cp -a /tmp/restore/scores.json /tmp/restore/bans.json /tmp/restore/announcement.json <data-dir>/ 2>/dev/null || true
+rm -f /var/lib/rpcn/db/rpcn.db-wal /var/lib/rpcn/db/rpcn.db-shm   # remove stale WAL/SHM before copying standalone rpcn.db
+cp /tmp/restore/rpcn/rpcn.db /var/lib/rpcn/db/rpcn.db
+[ -d /tmp/restore/world-keys ]      && cp -a /tmp/restore/world-keys/. <key-dir>/
+[ -d /tmp/restore/world-acvd-keys ] && cp -a /tmp/restore/world-acvd-keys/. <acvd-key-dir>/
 ```
 
 Restore file ownership and modes (`0600` files, `0700` directories) to match the service user before starting the server again.

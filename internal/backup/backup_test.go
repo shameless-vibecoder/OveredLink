@@ -726,3 +726,108 @@ func TestWave1FlushFailureSkipsRetentionPruningAndPruneOldMatchesSafety(t *testi
 		}
 	}
 }
+
+func TestExtraWorldsACVDStateRegulationAndIsolatedKeysBackupRestore(t *testing.T) {
+	dir := seedDataDir(t)
+	acvdDir := filepath.Join(dir, "world-acvd")
+	acvdKeyDir := filepath.Join(dir, "world-acvd-keys")
+	acvdState := `{"schema_version":1,"season":{"number":3,"war_count":1},"areas":{"1":{"power":600},"2":{"power":450},"3":{"power":500},"4":{"power":300},"5":{"power":700},"6":{"power":550},"7":{"power":400}}}`
+	writeFile(t, filepath.Join(acvdDir, "state.json"), acvdState)
+	writeFile(t, filepath.Join(acvdDir, "regulation.bnd"), "BND30.00-CLEANROOM-TEST")
+	writeFile(t, filepath.Join(acvdDir, "unac", "101.bin"), "UNAC-CHIP-DATA")
+	writeFile(t, filepath.Join(acvdDir, "screenshots", "202.bin"), "SCREENSHOT-DATA")
+	writeFile(t, filepath.Join(acvdKeyDir, "PrivateKey.pem"), "ACVD-PRIVATE-KEY")
+	writeFile(t, filepath.Join(acvdKeyDir, "PublicKey.pem"), "ACVD-PUBLIC-KEY")
+
+	// Reject overlapping key directories between ACV and ACVD.
+	if _, err := New(Config{
+		DataDir:     dir,
+		KeyDir:      filepath.Join(dir, "world-keys"),
+		IncludeKeys: true,
+		ExtraWorlds: []WorldSource{{
+			Title:  "acvd",
+			Dir:    acvdDir,
+			KeyDir: filepath.Join(dir, "world-keys"),
+		}},
+	}); err == nil {
+		t.Fatal("expected error when ExtraWorld KeyDir overlaps primary KeyDir")
+	}
+
+	acvdQuiesced := 0
+	m, err := New(Config{
+		DataDir:     dir,
+		KeyDir:      filepath.Join(dir, "world-keys"),
+		IncludeKeys: true,
+		ExtraWorlds: []WorldSource{{
+			Title:    "acvd",
+			Dir:      acvdDir,
+			KeyDir:   acvdKeyDir,
+			BlobDirs: []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
+			Quiesce: func(read func(error) error) error {
+				acvdQuiesced++
+				return read(nil)
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	res, err := m.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if acvdQuiesced != 1 || !res.World || !res.ExtraWorlds["acvd"] || !res.Keys || len(res.Warnings) != 0 {
+		t.Fatalf("unexpected snapshot result: quiesced=%d res=%+v", acvdQuiesced, res)
+	}
+
+	man, err := Verify(res.Path)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if !man.World || !man.ExtraWorlds["acvd"] || !man.Keys {
+		t.Fatalf("unexpected manifest flags: %+v", man)
+	}
+
+	got := readArchive(t, res.Path)
+	wantMembers := map[string]string{
+		"world/state.json":               `{"version":1,"players":{}}`,
+		"world-keys/PrivateKey.pem":      "PRIVATE",
+		"world-keys/PublicKey.pem":       "PUBLIC",
+		"world-acvd/state.json":          acvdState,
+		"world-acvd/regulation.bnd":      "BND30.00-CLEANROOM-TEST",
+		"world-acvd/unac/101.bin":        "UNAC-CHIP-DATA",
+		"world-acvd/screenshots/202.bin": "SCREENSHOT-DATA",
+		"world-acvd-keys/PrivateKey.pem": "ACVD-PRIVATE-KEY",
+		"world-acvd-keys/PublicKey.pem":  "ACVD-PUBLIC-KEY",
+	}
+	for k, want := range wantMembers {
+		if got[k] != want {
+			t.Fatalf("archive member %s = %q, want %q", k, got[k], want)
+		}
+	}
+
+	// Default IncludeKeys=false must omit both world-keys/* and world-acvd-keys/*.
+	mNoKeys, err := New(Config{
+		DataDir: dir,
+		KeyDir:  filepath.Join(dir, "world-keys"),
+		ExtraWorlds: []WorldSource{{
+			Title:    "acvd",
+			Dir:      acvdDir,
+			KeyDir:   acvdKeyDir,
+			BlobDirs: []string{"acdata", "emblems", "team_emblems", "unac", "missions", "land", "screenshots"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("New(no keys): %v", err)
+	}
+	resNoKeys, err := mNoKeys.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot(no keys): %v", err)
+	}
+	gotNoKeys := readArchive(t, resNoKeys.Path)
+	for name := range gotNoKeys {
+		if strings.Contains(name, "-keys/") {
+			t.Fatalf("IncludeKeys=false leaked key member %q", name)
+		}
+	}
+}

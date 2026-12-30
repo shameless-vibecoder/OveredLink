@@ -61,11 +61,13 @@ var ErrNothingToSnapshot = errors.New("nothing to snapshot yet (no state on disk
 // (e.g. ACVD at <DataDir>/world-acvd archived under "world-acvd/").
 // Additional title roots must be siblings of WorldDir, never nested inside it.
 type WorldSource struct {
-	Title         string                                      // e.g. "acvd"
-	ArchivePrefix string                                      // defaults to "world-" + Title
-	Dir           string                                      // e.g. <DataDir>/world-acvd
-	BlobDirs      []string                                    // defaults to worldBlobDirs
-	Quiesce       func(read func(flushErr error) error) error // optional store quiesce hook
+	Title          string                                      // e.g. "acvd"
+	ArchivePrefix  string                                      // defaults to "world-" + Title
+	Dir            string                                      // e.g. <DataDir>/world-acvd
+	KeyDir         string                                      // optional title-isolated RSA key dir; archived under <ArchivePrefix>-keys/ when IncludeKeys is set
+	RegulationPath string                                      // optional regulation.bnd / REGU.DAT path (defaults to <Dir>/regulation.bnd if present)
+	BlobDirs       []string                                    // defaults to worldBlobDirs
+	Quiesce        func(read func(flushErr error) error) error // optional store quiesce hook
 }
 
 // Config configures a snapshot Manager.
@@ -207,6 +209,7 @@ func New(cfg Config) (*Manager, error) {
 	if len(cfg.ExtraWorlds) > 0 {
 		seenTitles := make(map[string]bool, len(cfg.ExtraWorlds))
 		seenPrefixes := make(map[string]bool, len(cfg.ExtraWorlds))
+		var seenKeyDirs []string
 		normalized := make([]WorldSource, 0, len(cfg.ExtraWorlds))
 		for _, ew := range cfg.ExtraWorlds {
 			title := strings.ToLower(strings.TrimSpace(ew.Title))
@@ -227,6 +230,24 @@ func New(cfg Config) (*Manager, error) {
 			if cfg.WorldDir != "" && (isSubpathOf(ew.Dir, cfg.WorldDir) || isSubpathOf(cfg.WorldDir, ew.Dir)) {
 				return nil, fmt.Errorf("backup: extra world %q dir %q must be a sibling of primary world dir %q, not nested", title, ew.Dir, cfg.WorldDir)
 			}
+			ewKeyDir := strings.TrimSpace(ew.KeyDir)
+			if ewKeyDir != "" {
+				if isSubpathOf(ewKeyDir, ew.Dir) || isSubpathOf(ew.Dir, ewKeyDir) {
+					return nil, fmt.Errorf("backup: extra world %q key dir %q must not overlap world dir %q", title, ewKeyDir, ew.Dir)
+				}
+				if cfg.WorldDir != "" && (isSubpathOf(ewKeyDir, cfg.WorldDir) || isSubpathOf(cfg.WorldDir, ewKeyDir)) {
+					return nil, fmt.Errorf("backup: extra world %q key dir %q must not overlap primary world dir %q", title, ewKeyDir, cfg.WorldDir)
+				}
+				if cfg.KeyDir != "" && (isSubpathOf(ewKeyDir, cfg.KeyDir) || isSubpathOf(cfg.KeyDir, ewKeyDir)) {
+					return nil, fmt.Errorf("backup: extra world %q key dir %q must be isolated from primary key dir %q", title, ewKeyDir, cfg.KeyDir)
+				}
+				for _, prevKD := range seenKeyDirs {
+					if isSubpathOf(ewKeyDir, prevKD) || isSubpathOf(prevKD, ewKeyDir) {
+						return nil, fmt.Errorf("backup: extra world %q key dir %q overlaps another extra world key dir %q", title, ewKeyDir, prevKD)
+					}
+				}
+				seenKeyDirs = append(seenKeyDirs, ewKeyDir)
+			}
 			if seenTitles[title] || seenPrefixes[prefix] {
 				return nil, fmt.Errorf("backup: duplicate extra world %q", title)
 			}
@@ -237,11 +258,13 @@ func New(cfg Config) (*Manager, error) {
 				blobs = worldBlobDirs
 			}
 			normalized = append(normalized, WorldSource{
-				Title:         title,
-				ArchivePrefix: prefix,
-				Dir:           ew.Dir,
-				BlobDirs:      append([]string(nil), blobs...),
-				Quiesce:       ew.Quiesce,
+				Title:          title,
+				ArchivePrefix:  prefix,
+				Dir:            ew.Dir,
+				KeyDir:         ewKeyDir,
+				RegulationPath: strings.TrimSpace(ew.RegulationPath),
+				BlobDirs:       append([]string(nil), blobs...),
+				Quiesce:        ew.Quiesce,
 			})
 		}
 		cfg.ExtraWorlds = normalized
@@ -264,7 +287,14 @@ func New(cfg Config) (*Manager, error) {
 	if cfg.KeepWeekly < 0 {
 		cfg.KeepWeekly = 0
 	}
-	if cfg.IncludeKeys && cfg.KeyDir == "" {
+	hasAnyKeyDir := cfg.KeyDir != ""
+	for _, ew := range cfg.ExtraWorlds {
+		if ew.KeyDir != "" {
+			hasAnyKeyDir = true
+			break
+		}
+	}
+	if cfg.IncludeKeys && !hasAnyKeyDir {
 		return nil, errors.New("backup: key dir required when including keys")
 	}
 	if cfg.StartupDelay <= 0 {
@@ -948,6 +978,7 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 		defer os.RemoveAll(stageDir)
 		hasStagedState := false
 		hasStagedCatalog := false
+		hasStagedRegulation := false
 		stageExtra := func(flushErr error) error {
 			if flushErr != nil {
 				degradedExtraWorld = true
@@ -967,6 +998,15 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 				return cerr2
 			} else if catOK {
 				hasStagedCatalog = true
+			}
+			regSrc := ew.RegulationPath
+			if regSrc == "" {
+				regSrc = filepath.Join(ew.Dir, "regulation.bnd")
+			}
+			if regOK, rerr := copyOrHardlinkFile(regSrc, filepath.Join(stageDir, "regulation.bnd")); rerr != nil {
+				return rerr
+			} else if regOK {
+				hasStagedRegulation = true
 			}
 			for _, sub := range ew.BlobDirs {
 				if cerr := ctx.Err(); cerr != nil {
@@ -1024,6 +1064,11 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 					return res, werr
 				}
 			}
+			if hasStagedRegulation {
+				if _, werr := aw.addRegularFile(ew.ArchivePrefix+"/regulation.bnd", filepath.Join(stageDir, "regulation.bnd")); werr != nil {
+					return res, werr
+				}
+			}
 			for _, sub := range ew.BlobDirs {
 				if cerr := ctx.Err(); cerr != nil {
 					return res, cerr
@@ -1039,15 +1084,33 @@ func (m *Manager) snapshotLocked(ctx context.Context) (res Result, err error) {
 		}
 	}
 
-	// World Gate keys (opt-in: the archive then contains a private key).
+	// World Gate & Regulation signing keys (opt-in: the archive then contains private keys).
 	if cfg.IncludeKeys {
-		n, kerr := aw.addDir(cfg.KeyDir, "world-keys", func(string) bool { return true })
-		if kerr != nil {
-			return res, kerr
+		totalKeys := 0
+		if cfg.KeyDir != "" {
+			n, kerr := aw.addDir(cfg.KeyDir, "world-keys", func(string) bool { return true })
+			if kerr != nil {
+				return res, kerr
+			}
+			totalKeys += n
+			if n == 0 && (man.World || len(cfg.ExtraWorlds) == 0) {
+				warnings = append(warnings, "no key files found in "+cfg.KeyDir)
+			}
 		}
-		if n == 0 {
-			warnings = append(warnings, "no key files found in "+cfg.KeyDir)
-		} else {
+		for _, ew := range cfg.ExtraWorlds {
+			if ew.KeyDir == "" {
+				continue
+			}
+			en, ekerr := aw.addDir(ew.KeyDir, ew.ArchivePrefix+"-keys", func(string) bool { return true })
+			if ekerr != nil {
+				return res, ekerr
+			}
+			totalKeys += en
+			if en == 0 && man.ExtraWorlds[ew.Title] {
+				warnings = append(warnings, "no key files found in "+ew.KeyDir)
+			}
+		}
+		if totalKeys > 0 {
 			man.Keys = true
 		}
 	}
@@ -1447,6 +1510,16 @@ func Verify(archivePath string) (*Manifest, error) {
 	}
 	if man.RPCNDB != listed["rpcn/rpcn.db"] {
 		return nil, errors.New("manifest rpcn_db flag disagrees with archive contents")
+	}
+	hasKeyMember := false
+	for p := range listed {
+		if strings.HasPrefix(p, "world-keys/") || (strings.HasPrefix(p, "world-") && strings.Contains(p, "-keys/")) {
+			hasKeyMember = true
+			break
+		}
+	}
+	if man.Keys != hasKeyMember {
+		return nil, errors.New("manifest keys flag disagrees with archive contents")
 	}
 	return &man, nil
 }
