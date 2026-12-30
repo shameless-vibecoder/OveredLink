@@ -1142,6 +1142,50 @@ func (s *Server) Handler() http.Handler {
 		}
 		jsonReply(w, r, s.worldStatusPayloadForTitle(title))
 	})
+	mux.HandleFunc("/api/world/seasons", func(w http.ResponseWriter, r *http.Request) {
+		title, hooks, has, ok := s.resolveRequestWorld(r)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported world title"}`))
+			return
+		}
+		if has && hooks.SeasonsFn != nil {
+			jsonReply(w, r, hooks.SeasonsFn())
+			return
+		}
+		if has && hooks.StatusFn != nil {
+			raw, err := json.Marshal(hooks.StatusFn())
+			if err == nil {
+				var m map[string]any
+				if json.Unmarshal(raw, &m) == nil {
+					archives, _ := m["hall_of_fame"]
+					if archives == nil {
+						archives = []any{}
+					}
+					jsonReply(w, r, map[string]any{
+						"enabled":         m["enabled"],
+						"title":           title,
+						"season":          m["season"],
+						"season_days":     m["season_days"],
+						"active_bosses":   m["active_bosses"],
+						"upcoming_bosses": m["upcoming_bosses"],
+						"boss_catalog":    m["boss_catalog"],
+						"top_teams":       m["top_teams"],
+						"top_pilots":      m["top_pilots"],
+						"archives":        archives,
+					})
+					return
+				}
+			}
+		}
+		jsonReply(w, r, map[string]any{
+			"enabled":  false,
+			"title":    title,
+			"archives": []any{},
+		})
+	})
 	mux.HandleFunc("/api/world/territories", func(w http.ResponseWriter, r *http.Request) {
 		title, hooks, has, ok := s.resolveRequestWorld(r)
 		if !ok {

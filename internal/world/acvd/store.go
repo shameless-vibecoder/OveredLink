@@ -154,7 +154,7 @@ func (s *Server) loadStateFromStore() error {
 	if ps.Season.Number > 0 {
 		s.season = ps.Season
 	}
-	s.hallOfFame = ps.HallOfFame
+	s.hallOfFame = cloneSeasonArchives(ps.HallOfFame)
 	s.headlines = ps.Headlines
 	for k, p := range ps.Players {
 		if p == nil {
@@ -326,7 +326,7 @@ func (s *Server) flushUnlocked() error {
 		SchemaVersion: acvdStateSchemaVersion,
 		UpdatedUnix:   time.Now().Unix(),
 		Season:        s.season,
-		HallOfFame:    append([]SeasonArchive(nil), s.hallOfFame...),
+		HallOfFame:    cloneSeasonArchives(s.hallOfFame),
 		Headlines:     append([]HeadLineNews(nil), s.headlines...),
 		Players:       s.players,
 		Teams:         s.teams,

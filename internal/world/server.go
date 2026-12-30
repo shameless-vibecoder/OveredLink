@@ -359,7 +359,7 @@ func New(cfg Config) (*Server, error) {
 		srv.nextJunkLineupID = loaded.NextJunkLineupID
 		srv.nextNoticeID = loaded.NextNoticeID
 		srv.season = loaded.Season
-		srv.hallOfFame = append([]SeasonRecord(nil), loaded.HallOfFame...)
+		srv.hallOfFame = cloneSeasonRecords(loaded.HallOfFame)
 		srv.bossOverride = normalizeBossOverride(loaded.BossOverride, srv.bossCatalog())
 		if loaded.AllBossesWeekend != nil {
 			srv.overrideAllBossesWeekend = cloneBoolPtr(loaded.AllBossesWeekend)

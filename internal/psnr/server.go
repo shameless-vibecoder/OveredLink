@@ -25,6 +25,7 @@ import (
 type WorldEndpointHooks struct {
 	Title         string
 	StatusFn      func() any
+	SeasonsFn     func() any
 	TerritoriesFn func() any
 	PilotLookupFn func(name string) any
 	ResetPlayerFn func(username string) (any, error)
@@ -56,6 +57,7 @@ type Config struct {
 	OVRLRequireRoomVerify           bool
 	TrustedProxyCIDRs               string
 	WorldStatusFn                   func() any
+	WorldSeasonsFn                  func() any
 	WorldTerritoriesFn              func() any
 	PilotLookupFn                   func(name string) any
 	WorldResetPlayerFn              func(username string) (any, error)
@@ -233,12 +235,13 @@ func New(cfg Config) (*Server, error) {
 		worlds[norm] = h
 	}
 	if _, hasACV := worlds[worldcore.TitleACV]; !hasACV {
-		if cfg.WorldStatusFn != nil || cfg.WorldTerritoriesFn != nil || cfg.PilotLookupFn != nil ||
+		if cfg.WorldStatusFn != nil || cfg.WorldSeasonsFn != nil || cfg.WorldTerritoriesFn != nil || cfg.PilotLookupFn != nil ||
 			cfg.WorldResetPlayerFn != nil || len(cfg.WorldPubKeyPEM) > 0 ||
 			cfg.WorldPublicHost != "" || cfg.WorldGatePort != 0 {
 			worlds[worldcore.TitleACV] = WorldEndpointHooks{
 				Title:         worldcore.TitleACV,
 				StatusFn:      cfg.WorldStatusFn,
+				SeasonsFn:     cfg.WorldSeasonsFn,
 				TerritoriesFn: cfg.WorldTerritoriesFn,
 				PilotLookupFn: cfg.PilotLookupFn,
 				ResetPlayerFn: cfg.WorldResetPlayerFn,

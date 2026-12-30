@@ -445,6 +445,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		cfg.Worlds[worldcore.TitleACVD] = psnr.WorldEndpointHooks{
 			Title:         worldcore.TitleACVD,
 			StatusFn:      func() any { return acvdWS.StatusSnapshot() },
+			SeasonsFn:     func() any { return acvdWS.SeasonsSnapshot() },
 			TerritoriesFn: func() any { return acvdWS.TerritoriesSnapshot() },
 			PilotLookupFn: func(name string) any { return acvdWS.LookupPilotCard(name) },
 			ResetPlayerFn: func(username string) (any, error) { return acvdWS.ResetPlayerForUpload(username) },
@@ -525,6 +526,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 			ws.GateAddr(), ws.GameAddr(), wcfg.AdvertiseIPv4, pub)
 
 		cfg.WorldStatusFn = func() any { return ws.StatusSnapshot() }
+		cfg.WorldSeasonsFn = func() any { return ws.SeasonsSnapshot() }
 		cfg.WorldTerritoriesFn = func() any { return ws.TerritoriesSnapshot() }
 		cfg.PilotLookupFn = func(name string) any { return ws.LookupPilotCard(name) }
 		cfg.WorldResetPlayerFn = func(username string) (any, error) { return ws.ResetPlayerForUpload(username) }
@@ -556,6 +558,7 @@ func runServe(args []string, relayOnlySubcmd bool) error {
 		cfg.Worlds[worldcore.TitleACV] = psnr.WorldEndpointHooks{
 			Title:         worldcore.TitleACV,
 			StatusFn:      cfg.WorldStatusFn,
+			SeasonsFn:     cfg.WorldSeasonsFn,
 			TerritoriesFn: cfg.WorldTerritoriesFn,
 			PilotLookupFn: cfg.PilotLookupFn,
 			ResetPlayerFn: cfg.WorldResetPlayerFn,

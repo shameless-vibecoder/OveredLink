@@ -16,14 +16,52 @@ type SeasonState struct {
 	EndUnix   int64  `json:"end_unix"`
 }
 
-// SeasonRecord stores the winner snapshot when a season rotates.
+// PilotStanding is a public, privacy-safe pilot leaderboard entry for World Mode
+// and archived 60-day season snapshots.
+type PilotStanding struct {
+	Rank        int    `json:"rank"`
+	Pilot       string `json:"pilot"`
+	TeamName    string `json:"team_name,omitempty"`
+	TeamTag     string `json:"team_tag,omitempty"`
+	MercRank    string `json:"merc_rank,omitempty"`
+	MercSorties uint32 `json:"merc_sorties,omitempty"`
+	GrownParts  int    `json:"grown_parts,omitempty"`
+	PartsCount  int    `json:"parts_count,omitempty"`
+	TeamBlocks  int    `json:"team_blocks,omitempty"`
+}
+
+// SeasonRecord stores the winner and standings snapshot when a season rotates.
 type SeasonRecord struct {
-	Number     uint32 `json:"number"`
-	Name       string `json:"name"`
-	EndUnix    int64  `json:"end_unix"`
-	TopTeam    string `json:"top_team,omitempty"`
-	TeamCount  int    `json:"team_count"`
-	PilotCount int    `json:"pilot_count"`
+	Number        uint32          `json:"number"`
+	Name          string          `json:"name"`
+	StartUnix     int64           `json:"start_unix,omitempty"`
+	EndUnix       int64           `json:"end_unix"`
+	TopTeam       string          `json:"top_team,omitempty"`
+	TopTeamTag    string          `json:"top_team_tag,omitempty"`
+	TeamCount     int             `json:"team_count"`
+	PilotCount    int             `json:"pilot_count"`
+	TotalBlocks   int             `json:"total_blocks,omitempty"`
+	ClaimedBlocks int             `json:"claimed_blocks"`
+	BattlesFought uint64          `json:"battles_fought,omitempty"`
+	TopTeams      []TeamSummary   `json:"top_teams,omitempty"`
+	TopPilots     []PilotStanding `json:"top_pilots,omitempty"`
+}
+
+func cloneSeasonRecords(src []SeasonRecord) []SeasonRecord {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SeasonRecord, len(src))
+	for i, r := range src {
+		out[i] = r
+		if len(r.TopTeams) > 0 {
+			out[i].TopTeams = append([]TeamSummary(nil), r.TopTeams...)
+		}
+		if len(r.TopPilots) > 0 {
+			out[i].TopPilots = append([]PilotStanding(nil), r.TopPilots...)
+		}
+	}
+	return out
 }
 
 // BossSpec defines a World Boss / Extra Mission entry in the rotation schedule.
@@ -86,11 +124,33 @@ type WorldStatus struct {
 	BossScheduleMode     string            `json:"boss_schedule_mode,omitempty"`
 	ActiveBosses         []BossWindow      `json:"active_bosses"`
 	UpcomingBosses       []BossWindow      `json:"upcoming_bosses"`
+	BossCatalog          []BossWindow      `json:"boss_catalog,omitempty"`
 	TopTeams             []TeamSummary     `json:"top_teams"`
+	TopPilots            []PilotStanding   `json:"top_pilots,omitempty"`
 	HallOfFame           []SeasonRecord    `json:"hall_of_fame,omitempty"`
 	Conquest             *ConquestSnapshot `json:"conquest,omitempty"`
 	PersistDegraded      bool              `json:"persist_degraded,omitempty"`
 	QuarantinedBlobs     uint64            `json:"quarantined_blobs,omitempty"`
+}
+
+// SeasonPortalSnapshot is exported to /api/world/seasons for read-only 60-day
+// campaign archives, active/upcoming boss rotation, and current World standings.
+type SeasonPortalSnapshot struct {
+	Enabled              bool            `json:"enabled"`
+	Title                string          `json:"title"`
+	Season               SeasonState     `json:"season"`
+	SeasonDays           int             `json:"season_days"`
+	AutoResetTerritories bool            `json:"auto_reset_territories"`
+	PublishBosses        bool            `json:"publish_bosses"`
+	AllBossWeekend       bool            `json:"all_boss_weekend"`
+	BossCatalogCount     int             `json:"boss_catalog_count"`
+	BossScheduleMode     string          `json:"boss_schedule_mode,omitempty"`
+	ActiveBosses         []BossWindow    `json:"active_bosses"`
+	UpcomingBosses       []BossWindow    `json:"upcoming_bosses"`
+	BossCatalog          []BossWindow    `json:"boss_catalog,omitempty"`
+	TopTeams             []TeamSummary   `json:"top_teams"`
+	TopPilots            []PilotStanding `json:"top_pilots"`
+	Archives             []SeasonRecord  `json:"archives"`
 }
 
 // DefaultBossCatalog lists Armored Core V's 5 retail Extra / World Boss encounters
@@ -281,17 +341,52 @@ func (s *Server) ensureSeasonCurrentDeferredLocked(now time.Time, deferPreStartD
 		return false, nil
 	}
 	prevSeason := s.season
+	topTeams := s.topTeamsLocked(5)
 	topName := ""
-	if top := s.topTeamsLocked(1); len(top) > 0 {
-		topName = top[0].Name
+	topTag := ""
+	if len(topTeams) > 0 {
+		topName = topTeams[0].Name
+		topTag = topTeams[0].Tag
+	}
+	totalBlocks := len(s.territories)
+	if totalBlocks == 0 {
+		totalBlocks = len(DefaultConquestAreas) * conquestDistrictsCount
+	}
+	claimedBlocks := 0
+	var blockBattles uint64
+	for _, b := range s.territories {
+		if b == nil {
+			continue
+		}
+		if b.OwnerTeamID != 0 {
+			claimedBlocks++
+		}
+		blockBattles += uint64(b.BattlesWon) + uint64(b.BattlesLost)
+	}
+	var teamWins uint64
+	for _, ex := range s.teamExtras {
+		if ex != nil {
+			teamWins += uint64(ex.Wins)
+		}
+	}
+	battlesFought := blockBattles
+	if teamWins > battlesFought {
+		battlesFought = teamWins
 	}
 	s.hallOfFame = append(s.hallOfFame, SeasonRecord{
-		Number:     prevSeason.Number,
-		Name:       prevSeason.Name,
-		EndUnix:    prevSeason.EndUnix,
-		TopTeam:    topName,
-		TeamCount:  len(s.teams),
-		PilotCount: len(s.players),
+		Number:        prevSeason.Number,
+		Name:          prevSeason.Name,
+		StartUnix:     prevSeason.StartUnix,
+		EndUnix:       prevSeason.EndUnix,
+		TopTeam:       topName,
+		TopTeamTag:    topTag,
+		TeamCount:     len(s.teams),
+		PilotCount:    len(s.players),
+		TotalBlocks:   totalBlocks,
+		ClaimedBlocks: claimedBlocks,
+		BattlesFought: battlesFought,
+		TopTeams:      topTeams,
+		TopPilots:     s.topPilotsLocked(10),
 	})
 	if len(s.hallOfFame) > 24 {
 		s.hallOfFame = s.hallOfFame[len(s.hallOfFame)-24:]
@@ -629,6 +724,138 @@ func (s *Server) topTeamsLocked(limit int) []TeamSummary {
 	return out
 }
 
+func mercRankLabel(rank int32) string {
+	switch rank {
+	case 1:
+		return "S"
+	case 2:
+		return "A"
+	case 3:
+		return "B"
+	case 4:
+		return "C"
+	case 5:
+		return "D"
+	case 6:
+		return "E"
+	default:
+		return "F"
+	}
+}
+
+func (s *Server) bossCatalogWindowsLocked(active []BossWindow) []BossWindow {
+	cat := s.bossCatalog()
+	activeSet := make(map[uint32]BossWindow, len(active))
+	for _, a := range active {
+		activeSet[a.ID] = a
+	}
+	out := make([]BossWindow, 0, len(cat))
+	for _, b := range cat {
+		if aw, ok := activeSet[b.ID]; ok {
+			out = append(out, aw)
+		} else {
+			out = append(out, makeBossWindow(b, 0, 0, false))
+		}
+	}
+	return out
+}
+
+func (s *Server) topPilotsLocked(limit int) []PilotStanding {
+	blockCounts := make(map[uint32]int)
+	for _, b := range s.territories {
+		if b != nil && b.OwnerTeamID != 0 {
+			blockCounts[b.OwnerTeamID]++
+		}
+	}
+	type cand struct {
+		entry      PilotStanding
+		mercRankID int32
+		lowName    string
+	}
+	cands := make([]cand, 0, len(s.players))
+	for ident, p := range s.players {
+		if p == nil {
+			continue
+		}
+		pilot := cleanIdentity(p.info.F2)
+		if pilot == "" {
+			pilot = cleanIdentity([]byte(ident))
+		}
+		if pilot == "" {
+			continue
+		}
+		grown := 0
+		for _, it := range p.items {
+			if it.CurGrow > 0 {
+				grown++
+			}
+		}
+		var teamName, teamTag string
+		var teamBlocks int
+		if p.info.F3 != 0 {
+			if tm, ok := s.teams[p.info.F3]; ok {
+				teamName = strings.TrimSpace(string(tm.F3))
+				teamTag = strings.TrimSpace(string(tm.F4))
+			}
+			teamBlocks = blockCounts[p.info.F3]
+		}
+		rankNum := int32(defaultMercenaryRank)
+		var sorties uint32
+		var rankStr string
+		if mp := s.mercProfiles[p.info.F1]; mp != nil {
+			if mp.Rank >= 1 && mp.Rank <= 7 {
+				rankNum = mp.Rank
+			}
+			sorties = mp.Sorties
+			if sorties > 0 || rankNum < int32(defaultMercenaryRank) {
+				rankStr = mercRankLabel(rankNum)
+			}
+		}
+		cands = append(cands, cand{
+			entry: PilotStanding{
+				Pilot:       pilot,
+				TeamName:    teamName,
+				TeamTag:     teamTag,
+				MercRank:    rankStr,
+				MercSorties: sorties,
+				GrownParts:  grown,
+				PartsCount:  len(p.items),
+				TeamBlocks:  teamBlocks,
+			},
+			mercRankID: rankNum,
+			lowName:    strings.ToLower(pilot),
+		})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.entry.MercSorties != b.entry.MercSorties {
+			return a.entry.MercSorties > b.entry.MercSorties
+		}
+		if a.mercRankID != b.mercRankID {
+			return a.mercRankID < b.mercRankID
+		}
+		if a.entry.TeamBlocks != b.entry.TeamBlocks {
+			return a.entry.TeamBlocks > b.entry.TeamBlocks
+		}
+		if a.entry.GrownParts != b.entry.GrownParts {
+			return a.entry.GrownParts > b.entry.GrownParts
+		}
+		if a.entry.PartsCount != b.entry.PartsCount {
+			return a.entry.PartsCount > b.entry.PartsCount
+		}
+		return a.lowName < b.lowName
+	})
+	if limit > 0 && len(cands) > limit {
+		cands = cands[:limit]
+	}
+	out := make([]PilotStanding, len(cands))
+	for i := range cands {
+		out[i] = cands[i].entry
+		out[i].Rank = i + 1
+	}
+	return out
+}
+
 // StatusSnapshot returns a thread-safe public status summary for the web UI.
 func (s *Server) StatusSnapshot() WorldStatus {
 	now := time.Now().UTC()
@@ -644,6 +871,7 @@ func (s *Server) StatusSnapshot() WorldStatus {
 	s.sweepExpiredSessionsLocked(now)
 	s.sweepConquestLocked(now)
 	active, upcoming, bossMode := s.bossScheduleAtLocked(now)
+	bossCat := s.bossCatalogWindowsLocked(active)
 	conq := s.conquestSnapshotLocked(now)
 	st := WorldStatus{
 		Enabled:              true,
@@ -662,14 +890,57 @@ func (s *Server) StatusSnapshot() WorldStatus {
 		BossScheduleMode:     bossMode,
 		ActiveBosses:         active,
 		UpcomingBosses:       upcoming,
+		BossCatalog:          bossCat,
 		TopTeams:             s.topTeamsLocked(10),
-		HallOfFame:           append([]SeasonRecord(nil), s.hallOfFame...),
+		TopPilots:            s.topPilotsLocked(10),
+		HallOfFame:           cloneSeasonRecords(s.hallOfFame),
 		Conquest:             &conq,
 		PersistDegraded:      s.lastPersistErr != "" || s.lastRolloverBackupErr != "",
 		QuarantinedBlobs:     s.quarantinedBlobs,
 	}
 	s.mu.Unlock()
 	return st
+}
+
+// SeasonsSnapshot returns a read-only 60-day season archive, rotation schedule,
+// and World Mode standings summary for /api/world/seasons?title=acv.
+func (s *Server) SeasonsSnapshot() SeasonPortalSnapshot {
+	now := time.Now().UTC()
+	_ = s.ensureSeasonCurrentTransactional(now)
+	s.mu.Lock()
+	active, upcoming, bossMode := s.bossScheduleAtLocked(now)
+	bossCat := s.bossCatalogWindowsLocked(active)
+	archives := cloneSeasonRecords(s.hallOfFame)
+	if archives == nil {
+		archives = []SeasonRecord{}
+	}
+	topTeams := s.topTeamsLocked(10)
+	if topTeams == nil {
+		topTeams = []TeamSummary{}
+	}
+	topPilots := s.topPilotsLocked(10)
+	if topPilots == nil {
+		topPilots = []PilotStanding{}
+	}
+	snap := SeasonPortalSnapshot{
+		Enabled:              true,
+		Title:                "acv",
+		Season:               s.season,
+		SeasonDays:           clampSeasonDays(s.cfg.SeasonDays),
+		AutoResetTerritories: s.cfg.AutoResetTerritories,
+		PublishBosses:        s.cfg.PublishBossMissions,
+		AllBossWeekend:       s.cfg.AllBossesWeekend,
+		BossCatalogCount:     len(s.bossCatalog()),
+		BossScheduleMode:     bossMode,
+		ActiveBosses:         active,
+		UpcomingBosses:       upcoming,
+		BossCatalog:          bossCat,
+		TopTeams:             topTeams,
+		TopPilots:            topPilots,
+		Archives:             archives,
+	}
+	s.mu.Unlock()
+	return snap
 }
 
 // LookupPilotCard returns a read-only public Pilot Card summary for a pilot name.

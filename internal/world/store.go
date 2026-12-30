@@ -393,7 +393,7 @@ func (s *Server) snapshotPersistedStateLocked() persistedState {
 		NextJunkLineupID:     s.nextJunkLineupID,
 		NextNoticeID:         s.nextNoticeID,
 		Season:               s.season,
-		HallOfFame:           append([]SeasonRecord(nil), s.hallOfFame...),
+		HallOfFame:           cloneSeasonRecords(s.hallOfFame),
 		BossOverride:         s.bossOverride,
 		AllBossesWeekend:     cloneBoolPtr(s.overrideAllBossesWeekend),
 		PublishBossMissions:  cloneBoolPtr(s.overridePublishBossMissions),

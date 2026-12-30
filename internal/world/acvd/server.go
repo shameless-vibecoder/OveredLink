@@ -271,14 +271,56 @@ type SeasonState struct {
 	Phase        uint32 `json:"phase"`                    // 1 = active war, 2 = post-season grace period
 }
 
+// PilotStanding is a public, privacy-safe pilot leaderboard entry for Verdict War
+// and archived 60-day season snapshots.
+type PilotStanding struct {
+	Rank        int    `json:"rank"`
+	Pilot       string `json:"pilot"`
+	TeamName    string `json:"team_name,omitempty"`
+	TeamTag     string `json:"team_tag,omitempty"`
+	Faction     string `json:"faction,omitempty"`
+	PlayerRank  uint32 `json:"player_rank,omitempty"`
+	Score       uint32 `json:"score,omitempty"`
+	Wins        uint32 `json:"wins,omitempty"`
+	BossDefeats uint32 `json:"boss_defeats,omitempty"`
+	MercWins    uint32 `json:"merc_wins,omitempty"`
+}
+
 type SeasonArchive struct {
-	Number         uint32 `json:"number"`
-	StartUnix      int64  `json:"start_unix"`
-	EndUnix        int64  `json:"end_unix"`
-	WinnerFaction  uint32 `json:"winner_faction"`
-	SiriusAreas    int    `json:"sirius_areas"`
-	VenideAreas    int    `json:"venide_areas"`
-	EvergreenAreas int    `json:"evergreen_areas"`
+	Number            uint32          `json:"number"`
+	Name              string          `json:"name,omitempty"`
+	StartUnix         int64           `json:"start_unix"`
+	EndUnix           int64           `json:"end_unix"`
+	WinnerFaction     uint32          `json:"winner_faction"`
+	WinnerFactionName string          `json:"winner_faction_name,omitempty"`
+	TotalAreas        int             `json:"total_areas,omitempty"`
+	SiriusAreas       int             `json:"sirius_areas"`
+	VenideAreas       int             `json:"venide_areas"`
+	EvergreenAreas    int             `json:"evergreen_areas"`
+	BattlesFought     uint64          `json:"battles_fought,omitempty"`
+	TopTeam           string          `json:"top_team,omitempty"`
+	TopTeamTag        string          `json:"top_team_tag,omitempty"`
+	TeamCount         int             `json:"team_count,omitempty"`
+	PilotCount        int             `json:"pilot_count,omitempty"`
+	TopTeams          []TopTeamView   `json:"top_teams,omitempty"`
+	TopPilots         []PilotStanding `json:"top_pilots,omitempty"`
+}
+
+func cloneSeasonArchives(src []SeasonArchive) []SeasonArchive {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SeasonArchive, len(src))
+	for i, a := range src {
+		out[i] = a
+		if len(a.TopTeams) > 0 {
+			out[i].TopTeams = append([]TopTeamView(nil), a.TopTeams...)
+		}
+		if len(a.TopPilots) > 0 {
+			out[i].TopPilots = append([]PilotStanding(nil), a.TopPilots...)
+		}
+	}
+	return out
 }
 
 type TeamSession struct {
@@ -1372,9 +1414,19 @@ func (s *Server) checkSeasonRolloverLocked(now time.Time) {
 	}
 	// Check if 2 of 3 factions are eliminated (retail early season victory).
 	counts := [4]int{}
+	facScore := [4]int64{}
+	var battlesFought uint64
 	for _, a := range s.areas {
-		if a != nil && a.ControllingFaction >= 1 && a.ControllingFaction <= 3 {
+		if a == nil {
+			continue
+		}
+		battlesFought += uint64(a.BattlesWon)
+		facScore[1] += int64(a.SiriusPoints)
+		facScore[2] += int64(a.VenidePoints)
+		facScore[3] += int64(a.EvergreenPoints)
+		if a.ControllingFaction >= 1 && a.ControllingFaction <= 3 {
 			counts[a.ControllingFaction]++
+			facScore[a.ControllingFaction] += int64(a.Power)
 		}
 	}
 	aliveFactions := 0
@@ -1388,20 +1440,39 @@ func (s *Server) checkSeasonRolloverLocked(now time.Time) {
 	if s.season.Phase <= 1 && (now.Unix() >= s.season.EndUnix || aliveFactions <= 1) {
 		winner := FactionSirius
 		best := counts[1]
-		if counts[2] > best {
-			winner, best = FactionVenide, counts[2]
+		bestScore := facScore[1]
+		for _, fid := range []uint32{FactionVenide, FactionEvergreen} {
+			if counts[fid] > best || (counts[fid] == best && facScore[fid] > bestScore) {
+				winner = fid
+				best = counts[fid]
+				bestScore = facScore[fid]
+			}
 		}
-		if counts[3] > best {
-			winner = FactionEvergreen
+		topTeams := s.topTeamsLocked(5)
+		topTeamName := ""
+		topTeamTag := ""
+		if len(topTeams) > 0 {
+			topTeamName = topTeams[0].Name
+			topTeamTag = topTeams[0].Tag
 		}
 		s.hallOfFame = append(s.hallOfFame, SeasonArchive{
-			Number:         s.season.Number,
-			StartUnix:      s.season.StartUnix,
-			EndUnix:        now.Unix(),
-			WinnerFaction:  winner,
-			SiriusAreas:    counts[1],
-			VenideAreas:    counts[2],
-			EvergreenAreas: counts[3],
+			Number:            s.season.Number,
+			Name:              fmt.Sprintf("Verdict War Season %d", s.season.Number),
+			StartUnix:         s.season.StartUnix,
+			EndUnix:           now.Unix(),
+			WinnerFaction:     winner,
+			WinnerFactionName: FactionName(winner),
+			TotalAreas:        len(DefaultVerdictAreas),
+			SiriusAreas:       counts[1],
+			VenideAreas:       counts[2],
+			EvergreenAreas:    counts[3],
+			BattlesFought:     battlesFought,
+			TopTeam:           topTeamName,
+			TopTeamTag:        topTeamTag,
+			TeamCount:         len(s.teams),
+			PilotCount:        len(s.players),
+			TopTeams:          topTeams,
+			TopPilots:         s.topPilotsLocked(10),
 		})
 		if len(s.hallOfFame) > 64 {
 			s.hallOfFame = s.hallOfFame[len(s.hallOfFame)-64:]
@@ -1537,10 +1608,12 @@ type ActiveBossView struct {
 }
 
 type WorldSeasonView struct {
-	Number    uint32 `json:"number"`
-	Name      string `json:"name"`
-	StartUnix int64  `json:"start_unix"`
-	EndUnix   int64  `json:"end_unix"`
+	Number       uint32 `json:"number"`
+	Name         string `json:"name"`
+	StartUnix    int64  `json:"start_unix"`
+	EndUnix      int64  `json:"end_unix"`
+	Phase        uint32 `json:"phase,omitempty"`
+	GraceEndUnix int64  `json:"grace_end_unix,omitempty"`
 }
 
 type TopTeamView struct {
@@ -1558,6 +1631,8 @@ type WorldStatus struct {
 	Title             string               `json:"title"`
 	Season            WorldSeasonView      `json:"season"`
 	SeasonNumber      uint32               `json:"season_number"`
+	SeasonPhase       uint32               `json:"season_phase,omitempty"`
+	GraceEndUnix      int64                `json:"grace_end_unix,omitempty"`
 	SeasonStartUnix   int64                `json:"season_start_unix"`
 	SeasonEndUnix     int64                `json:"season_end_unix"`
 	SeasonDays        int                  `json:"season_days"`
@@ -1571,39 +1646,311 @@ type WorldStatus struct {
 	PublishBosses     bool                 `json:"publish_bosses"`
 	BossScheduleMode  string               `json:"boss_schedule_mode"`
 	ActiveBosses      []ActiveBossView     `json:"active_bosses"`
+	UpcomingBosses    []ActiveBossView     `json:"upcoming_bosses"`
+	BossCatalog       []ActiveBossView     `json:"boss_catalog,omitempty"`
 	TopTeams          []TopTeamView        `json:"top_teams,omitempty"`
+	TopPilots         []PilotStanding      `json:"top_pilots,omitempty"`
+	HallOfFame        []SeasonArchive      `json:"hall_of_fame,omitempty"`
 	AllBossWeekend    bool                 `json:"all_boss_weekend"`
 	RegulationVersion uint32               `json:"regulation_version,omitempty"`
 	Conquest          *TerritoriesSnapshot `json:"conquest,omitempty"`
 	PersistDegraded   bool                 `json:"persist_degraded,omitempty"`
-	LastPersistErr    string               `json:"last_persist_err,omitempty"`
 }
 
-func (s *Server) activeBossesLocked(now time.Time) []ActiveBossView {
+// SeasonPortalSnapshot is exported to /api/world/seasons?title=acvd for read-only
+// 60-day Verdict War season archives, Special Sortie rotation, and standings.
+type SeasonPortalSnapshot struct {
+	Enabled              bool             `json:"enabled"`
+	Title                string           `json:"title"`
+	Season               WorldSeasonView  `json:"season"`
+	SeasonDays           int              `json:"season_days"`
+	AutoResetTerritories bool             `json:"auto_reset_territories"`
+	PublishBosses        bool             `json:"publish_bosses"`
+	AllBossWeekend       bool             `json:"all_boss_weekend"`
+	RegulationVersion    uint32           `json:"regulation_version,omitempty"`
+	BossCatalogCount     int              `json:"boss_catalog_count"`
+	BossScheduleMode     string           `json:"boss_schedule_mode,omitempty"`
+	ActiveBosses         []ActiveBossView `json:"active_bosses"`
+	UpcomingBosses       []ActiveBossView `json:"upcoming_bosses"`
+	BossCatalog          []ActiveBossView `json:"boss_catalog,omitempty"`
+	TopTeams             []TopTeamView    `json:"top_teams"`
+	TopPilots            []PilotStanding  `json:"top_pilots"`
+	Archives             []SeasonArchive  `json:"archives"`
+}
+
+func makeSpecialBossView(b BossSpec, startUnix, endUnix int64, active bool) ActiveBossView {
+	return ActiveBossView{
+		ID:        b.ID,
+		Name:      b.Name,
+		AreaID:    b.AreaID,
+		AreaName:  b.AreaName,
+		StartUnix: startUnix,
+		EndUnix:   endUnix,
+		Active:    active,
+	}
+}
+
+func acvdUTCMidnight(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func acvdFinaleSeconds(startUnix, endUnix int64) int64 {
+	total := endUnix - startUnix
+	if total >= 14*86400 {
+		return 4 * 86400
+	}
+	if total >= 5*86400 {
+		return 86400
+	}
+	return 0
+}
+
+func (s *Server) specialBossScheduleLocked(now time.Time) (active []ActiveBossView, upcoming []ActiveBossView, mode string) {
+	catalog := DefaultSpecialBosses
+	if len(catalog) == 0 {
+		return nil, nil, ""
+	}
 	utc := now.UTC()
-	wd := utc.Weekday()
-	allWeekend := s.cfg.AllBossesWeekend && (wd == time.Saturday || wd == time.Sunday)
 	hours := s.cfg.BossRotateHours
 	if hours <= 0 {
 		hours = 168
 	}
-	slot := int((utc.Unix() / int64(hours*3600)) % int64(len(DefaultSpecialBosses)))
-	slotStart := (utc.Unix() / int64(hours*3600)) * int64(hours*3600)
-	slotEnd := slotStart + int64(hours*3600)
+	if hours > 720 {
+		hours = 720
+	}
+	slotSec := int64(hours) * 3600
+	const mondayEpochUnix = int64(4 * 86400) // 1970-01-05T00:00:00Z (Monday)
 
-	var out []ActiveBossView
-	for i, b := range DefaultSpecialBosses {
-		if allWeekend || i == slot {
-			out = append(out, ActiveBossView{
-				ID:        b.ID,
-				Name:      b.Name,
-				AreaID:    b.AreaID,
-				AreaName:  b.AreaName,
-				StartUnix: slotStart,
-				EndUnix:   slotEnd,
-				Active:    true,
-			})
+	var slotStart, slotEnd, slotIdx int64
+	if hours == 168 {
+		daysSinceMon := (int(utc.Weekday()) + 6) % 7 // Mon=0..Sun=6
+		monStart := acvdUTCMidnight(utc).AddDate(0, 0, -daysSinceMon)
+		slotStart = monStart.Unix()
+		slotEnd = monStart.AddDate(0, 0, 7).Unix()
+		slotIdx = (slotStart - mondayEpochUnix) / (7 * 86400)
+	} else {
+		slotIdx = utc.Unix() / slotSec
+		slotStart = slotIdx * slotSec
+		slotEnd = slotStart + slotSec
+	}
+
+	// 1. Phase 2 post-season 24h free-boss grace period: all Special Sorties unlocked.
+	if s.season.Phase == 2 {
+		gStart := s.season.EndUnix
+		gEnd := s.season.GraceEndUnix
+		if gEnd <= utc.Unix() {
+			gEnd = slotEnd
 		}
+		if gStart <= 0 || gStart >= gEnd {
+			gStart = utc.Unix()
+		}
+		for _, b := range catalog {
+			active = append(active, makeSpecialBossView(b, gStart, gEnd, true))
+		}
+		return active, nil, "post_season_grace"
+	}
+
+	// 2. End-of-season Finale All-Boss Surge (final 4 days of a >=14d campaign).
+	if finSec := acvdFinaleSeconds(s.season.StartUnix, s.season.EndUnix); finSec > 0 {
+		finStart := s.season.EndUnix - finSec
+		if utc.Unix() >= finStart && utc.Unix() < s.season.EndUnix {
+			for _, b := range catalog {
+				active = append(active, makeSpecialBossView(b, finStart, s.season.EndUnix, true))
+			}
+			return active, nil, "finale"
+		}
+	}
+
+	// 3. Weekend All-Boss Surge (Sat-Sun 00:00Z -> Mon 00:00Z).
+	wd := utc.Weekday()
+	if s.cfg.AllBossesWeekend && (wd == time.Saturday || wd == time.Sunday) {
+		satStart := acvdUTCMidnight(utc)
+		if wd == time.Sunday {
+			satStart = satStart.AddDate(0, 0, -1)
+		}
+		monNext := satStart.AddDate(0, 0, 2)
+		for _, b := range catalog {
+			active = append(active, makeSpecialBossView(b, satStart.Unix(), monNext.Unix(), true))
+		}
+		var nextIdx int
+		var nextEnd int64
+		if hours == 168 {
+			nextWeekIdx := (monNext.Unix() - mondayEpochUnix) / (7 * 86400)
+			nextIdx = int(nextWeekIdx % int64(len(catalog)))
+			nextEnd = monNext.AddDate(0, 0, 5).Unix()
+		} else {
+			nextSlot := monNext.Unix() / slotSec
+			nextIdx = int(nextSlot % int64(len(catalog)))
+			nextEnd = (nextSlot + 1) * slotSec
+		}
+		if nextIdx < 0 {
+			nextIdx += len(catalog)
+		}
+		upcoming = append(upcoming, makeSpecialBossView(catalog[nextIdx], monNext.Unix(), nextEnd, false))
+		return active, upcoming, "weekend_surge"
+	}
+
+	// 4. Normal rotation (Mon-Fri single featured boss for 168h, or custom interval).
+	idx := int(slotIdx % int64(len(catalog)))
+	if idx < 0 {
+		idx += len(catalog)
+	}
+	cur := catalog[idx]
+	activeEnd := slotEnd
+	nextStart := slotEnd
+	nextEnd := slotEnd + slotSec
+	schedMode := "rotating"
+	if hours == 168 {
+		schedMode = "weekly"
+		monStart := time.Unix(slotStart, 0).UTC()
+		if s.cfg.AllBossesWeekend {
+			activeEnd = monStart.AddDate(0, 0, 5).Unix()
+			nextStart = monStart.AddDate(0, 0, 7).Unix()
+			nextEnd = monStart.AddDate(0, 0, 12).Unix()
+		}
+	}
+	if finSec := acvdFinaleSeconds(s.season.StartUnix, s.season.EndUnix); finSec > 0 {
+		finStart := s.season.EndUnix - finSec
+		if finStart > slotStart && finStart < activeEnd {
+			activeEnd = finStart
+		}
+	}
+	active = append(active, makeSpecialBossView(cur, slotStart, activeEnd, true))
+	if len(catalog) > 1 {
+		next := catalog[(idx+1)%len(catalog)]
+		upcoming = append(upcoming, makeSpecialBossView(next, nextStart, nextEnd, false))
+	}
+	return active, upcoming, schedMode
+}
+
+func (s *Server) activeBossesLocked(now time.Time) []ActiveBossView {
+	active, _, _ := s.specialBossScheduleLocked(now)
+	return active
+}
+
+func (s *Server) bossCatalogViewsLocked(active []ActiveBossView) []ActiveBossView {
+	activeSet := make(map[uint32]ActiveBossView, len(active))
+	for _, a := range active {
+		activeSet[a.ID] = a
+	}
+	out := make([]ActiveBossView, 0, len(DefaultSpecialBosses))
+	for _, b := range DefaultSpecialBosses {
+		if aw, ok := activeSet[b.ID]; ok {
+			out = append(out, aw)
+		} else {
+			out = append(out, makeSpecialBossView(b, 0, 0, false))
+		}
+	}
+	return out
+}
+
+func (s *Server) topTeamsLocked(limit int) []TopTeamView {
+	teamList := make([]*TeamRecord, 0, len(s.teams))
+	for _, t := range s.teams {
+		if t != nil {
+			teamList = append(teamList, t)
+		}
+	}
+	sort.Slice(teamList, func(i, j int) bool {
+		if teamList[i].TeamPoints != teamList[j].TeamPoints {
+			return teamList[i].TeamPoints > teamList[j].TeamPoints
+		}
+		if teamList[i].Wins != teamList[j].Wins {
+			return teamList[i].Wins > teamList[j].Wins
+		}
+		if len(teamList[i].Members) != len(teamList[j].Members) {
+			return len(teamList[i].Members) > len(teamList[j].Members)
+		}
+		return teamList[i].TeamID < teamList[j].TeamID
+	})
+	if limit > 0 && len(teamList) > limit {
+		teamList = teamList[:limit]
+	}
+	out := make([]TopTeamView, 0, len(teamList))
+	for _, t := range teamList {
+		out = append(out, TopTeamView{
+			TeamID:  t.TeamID,
+			Name:    t.Name,
+			Tag:     t.Tag,
+			Faction: FactionName(t.FactionID),
+			Members: len(t.Members),
+			Points:  t.TeamPoints,
+			Wins:    t.Wins,
+		})
+	}
+	return out
+}
+
+func (s *Server) topPilotsLocked(limit int) []PilotStanding {
+	type cand struct {
+		entry   PilotStanding
+		lowName string
+	}
+	cands := make([]cand, 0, len(s.players))
+	for _, p := range s.players {
+		if p == nil {
+			continue
+		}
+		name := strings.TrimSpace(p.PilotName)
+		if name == "" {
+			name = strings.TrimSpace(p.OnlineID)
+		}
+		if name == "" {
+			continue
+		}
+		var teamName, teamTag string
+		if p.TeamID != 0 {
+			if t, ok := s.teams[p.TeamID]; ok && t != nil {
+				teamName = t.Name
+				teamTag = t.Tag
+			}
+		}
+		var facName string
+		if p.FactionID >= 1 && p.FactionID <= 3 {
+			facName = FactionName(p.FactionID)
+		}
+		cands = append(cands, cand{
+			entry: PilotStanding{
+				Pilot:       name,
+				TeamName:    teamName,
+				TeamTag:     teamTag,
+				Faction:     facName,
+				PlayerRank:  p.PlayerRank,
+				Score:       p.Score,
+				Wins:        p.Wins,
+				BossDefeats: p.BossDefeats,
+				MercWins:    p.MercWins,
+			},
+			lowName: strings.ToLower(name),
+		})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i].entry, cands[j].entry
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if a.Wins != b.Wins {
+			return a.Wins > b.Wins
+		}
+		if a.BossDefeats != b.BossDefeats {
+			return a.BossDefeats > b.BossDefeats
+		}
+		if a.MercWins != b.MercWins {
+			return a.MercWins > b.MercWins
+		}
+		if a.PlayerRank != b.PlayerRank {
+			return a.PlayerRank > b.PlayerRank
+		}
+		return cands[i].lowName < cands[j].lowName
+	})
+	if limit > 0 && len(cands) > limit {
+		cands = cands[:limit]
+	}
+	out := make([]PilotStanding, len(cands))
+	for i := range cands {
+		out[i] = cands[i].entry
+		out[i].Rank = i + 1
 	}
 	return out
 }
@@ -1618,53 +1965,35 @@ func (s *Server) StatusSnapshot() WorldStatus {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.checkSeasonRolloverLocked(now)
 	mercs := 0
 	for _, p := range s.players {
 		if p.MercActive {
 			mercs++
 		}
 	}
-	activeBosses := s.activeBossesLocked(now)
-	bMode := "weekly"
-	if len(activeBosses) > 1 {
-		bMode = "weekend_surge"
+	activeBosses, upcomingBosses, bMode := s.specialBossScheduleLocked(now)
+	if upcomingBosses == nil {
+		upcomingBosses = []ActiveBossView{}
 	}
-	teamList := make([]*TeamRecord, 0, len(s.teams))
-	for _, t := range s.teams {
-		teamList = append(teamList, t)
-	}
-	sort.Slice(teamList, func(i, j int) bool {
-		if teamList[i].TeamPoints != teamList[j].TeamPoints {
-			return teamList[i].TeamPoints > teamList[j].TeamPoints
-		}
-		return teamList[i].TeamID < teamList[j].TeamID
-	})
-	if len(teamList) > 6 {
-		teamList = teamList[:6]
-	}
-	topTeams := make([]TopTeamView, 0, len(teamList))
-	for _, t := range teamList {
-		topTeams = append(topTeams, TopTeamView{
-			TeamID:  t.TeamID,
-			Name:    t.Name,
-			Tag:     t.Tag,
-			Faction: FactionName(t.FactionID),
-			Members: len(t.Members),
-			Points:  t.TeamPoints,
-			Wins:    t.Wins,
-		})
-	}
+	bossCat := s.bossCatalogViewsLocked(activeBosses)
+	topTeams := s.topTeamsLocked(10)
+	topPilots := s.topPilotsLocked(10)
 	terr := s.territoriesSnapshotLocked()
 	return WorldStatus{
 		Enabled: true,
 		Title:   worldcore.TitleACVD,
 		Season: WorldSeasonView{
-			Number:    s.season.Number,
-			Name:      fmt.Sprintf("Verdict War Season %d", s.season.Number),
-			StartUnix: s.season.StartUnix,
-			EndUnix:   s.season.EndUnix,
+			Number:       s.season.Number,
+			Name:         fmt.Sprintf("Verdict War Season %d", s.season.Number),
+			StartUnix:    s.season.StartUnix,
+			EndUnix:      s.season.EndUnix,
+			Phase:        s.season.Phase,
+			GraceEndUnix: s.season.GraceEndUnix,
 		},
 		SeasonNumber:      s.season.Number,
+		SeasonPhase:       s.season.Phase,
+		GraceEndUnix:      s.season.GraceEndUnix,
 		SeasonStartUnix:   s.season.StartUnix,
 		SeasonEndUnix:     s.season.EndUnix,
 		SeasonDays:        s.cfg.SeasonDays,
@@ -1678,12 +2007,75 @@ func (s *Server) StatusSnapshot() WorldStatus {
 		PublishBosses:     true,
 		BossScheduleMode:  bMode,
 		ActiveBosses:      activeBosses,
+		UpcomingBosses:    upcomingBosses,
+		BossCatalog:       bossCat,
 		TopTeams:          topTeams,
+		TopPilots:         topPilots,
+		HallOfFame:        cloneSeasonArchives(s.hallOfFame),
 		AllBossWeekend:    s.cfg.AllBossesWeekend,
 		RegulationVersion: regVer,
 		Conquest:          &terr,
 		PersistDegraded:   s.lastPersistErr != "",
-		LastPersistErr:    s.lastPersistErr,
+	}
+}
+
+// SeasonsSnapshot returns a read-only 60-day Verdict War season archive,
+// Special Sortie rotation schedule, and standings summary for /api/world/seasons?title=acvd.
+func (s *Server) SeasonsSnapshot() SeasonPortalSnapshot {
+	var regVer uint32
+	if s.regulation != nil {
+		if snap, err := s.regulation.Load(); err == nil {
+			regVer = snap.Version
+		}
+	}
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkSeasonRolloverLocked(now)
+	activeBosses, upcomingBosses, bMode := s.specialBossScheduleLocked(now)
+	if activeBosses == nil {
+		activeBosses = []ActiveBossView{}
+	}
+	if upcomingBosses == nil {
+		upcomingBosses = []ActiveBossView{}
+	}
+	bossCat := s.bossCatalogViewsLocked(activeBosses)
+	topTeams := s.topTeamsLocked(10)
+	if topTeams == nil {
+		topTeams = []TopTeamView{}
+	}
+	topPilots := s.topPilotsLocked(10)
+	if topPilots == nil {
+		topPilots = []PilotStanding{}
+	}
+	archives := cloneSeasonArchives(s.hallOfFame)
+	if archives == nil {
+		archives = []SeasonArchive{}
+	}
+	return SeasonPortalSnapshot{
+		Enabled: true,
+		Title:   worldcore.TitleACVD,
+		Season: WorldSeasonView{
+			Number:       s.season.Number,
+			Name:         fmt.Sprintf("Verdict War Season %d", s.season.Number),
+			StartUnix:    s.season.StartUnix,
+			EndUnix:      s.season.EndUnix,
+			Phase:        s.season.Phase,
+			GraceEndUnix: s.season.GraceEndUnix,
+		},
+		SeasonDays:           s.cfg.SeasonDays,
+		AutoResetTerritories: s.cfg.AutoResetTerritories,
+		PublishBosses:        true,
+		AllBossWeekend:       s.cfg.AllBossesWeekend,
+		RegulationVersion:    regVer,
+		BossCatalogCount:     len(DefaultSpecialBosses),
+		BossScheduleMode:     bMode,
+		ActiveBosses:         activeBosses,
+		UpcomingBosses:       upcomingBosses,
+		BossCatalog:          bossCat,
+		TopTeams:             topTeams,
+		TopPilots:            topPilots,
+		Archives:             archives,
 	}
 }
 

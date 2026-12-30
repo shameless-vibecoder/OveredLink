@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"encoding/binary"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -1199,4 +1200,171 @@ func TestVerdictWarMatchmakerTerritorySeasonAndSchemaFixes(t *testing.T) {
 		t.Fatalf("expected Season 2 Phase 1 with reset seasonal wins, got season=%+v wins=%d", srv.season, p1.Wins)
 	}
 	srv.mu.Unlock()
+}
+
+func TestVerdictWarSeasonArchiveSpecialSortieRotationAndPrivacy(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             priv,
+		DataDir:                dir,
+		SeasonDays:             60,
+		BossRotateHours:        168,
+		AllBossesWeekend:       true,
+		AutoResetTerritories:   true,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC) // Monday 00:00Z
+	end := start.AddDate(0, 0, 60)                         // 2027-02-12 00:00Z
+
+	srv.mu.Lock()
+	srv.season = SeasonState{
+		Number:    1,
+		StartUnix: start.Unix(),
+		EndUnix:   end.Unix(),
+		Phase:     1,
+	}
+	// Seed teams & pilots across factions before rollover.
+	srv.teams[1] = &TeamRecord{
+		TeamID:     1,
+		Name:       "Evergreen Vanguard",
+		Tag:        "EGV",
+		FactionID:  FactionEvergreen,
+		TeamPoints: 4200,
+		Wins:       14,
+		Members:    []uint32{1, 2},
+	}
+	srv.teams[2] = &TeamRecord{
+		TeamID:     2,
+		Name:       "Sirius Lancers",
+		Tag:        "SRL",
+		FactionID:  FactionSirius,
+		TeamPoints: 2900,
+		Wins:       9,
+		Members:    []uint32{3},
+	}
+	srv.players["j_reaper"] = &PlayerRecord{
+		PlayerID:    1,
+		OnlineID:    "J_Reaper",
+		PilotName:   "J",
+		TeamID:      1,
+		FactionID:   FactionEvergreen,
+		PlayerRank:  15,
+		Score:       9800,
+		Wins:        12,
+		BossDefeats: 4,
+		MercWins:    3,
+	}
+	srv.playersByID[1] = srv.players["j_reaper"]
+	srv.players["magnolia"] = &PlayerRecord{
+		PlayerID:    3,
+		OnlineID:    "Magnolia",
+		PilotName:   "Magnolia",
+		TeamID:      2,
+		FactionID:   FactionSirius,
+		PlayerRank:  11,
+		Score:       6400,
+		Wins:        8,
+		BossDefeats: 2,
+	}
+	srv.playersByID[3] = srv.players["magnolia"]
+
+	// Give Evergreen 4 fronts, Sirius 2 fronts, Venide 1 front.
+	for id, a := range srv.areas {
+		a.BattlesWon = 3
+		switch {
+		case id <= 4:
+			a.ControllingFaction = FactionEvergreen
+		case id <= 6:
+			a.ControllingFaction = FactionSirius
+		default:
+			a.ControllingFaction = FactionVenide
+		}
+	}
+
+	// 1. Monday-Friday rotation: single featured Special Sortie + Monday upcoming preview.
+	wed := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	actWed, upWed, modeWed := srv.specialBossScheduleLocked(wed)
+	if modeWed != "weekly" || len(actWed) != 1 || len(upWed) != 1 {
+		srv.mu.Unlock()
+		t.Fatalf("expected weekly 1 active + 1 upcoming on Wednesday, got mode=%q act=%d up=%d", modeWed, len(actWed), len(upWed))
+	}
+
+	// 2. Weekend surge: all 8 Special Sorties active + Monday preview.
+	sat := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	actSat, upSat, modeSat := srv.specialBossScheduleLocked(sat)
+	if modeSat != "weekend_surge" || len(actSat) != len(DefaultSpecialBosses) || len(upSat) != 1 {
+		srv.mu.Unlock()
+		t.Fatalf("expected weekend_surge %d active + 1 upcoming, got mode=%q act=%d up=%d", len(DefaultSpecialBosses), modeSat, len(actSat), len(upSat))
+	}
+
+	// 3. Final 4 days Finale: all 8 Special Sorties active even mid-week.
+	tueFinale := time.Date(2027, 2, 9, 12, 0, 0, 0, time.UTC)
+	actFin, _, modeFin := srv.specialBossScheduleLocked(tueFinale)
+	if modeFin != "finale" || len(actFin) != len(DefaultSpecialBosses) {
+		srv.mu.Unlock()
+		t.Fatalf("expected finale all %d bosses active, got mode=%q act=%d", len(DefaultSpecialBosses), modeFin, len(actFin))
+	}
+
+	// 4. Phase 1 -> Phase 2 rollover archives winner faction, fronts, teams, and pilots.
+	rollTime := end.Add(10 * time.Second)
+	srv.checkSeasonRolloverLocked(rollTime)
+	if srv.season.Phase != 2 || len(srv.hallOfFame) != 1 {
+		srv.mu.Unlock()
+		t.Fatalf("expected Phase 2 + 1 archive, got phase=%d hof=%d", srv.season.Phase, len(srv.hallOfFame))
+	}
+	actGrace, _, modeGrace := srv.specialBossScheduleLocked(rollTime.Add(time.Hour))
+	if modeGrace != "post_season_grace" || len(actGrace) != len(DefaultSpecialBosses) {
+		srv.mu.Unlock()
+		t.Fatalf("expected post_season_grace all %d bosses active, got mode=%q act=%d", len(DefaultSpecialBosses), modeGrace, len(actGrace))
+	}
+
+	// 5. Advance past 24h grace period into Season 2 Phase 1 (resets live seasonal stats, preserves archive).
+	srv.checkSeasonRolloverLocked(rollTime.Add(25 * time.Hour))
+	srv.lastPersistErr = "open /var/lib/overedv/world-acvd/state.json: permission denied"
+	srv.mu.Unlock()
+
+	st := srv.StatusSnapshot()
+	rawSt, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawSt), "/var/lib/overedv") || strings.Contains(string(rawSt), "last_persist_err") {
+		t.Fatalf("StatusSnapshot leaked internal filesystem error string: %s", string(rawSt))
+	}
+	if !st.PersistDegraded {
+		t.Fatalf("expected PersistDegraded=true when lastPersistErr is non-empty")
+	}
+
+	portal := srv.SeasonsSnapshot()
+	if !portal.Enabled || portal.Title != worldcore.TitleACVD || portal.Season.Number != 2 {
+		t.Fatalf("unexpected ACVD SeasonsSnapshot header: %+v", portal)
+	}
+	if len(portal.Archives) != 1 {
+		t.Fatalf("expected 1 archived Verdict War season, got %+v", portal.Archives)
+	}
+	arc := portal.Archives[0]
+	if arc.WinnerFaction != FactionEvergreen || arc.WinnerFactionName != "Evergreen Family" {
+		t.Fatalf("expected Evergreen Family victory, got %+v", arc)
+	}
+	if arc.TotalAreas != 7 || arc.EvergreenAreas != 4 || arc.SiriusAreas != 2 || arc.VenideAreas != 1 || arc.BattlesFought != 21 {
+		t.Fatalf("unexpected archived front totals: %+v", arc)
+	}
+	if arc.TopTeam != "Evergreen Vanguard" || arc.TopTeamTag != "EGV" || len(arc.TopTeams) != 2 || arc.TopTeams[0].Points != 4200 {
+		t.Fatalf("archived TopTeams lost pre-reset points: %+v", arc.TopTeams)
+	}
+	if len(arc.TopPilots) != 2 || arc.TopPilots[0].Pilot != "J" || arc.TopPilots[0].Score != 9800 || arc.TopPilots[0].Wins != 12 || arc.TopPilots[0].BossDefeats != 4 {
+		t.Fatalf("archived TopPilots lost pre-reset seasonal stats: %+v", arc.TopPilots)
+	}
 }

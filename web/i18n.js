@@ -121,8 +121,14 @@
     'war.box.bossChecking': '正在查询日程...',
     'war.box.topTeams': '头部小队',
     'war.box.topTeamsChecking': '正在查询名单...',
+    'war.box.topPilots': '世界模式驾驶员排名',
+    'war.box.topPilotsChecking': '正在查询驾驶员...',
+    'war.box.seasonArchives': '60 天赛季历史档案',
+    'war.box.archivesChecking': '正在查询赛季档案...',
     'war.teams.acv': 'ACV 小队 · 区块',
     'war.teams.acvd': 'ACVD 小队 · 积分',
+    'war.pilots.acv': 'ACV 驾驶员 · 佣兵出击与成长零件',
+    'war.pilots.acvd': 'ACVD 驾驶员 · 赛季积分与胜场',
     'war.loading': '正在加载…',
     'war.loadingTerr': '正在加载战区…',
     'war.disabled': '已禁用',
@@ -171,8 +177,22 @@
     'war.weeklyHint': '周一至周五精选 Boss · 每周轮换',
     'war.noBosses': '暂无已排期的 Boss。',
     'war.noTeams': '暂无小队排名。',
+    'war.noPilots': '尚无已注册的世界模式驾驶员。',
     'war.teamScoreAcvd': '{pts} 积分 · {wins} 胜',
     'war.teamScoreAcv': '{blocks} 区块 · {wins} 胜',
+    'war.pilotMetaAcv': '{sorties} 佣兵 · {grown}/{parts} 成长',
+    'war.pilotMetaAcvd': '{score} 分 · {wins}胜 · {boss} Boss',
+    'war.graceTag': '休战奖励期',
+    'war.graceAllBosses': '赛后 24 小时奖励期 · 全部 {n} 场特殊出击已解锁',
+    'war.bossGraceAll': '奖励期 — 全部 {n} 只 Boss',
+    'war.bossHdrGrace': '赛后奖励期 · 全部 {n} 只激活',
+    'war.bossRosterSummary': '查看完整轮换名单（共 {n} 只）',
+    'war.archiveEmpty': '暂无已完结赛季档案。{season} 将于 {ts} 结算（{days} 天周期）。',
+    'war.archiveWinnerTeam': '冠军小队：{team}',
+    'war.archiveWinnerFaction': '获胜阵营：{faction}',
+    'war.archiveMetaAcv': '{claimed}/{total} 区块 · {teams} 支小队 · {pilots} 名驾驶员 · {battles} 场战斗',
+    'war.archiveMetaAcvd': '天狼星 {s} · 威尼德 {v} · 常青 {e} · 榜首小队：{team}',
+    'war.archiveStandingsToggle': '归档小队与驾驶员榜单（{teams} / {pilots}）',
 
     // Lobbies & Leaderboards pane
     'lobbies.hd': '独立对战大厅',
@@ -194,6 +214,7 @@
     'lb.source.overed': 'Overed · RPCN',
     'lb.source.local': '本地服务器',
     'lb.desc': '按游戏展示驾驶员分数。世界模式小队排名请前往“世界战争”查看。',
+    'lb.jumpWorld': '查看世界战争驾驶员、小队与 60 天赛季档案 →',
     'lb.game.aria': '选择排行榜游戏',
     'lb.vdBoards.aria': '选择 ACVD 排行榜',
     'lb.vdHardcore': '硬核模式',
@@ -640,7 +661,10 @@
 
   function translateSeason(name) {
     if (!name || lang !== 'zh-CN') return name;
-    const m = /^Season\s+(\d+)(.*)$/i.exec(String(name).trim());
+    const s = String(name).trim();
+    let m = /^Verdict War Season\s+(\d+)(.*)$/i.exec(s);
+    if (m) return `裁决战争 第 ${m[1]} 赛季${m[2]}`;
+    m = /^Season\s+(\d+)(.*)$/i.exec(s);
     if (m) return `第 ${m[1]} 赛季${m[2]}`;
     return name;
   }

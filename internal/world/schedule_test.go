@@ -202,3 +202,125 @@ func TestAutonomous60DaySchedule0000ZAndWeeklyBosses(t *testing.T) {
 		t.Fatalf("expected pre-rollover world backup in %s/backups, got entries=%v err=%v", dir, baks, err)
 	}
 }
+
+func TestSeasonRolloverArchivesTerritoryTotalsTeamsAndPilotStandings(t *testing.T) {
+	key := rsaKey(t)
+	dir := t.TempDir()
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             key,
+		DataDir:                dir,
+		SeasonDays:             60,
+		BossRotateHours:        168,
+		AllBossesWeekend:       true,
+		AutoResetTerritories:   true,
+		PublishBossMissions:    true,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 60)
+
+	srv.mu.Lock()
+	srv.season = SeasonState{
+		Number:    1,
+		Name:      "Season 1",
+		StartUnix: start.Unix(),
+		EndUnix:   end.Unix(),
+	}
+	srv.teams[1] = TeamInfo{F1: 1, F3: []byte("Squad Alpha"), F4: []byte("ALP"), F7: []TeamMemberInfo{{F1: 101}, {F1: 102}}}
+	srv.teams[2] = TeamInfo{F1: 2, F3: []byte("Squad Bravo"), F4: []byte("BRV"), F7: []TeamMemberInfo{{F1: 103}}}
+	srv.nextTeam = 3
+	srv.nextPlayer = 104
+	srv.teamExtras[1] = &teamExtra{Wins: 9, Losses: 2}
+	srv.teamExtras[2] = &teamExtra{Wins: 4, Losses: 3}
+
+	srv.players["raven_ace"] = &player{
+		info:  UserInfo{F1: 101, F2: []byte("Raven_Ace"), F3: 1},
+		money: 777777,
+		items: []OwnedPart{{ItemID: 1, CurGrow: 5}, {ItemID: 2, CurGrow: 3}, {ItemID: 3, CurGrow: 0}},
+	}
+	srv.players["lynx_two"] = &player{
+		info:  UserInfo{F1: 102, F2: []byte("Lynx_Two"), F3: 1},
+		items: []OwnedPart{{ItemID: 4, CurGrow: 1}},
+	}
+	srv.players["merc_vet"] = &player{
+		info:  UserInfo{F1: 103, F2: []byte("Merc_Vet"), F3: 2},
+		items: []OwnedPart{{ItemID: 5, CurGrow: 2}},
+	}
+	srv.mercProfiles[101] = &mercenaryProfile{Rank: 1, Sorties: 18}
+	srv.mercProfiles[103] = &mercenaryProfile{Rank: 2, Sorties: 11}
+
+	// Assign 14 blocks to Squad Alpha and 5 blocks to Squad Bravo (19/24 claimed).
+	var blockIDs []uint32
+	for bid := range srv.territories {
+		blockIDs = append(blockIDs, bid)
+	}
+	for i, bid := range blockIDs {
+		if i < 14 {
+			srv.territories[bid].OwnerTeamID = 1
+			srv.territories[bid].BattlesWon = 1
+		} else if i < 19 {
+			srv.territories[bid].OwnerTeamID = 2
+			srv.territories[bid].BattlesWon = 1
+		}
+	}
+	srv.mu.Unlock()
+
+	srv.checkAutonomousSeasonRollover(end.Add(2 * time.Second))
+	snap := srv.SeasonsSnapshot()
+	if !snap.Enabled || snap.Title != "acv" || snap.Season.Number != 2 {
+		t.Fatalf("unexpected SeasonsSnapshot header: %+v", snap)
+	}
+	if len(snap.BossCatalog) != len(DefaultBossCatalog) {
+		t.Fatalf("expected %d bosses in BossCatalog, got %d", len(DefaultBossCatalog), len(snap.BossCatalog))
+	}
+	if len(snap.Archives) != 1 {
+		t.Fatalf("expected 1 archived season, got %+v", snap.Archives)
+	}
+	rec := snap.Archives[0]
+	if rec.Number != 1 || rec.StartUnix != start.Unix() || rec.EndUnix != end.Unix() {
+		t.Fatalf("unexpected archived season timestamps: %+v", rec)
+	}
+	if rec.TopTeam != "Squad Alpha" || rec.TopTeamTag != "ALP" {
+		t.Fatalf("expected Squad Alpha [ALP] champion, got %+v", rec)
+	}
+	if rec.TotalBlocks != 24 || rec.ClaimedBlocks != 19 || rec.BattlesFought < 19 {
+		t.Fatalf("unexpected territory/battle totals: total=%d claimed=%d battles=%d", rec.TotalBlocks, rec.ClaimedBlocks, rec.BattlesFought)
+	}
+	if len(rec.TopTeams) != 2 || rec.TopTeams[0].Blocks != 14 || rec.TopTeams[1].Blocks != 5 {
+		t.Fatalf("unexpected archived TopTeams: %+v", rec.TopTeams)
+	}
+	if len(rec.TopPilots) != 3 || rec.TopPilots[0].Pilot != "Raven_Ace" || rec.TopPilots[0].MercRank != "S" || rec.TopPilots[0].MercSorties != 18 || rec.TopPilots[0].GrownParts != 2 {
+		t.Fatalf("unexpected archived TopPilots: %+v", rec.TopPilots)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatalf("close server: %v", err)
+	}
+
+	// Reload from disk and confirm persisted archive snapshot survives restart.
+	srv2, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             key,
+		DataDir:                dir,
+		SeasonDays:             60,
+		AutoResetTerritories:   true,
+		PublishBossMissions:    true,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.Close()
+	snap2 := srv2.SeasonsSnapshot()
+	if len(snap2.Archives) != 1 || len(snap2.Archives[0].TopPilots) != 3 || snap2.Archives[0].ClaimedBlocks != 19 {
+		t.Fatalf("reloaded archive lost enriched fields: %+v", snap2.Archives)
+	}
+}

@@ -1898,6 +1898,9 @@ function renderWar() {
   markChoice('war', warTitle);
   $('tm-control').textContent = vd ? t('war.pill.frontsHeld', null, 'Fronts held') : t('war.pill.claimedBlocks', null, 'Claimed blocks');
   $('teams-title').textContent = vd ? t('war.teams.acvd', null, 'ACVD teams · points') : t('war.teams.acv', null, 'ACV teams · blocks');
+  if ($('pilots-title')) {
+    $('pilots-title').textContent = vd ? t('war.pilots.acvd', null, 'ACVD pilots · score & wins') : t('war.pilots.acv', null, 'ACV pilots · sorties & parts');
+  }
   $('war-guide').textContent = vd
     ? t('war.guide.acvd', null, 'Armored Core: Verdict Day · Three factions fight for seven fronts. Bars show frontline power out of 2,000.')
     : t('war.guide.acv', null, 'Armored Core V · Teams claim 24 blocks across eight sectors. Each bar shows one block’s durability.');
@@ -2054,40 +2057,74 @@ function fmtUTCStamp(unixSec) {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`;
 }
 
+function renderPilotStandingRow(p, vd) {
+  const row = document.createElement('div');
+  row.className = 'boss-row';
+  const n = document.createElement('span');
+  n.className = 'boss-name';
+  const rankPrefix = p.rank ? `#${p.rank} ` : '';
+  const tagPart = p.team_tag ? ` [${p.team_tag}]` : (p.team_name ? ` (${p.team_name})` : '');
+  const mercBadge = !vd && p.merc_rank ? ` · ${p.merc_rank}` : '';
+  n.textContent = `${rankPrefix}${p.pilot}${tagPart}${mercBadge}`;
+  if (vd && p.faction) {
+    n.title = `${p.pilot} · ${trFaction(p.faction)}`;
+  }
+  const c = document.createElement('span');
+  c.className = 'boss-time';
+  c.textContent = vd
+    ? t('war.pilotMetaAcvd', { score: p.score || 0, wins: p.wins || 0, boss: p.boss_defeats || 0 }, '{score} pts · {wins}W · {boss} boss')
+    : t('war.pilotMetaAcv', { sorties: p.merc_sorties || 0, grown: p.grown_parts || 0, parts: p.parts_count || 0 }, '{sorties} merc · {grown}/{parts} grown');
+  row.append(n, c);
+  return row;
+}
+
 function renderWorldOps(worldData) {
   const sBox = $('w-season-info');
   const bBox = $('w-boss-list');
   const tBox = $('w-team-list');
+  const pBox = $('w-pilot-list');
+  const aBox = $('w-archive-list');
+  const vd = warTitle === 'acvd';
   if (!worldData?.enabled) {
     const state = !worldsLoaded ? t('war.loading', null, 'Loading…') : worldData ? t('war.disabled', null, 'Disabled') : t('war.unavailable', null, 'Unavailable');
-    for (const id of ['tm-season', 'tm-counts', 'tm-boss', 'w-season-info', 'w-boss-list', 'w-team-list']) {
-      $(id).textContent = state;
+    for (const id of ['tm-season', 'tm-counts', 'tm-boss', 'w-season-info', 'w-boss-list', 'w-team-list', 'w-pilot-list', 'w-archive-list']) {
+      if ($(id)) $(id).textContent = state;
     }
     return;
   }
 
   const seas = worldData.season || {};
   const isFinale = worldData.boss_schedule_mode === 'finale';
-  const bossCatalogCount = worldData.boss_catalog_count || 5;
+  const isGrace = worldData.boss_schedule_mode === 'post_season_grace' || seas.phase === 2 || worldData.season_phase === 2;
+  const bossCatalogCount = worldData.boss_catalog_count || (vd ? 8 : 5);
   const weekendSurgeOn = worldData.all_boss_weekend !== false;
   const publishBosses = worldData.publish_bosses !== false;
 
   const seasName = seas.name ? trSeason(seas.name) : t('war.seasonName', { n: seas.number || 1 }, 'Season {n}');
-  const seasLabel = `${seasName}${isFinale ? ' ' + t('war.finale', null, 'FINALE') : ''} · ${fmtCountdown(seas.end_unix || 0)}`;
+  const phaseBadge = isGrace ? ' ' + t('war.graceTag', null, 'GRACE PERIOD') : (isFinale ? ' ' + t('war.finale', null, 'FINALE') : '');
+  const endTarget = isGrace && (seas.grace_end_unix || worldData.grace_end_unix) ? (seas.grace_end_unix || worldData.grace_end_unix) : (seas.end_unix || 0);
+  const seasLabel = `${seasName}${phaseBadge} · ${fmtCountdown(endTarget)}`;
   $('tm-season').textContent = seasLabel;
   sBox.replaceChildren();
   const s1 = document.createElement('div');
   s1.style.fontWeight = '700'; s1.style.color = '#ff8a2a';
   s1.textContent = seasName;
-  if (isFinale) {
-    const fb = document.createElement('span'); fb.className = 'fp-tag finale'; fb.textContent = t('war.finale', null, 'FINALE');
+  if (isGrace || isFinale) {
+    const fb = document.createElement('span');
+    fb.className = 'fp-tag finale';
+    fb.textContent = isGrace ? t('war.graceTag', null, 'GRACE PERIOD') : t('war.finale', null, 'FINALE');
     s1.append(fb);
   }
   const s2 = document.createElement('div'); s2.className = 'quiet';
-  const resetStr = seas.end_unix ? t('war.resetsAt', { ts: fmtUTCStamp(seas.end_unix) }, ' · resets {ts}') : '';
-  s2.textContent = `${fmtCountdown(seas.end_unix || 0)}${resetStr}`;
+  const resetStr = endTarget ? t('war.resetsAt', { ts: fmtUTCStamp(endTarget) }, ' · resets {ts}') : '';
+  s2.textContent = `${fmtCountdown(endTarget)}${resetStr}`;
   sBox.append(s1, s2);
-  if (isFinale) {
+  if (isGrace) {
+    const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
+    s3.style.color = '#ff8a2a';
+    s3.textContent = t('war.graceAllBosses', { n: bossCatalogCount }, '24h Post-Season Grace · All {n} Special Sorties Unlocked');
+    sBox.append(s3);
+  } else if (isFinale) {
     const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
     s3.style.color = '#ff8a2a';
     s3.textContent = publishBosses
@@ -2108,15 +2145,22 @@ function renderWorldOps(worldData) {
   if (Array.isArray(worldData.hall_of_fame) && worldData.hall_of_fame.length) {
     const last = worldData.hall_of_fame[worldData.hall_of_fame.length - 1];
     const h = document.createElement('div'); h.className = 'quiet'; h.style.marginTop = '6px';
-    h.textContent = t('war.prevWinner', { season: trSeason(last.name), team: last.top_team || t('war.none', null, 'None') }, 'Prev winner ({season}): {team}');
+    const lastSeas = trSeason(last.name || `Season ${last.number || 1}`);
+    const lastWinner = vd && (last.winner_faction_name || last.winner_faction)
+      ? trFaction(last.winner_faction_name || vdFactionPalette(last.winner_faction).name)
+      : (last.top_team || t('war.none', null, 'None'));
+    h.textContent = t('war.prevWinner', { season: lastSeas, team: lastWinner }, 'Prev winner ({season}): {team}');
     sBox.append(h);
   }
 
   const active = (worldData.active_bosses || []).filter(b => b.active !== false || !publishBosses);
   const upcoming = Array.isArray(worldData.upcoming_bosses) ? worldData.upcoming_bosses : [];
+  const catalog = Array.isArray(worldData.boss_catalog) ? worldData.boss_catalog : [];
   const bMode = worldData.boss_schedule_mode || '';
   if (!publishBosses) {
     $('tm-boss').textContent = t('war.bossPaused', null, 'Paused');
+  } else if (bMode === 'post_season_grace') {
+    $('tm-boss').textContent = t('war.bossGraceAll', { n: active.length }, 'GRACE — ALL {n} BOSSES');
   } else if (bMode === 'finale') {
     $('tm-boss').textContent = t('war.bossFinaleAll', { n: active.length }, 'FINALE — ALL {n} BOSSES');
   } else if (bMode === 'weekend_surge') {
@@ -2145,7 +2189,8 @@ function renderWorldOps(worldData) {
     if (!publishBosses) {
       lbl.textContent = t('war.bossHdrPaused', { n: active.length }, 'PAUSED · {n} SCHEDULED');
     } else {
-      lbl.textContent = bMode === 'finale' ? t('war.bossHdrFinale', { n: active.length }, 'FINALE · ALL {n} ACTIVE')
+      lbl.textContent = bMode === 'post_season_grace' ? t('war.bossHdrGrace', { n: active.length }, 'POST-SEASON · ALL {n} ACTIVE')
+        : bMode === 'finale' ? t('war.bossHdrFinale', { n: active.length }, 'FINALE · ALL {n} ACTIVE')
         : bMode === 'weekend_surge' ? t('war.bossHdrSurge', { n: active.length }, 'WEEKEND SURGE · ALL {n}')
         : t('war.bossHdrMulti', { n: active.length }, '{n} BOSSES ACTIVE');
     }
@@ -2184,12 +2229,30 @@ function renderWorldOps(worldData) {
     tm.textContent = t('war.startsIn', { time: fmtCountdown(b.start_unix, true) }, 'in {time}');
     row.append(n, tm); bBox.append(row);
   }
-  if (warTitle === 'acv' && publishBosses && bMode === 'weekly' && active.length === 1) {
+  if (publishBosses && bMode === 'weekly' && active.length === 1) {
     const hint = document.createElement('div'); hint.className = 'quiet'; hint.style.marginTop = '4px';
     hint.textContent = weekendSurgeOn
       ? t('war.weeklySurgeHint', { n: bossCatalogCount }, 'Mon-Fri featured boss · All {n} unlock Sat-Sun 00:00Z')
       : t('war.weeklyHint', null, 'Mon-Fri featured boss · Weekly rotation');
     bBox.append(hint);
+  }
+  if (catalog.length > active.length) {
+    const det = document.createElement('details');
+    det.className = 'boss-roster-details';
+    const sum = document.createElement('summary');
+    sum.textContent = t('war.bossRosterSummary', { n: catalog.length }, 'Full rotation roster ({n})');
+    det.append(sum);
+    for (const b of catalog) {
+      const row = document.createElement('div'); row.className = 'boss-row';
+      const n = document.createElement('span'); n.className = b.active ? 'boss-name' : 'boss-name upcoming';
+      n.textContent = b.name;
+      const a = document.createElement('span'); a.className = 'boss-time';
+      const aName = b.area_name ? trArea(b.area_name) : '';
+      a.textContent = b.active ? (aName ? `${aName} · ${t('war.tagLive', null, 'LIVE')}` : t('war.tagLive', null, 'LIVE')) : aName;
+      row.append(n, a);
+      det.append(row);
+    }
+    bBox.append(det);
   }
   if (!active.length && !upcoming.length) {
     bBox.textContent = t('war.noBosses', null, 'No scheduled bosses.');
@@ -2205,10 +2268,110 @@ function renderWorldOps(worldData) {
       const n = document.createElement('span'); n.className = 'boss-name';
       n.textContent = tm.name + (tm.tag ? ` [${tm.tag}]` : '');
       const c = document.createElement('span'); c.className = 'boss-time';
-      c.textContent = warTitle === 'acvd'
+      c.textContent = vd
         ? t('war.teamScoreAcvd', { pts: tm.points || 0, wins: tm.wins || 0 }, '{pts} pts · {wins} wins')
         : t('war.teamScoreAcv', { blocks: tm.blocks || 0, wins: tm.wins || 0 }, '{blocks} blocks · {wins} wins');
       row.append(n, c); tBox.append(row);
+    }
+  }
+
+  if (pBox) {
+    const pilots = Array.isArray(worldData.top_pilots) ? worldData.top_pilots : [];
+    pBox.replaceChildren();
+    if (!pilots.length) {
+      pBox.textContent = t('war.noPilots', null, 'No World Mode pilots registered yet.');
+    } else {
+      for (const p of pilots) {
+        pBox.append(renderPilotStandingRow(p, vd));
+      }
+    }
+  }
+
+  if (aBox) {
+    const archives = Array.isArray(worldData.hall_of_fame) ? worldData.hall_of_fame.slice().reverse() : [];
+    aBox.replaceChildren();
+    if (!archives.length) {
+      const sDays = worldData.season_days || 60;
+      const tsStr = seas.end_unix ? fmtUTCStamp(seas.end_unix) : '—';
+      aBox.textContent = t('war.archiveEmpty', { season: seasName, ts: tsStr, days: sDays }, 'No completed seasons archived yet. {season} concludes {ts} ({days}-day cycle).');
+    } else {
+      const list = document.createElement('div');
+      list.className = 'archive-list';
+      for (const rec of archives) {
+        const card = document.createElement('div');
+        card.className = 'archive-card';
+        const hd = document.createElement('div');
+        hd.className = 'archive-hd';
+        const ttl = document.createElement('span');
+        ttl.className = 'archive-title';
+        ttl.textContent = trSeason(rec.name || (vd ? `Verdict War Season ${rec.number || 1}` : `Season ${rec.number || 1}`));
+        const dt = document.createElement('span');
+        dt.className = 'archive-date';
+        const endDate = rec.end_unix ? new Date(rec.end_unix * 1000).toISOString().slice(0, 10) : '';
+        const startDate = rec.start_unix ? new Date(rec.start_unix * 1000).toISOString().slice(0, 10) : '';
+        dt.textContent = startDate && endDate ? `${startDate} → ${endDate}` : endDate;
+        hd.append(ttl, dt);
+
+        const win = document.createElement('div');
+        win.className = 'archive-winner';
+        const topSquadStr = rec.top_team ? (rec.top_team + (rec.top_team_tag ? ` [${rec.top_team_tag}]` : '')) : t('war.none', null, 'None');
+        if (vd) {
+          const facName = trFaction(rec.winner_faction_name || vdFactionPalette(rec.winner_faction || 0).name);
+          win.textContent = t('war.archiveWinnerFaction', { faction: facName }, 'Victor: {faction}');
+        } else {
+          win.textContent = t('war.archiveWinnerTeam', { team: topSquadStr }, 'Champion squad: {team}');
+        }
+
+        const meta = document.createElement('div');
+        meta.className = 'archive-meta';
+        if (vd) {
+          meta.textContent = t('war.archiveMetaAcvd', {
+            s: rec.sirius_areas || 0,
+            v: rec.venide_areas || 0,
+            e: rec.evergreen_areas || 0,
+            team: topSquadStr
+          }, 'Sirius {s} · Venide {v} · Evergreen {e} · Top squad: {team}');
+        } else {
+          meta.textContent = t('war.archiveMetaAcv', {
+            claimed: rec.claimed_blocks || 0,
+            total: rec.total_blocks || 24,
+            teams: rec.team_count || 0,
+            pilots: rec.pilot_count || 0,
+            battles: rec.battles_fought || 0
+          }, '{claimed}/{total} blocks · {teams} teams · {pilots} pilots · {battles} battles');
+        }
+        card.append(hd, win, meta);
+
+        const recTeams = Array.isArray(rec.top_teams) ? rec.top_teams : [];
+        const recPilots = Array.isArray(rec.top_pilots) ? rec.top_pilots : [];
+        if (recTeams.length || recPilots.length) {
+          const det = document.createElement('details');
+          det.className = 'archive-details';
+          const sum = document.createElement('summary');
+          sum.textContent = t('war.archiveStandingsToggle', { teams: recTeams.length, pilots: recPilots.length }, 'Archived top squads & pilots ({teams} / {pilots})');
+          det.append(sum);
+          const sub = document.createElement('div');
+          sub.className = 'archive-sublist';
+          for (const tm of recTeams.slice(0, 3)) {
+            const r = document.createElement('div'); r.className = 'boss-row';
+            const ln = document.createElement('span'); ln.className = 'boss-name';
+            ln.textContent = tm.name + (tm.tag ? ` [${tm.tag}]` : '');
+            const rc = document.createElement('span'); rc.className = 'boss-time';
+            rc.textContent = vd
+              ? t('war.teamScoreAcvd', { pts: tm.points || 0, wins: tm.wins || 0 }, '{pts} pts · {wins} wins')
+              : t('war.teamScoreAcv', { blocks: tm.blocks || 0, wins: tm.wins || 0 }, '{blocks} blocks · {wins} wins');
+            r.append(ln, rc);
+            sub.append(r);
+          }
+          for (const p of recPilots.slice(0, 3)) {
+            sub.append(renderPilotStandingRow(p, vd));
+          }
+          det.append(sub);
+          card.append(det);
+        }
+        list.append(card);
+      }
+      aBox.append(list);
     }
   }
 }
@@ -2276,6 +2439,12 @@ bindChoice('lb-title', title => {
   activeLbTitle = title;
   refreshLeaderboard(true);
 });
+if ($('btn-jump-world-standings')) {
+  $('btn-jump-world-standings').addEventListener('click', () => {
+    selectWar(activeLbTitle);
+    $('ltab-world')?.focus({ preventScroll: true });
+  });
+}
 bindChoice('board', board => {
   vdBoard = board;
   refreshLeaderboard(true);
