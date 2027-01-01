@@ -194,6 +194,10 @@
     'war.archiveMetaAcv': '{claimed}/{total} 区块 · {teams} 支小队 · {pilots} 名驾驶员 · {battles} 场战斗',
     'war.archiveMetaAcvd': '天狼星 {s} · 威尼德 {v} · 常青 {e} · 榜首小队：{team}',
     'war.archiveStandingsToggle': '归档小队与驾驶员榜单（{teams} / {pilots}）',
+    'war.subtabs.aria': '世界战争子视图',
+    'war.subtab.fronts': '战线与领地',
+    'war.subtab.bosses': 'Boss 轮换',
+    'war.subtab.standings': '排行榜与赛季档案',
 
     // Lobbies & Leaderboards pane
     'lobbies.hd': '独立对战大厅',

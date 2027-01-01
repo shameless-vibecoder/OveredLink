@@ -1949,9 +1949,28 @@ function fmtCountdown(endUnix, compact = false) {
   return t('time.mLeft', { m: Math.max(1, m) }, '{m}m left');
 }
 
-function selectWar(game, areaId = null) {
+let warSub = 'fronts';
+function setWarSub(sub) {
+  warSub = sub || 'fronts';
+  document.querySelectorAll('[data-warsub]').forEach(btn => {
+    const on = btn.dataset.warsub === warSub;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
+  for (const key of ['fronts', 'bosses', 'standings']) {
+    const pane = $('war-sub-' + key);
+    if (pane) pane.classList.toggle('active', key === warSub);
+  }
+}
+document.querySelectorAll('[data-warsub]').forEach(btn => {
+  btn.addEventListener('click', () => setWarSub(btn.dataset.warsub));
+});
+
+function selectWar(game, areaId = null, subView = null) {
   warTitle = game;
   selectedArea = areaId;
+  if (subView) setWarSub(subView);
+  else if (areaId != null) setWarSub('fronts');
   selectLeftTab('world', false);
   renderWar();
   $('lpane-world').querySelector('.pane-scroll').scrollTop = 0;
@@ -2555,7 +2574,7 @@ bindChoice('lb-title', title => {
 });
 if ($('btn-jump-world-standings')) {
   $('btn-jump-world-standings').addEventListener('click', () => {
-    selectWar(activeLbTitle);
+    selectWar(activeLbTitle, null, 'standings');
     $('ltab-world')?.focus({ preventScroll: true });
   });
 }
