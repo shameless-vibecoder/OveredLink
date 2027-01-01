@@ -1150,10 +1150,14 @@ func TestVerdictWarMatchmakerTerritorySeasonAndSchemaFixes(t *testing.T) {
 	}
 	srv.mu.Unlock()
 
-	// 4. Matchmaker PvP pairing + PvE/Boss fallback.
+	// 4. Matchmaker PvP pairing + PvE/Boss fallback (both compact & full 14-field retail BLUS31194 OpRegisterPrepare).
 	var prep1 worldcore.ProtoWriter
-	prep1.Varint(1, 3) // Area 3 (Venide)
-	prep1.Varint(3, 1) // Special Sortie
+	prep1.Varint(1, 1) // SeasonNum = 1
+	prep1.Varint(2, 1) // SeasonPhase = 1 (Normal) — must NOT be mistaken for MissionID=1!
+	prep1.Varint(3, 2) // SortieKind = 2 (Special Sortie in retail BLUS31194)
+	prep1.Varint(4, 1) // TeamMode = 1
+	prep1.Varint(5, 3) // BossID = 3 (Grey Lotus -> Area 3, Mission 3290)
+	prep1.Varint(8, 3) // Area 3 (Middle East)
 	if _, ec, _ := srv.dispatchRPC(gs1, GameMessage{MsgType: OpRegisterPrepare, Payload: []byte(prep1)}); ec != 0 {
 		t.Fatalf("RegisterPrepare p1 err=%d", ec)
 	}
@@ -1168,14 +1172,47 @@ func TestVerdictWarMatchmakerTerritorySeasonAndSchemaFixes(t *testing.T) {
 	if err := worldcore.UnmarshalProto(pushes[0].body, &pm); err != nil {
 		t.Fatalf("unmarshal PushMatchingResult: %v", err)
 	}
-	if !pm.IsPvEOrBoss || pm.AreaID != 3 || pm.MissionID != 3290 {
+	if pm.HasHumanOpponent || pm.MatchType != 4 || pm.AttackSide != 1 || pm.MissionID != 3290 || pm.OpponentFaction != 6 {
 		t.Fatalf("unexpected PvE Boss fallback: %+v", pm)
+	}
+
+	// 4a-2. Retail Normal Sortie PvE fallback (F1=1, F2=1, F3=1 Normal, F4=1, F5=0, F8=2 Far East -> MatchType=6, PreMission=3691, HasHumanOpponent=false).
+	var prepNorm worldcore.ProtoWriter
+	prepNorm.Varint(1, 1)
+	prepNorm.Varint(2, 1)
+	prepNorm.Varint(3, 1) // SortieKind = 1 (Normal Sortie)
+	prepNorm.Varint(4, 1)
+	prepNorm.Varint(5, 0)
+	prepNorm.Varint(8, 2) // Area 2 (Far East)
+	if _, ec, _ := srv.dispatchRPC(gs1, GameMessage{MsgType: OpRegisterPrepare, Payload: []byte(prepNorm)}); ec != 0 {
+		t.Fatalf("RegisterPrepare normal p1 err=%d", ec)
+	}
+	srv.mu.Lock()
+	normPushes := srv.matchmakePreparesLocked(time.Now().Add(6 * time.Second))
+	srv.mu.Unlock()
+	if len(normPushes) != 1 {
+		t.Fatalf("expected 1 Normal PvE fallback push, got %d", len(normPushes))
+	}
+	var pmNorm PushMatchingResult
+	if err := worldcore.UnmarshalProto(normPushes[0].body, &pmNorm); err != nil {
+		t.Fatalf("unmarshal Normal PushMatchingResult: %v", err)
+	}
+	if pmNorm.HasHumanOpponent || pmNorm.MatchType != 6 || pmNorm.AttackSide != 1 || pmNorm.MissionID != 3691 || pmNorm.OpponentFaction != 5 {
+		t.Fatalf("unexpected Normal PvE fallback: %+v", pmNorm)
 	}
 
 	// 4b. PvP pairing between gs1 and gs2 on Area 1.
 	var pvp1, pvp2 worldcore.ProtoWriter
 	pvp1.Varint(1, 1)
+	pvp1.Varint(2, 1)
+	pvp1.Varint(3, 1)
+	pvp1.Varint(4, 1)
+	pvp1.Varint(8, 1)
 	pvp2.Varint(1, 1)
+	pvp2.Varint(2, 1)
+	pvp2.Varint(3, 1)
+	pvp2.Varint(4, 1)
+	pvp2.Varint(8, 1)
 	_, _, _ = srv.dispatchRPC(gs1, GameMessage{MsgType: OpRegisterPrepare, Payload: []byte(pvp1)})
 	_, _, _ = srv.dispatchRPC(gs2, GameMessage{MsgType: OpRegisterPrepare, Payload: []byte(pvp2)})
 	srv.mu.Lock()
@@ -1183,6 +1220,17 @@ func TestVerdictWarMatchmakerTerritorySeasonAndSchemaFixes(t *testing.T) {
 	srv.mu.Unlock()
 	if len(pvpPushes) != 2 {
 		t.Fatalf("expected 2 PvP match pushes, got %d", len(pvpPushes))
+	}
+	var pmPvP0, pmPvP1 PushMatchingResult
+	if err := worldcore.UnmarshalProto(pvpPushes[0].body, &pmPvP0); err != nil {
+		t.Fatalf("unmarshal PvP[0]: %v", err)
+	}
+	if err := worldcore.UnmarshalProto(pvpPushes[1].body, &pmPvP1); err != nil {
+		t.Fatalf("unmarshal PvP[1]: %v", err)
+	}
+	if !pmPvP0.HasHumanOpponent || !pmPvP1.HasHumanOpponent || pmPvP0.MatchType != 1 || pmPvP1.MatchType != 1 ||
+		pmPvP0.AttackSide != 1 || pmPvP1.AttackSide != 2 || pmPvP0.MissionID != 3700 {
+		t.Fatalf("unexpected PvP pushes: %+v / %+v", pmPvP0, pmPvP1)
 	}
 
 	// 5. RegisterBattleResult defeat vs victory + 8-base territory progression & headlines.

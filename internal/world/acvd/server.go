@@ -1336,27 +1336,39 @@ func (s *Server) matchmakePreparesLocked(now time.Time) []queuedPush {
 			a.OpponentFactionID, b.OpponentFactionID = b.FactionID, a.FactionID
 			a.MissionID, b.MissionID = missionID, missionID
 
+			matchType := uint32(1)
+			if a.IsSpecial || b.IsSpecial {
+				matchType = 2
+			}
+			oppFacB := b.FactionID
+			if oppFacB < 1 || oppFacB > 3 {
+				oppFacB = 1
+			}
+			oppFacA := a.FactionID
+			if oppFacA < 1 || oppFacA > 3 {
+				oppFacA = 1
+			}
 			bodyA := marshalPB(PushMatchingResult{
 				MatchID:           a.PrepareID,
 				OpponentPrepareID: b.PrepareID,
 				IsHost:            true,
-				AreaID:            areaID,
+				MatchType:         matchType,
+				AttackSide:        1,
 				MissionID:         missionID,
 				OpponentTeamID:    b.TeamID,
-				OpponentFaction:   b.FactionID,
-				Handicap:          0,
-				IsPvEOrBoss:       false,
+				OpponentFaction:   oppFacB,
+				HasHumanOpponent:  true,
 			})
 			bodyB := marshalPB(PushMatchingResult{
 				MatchID:           b.PrepareID,
 				OpponentPrepareID: a.PrepareID,
 				IsHost:            false,
-				AreaID:            areaID,
+				MatchType:         matchType,
+				AttackSide:        2,
 				MissionID:         missionID,
 				OpponentTeamID:    a.TeamID,
-				OpponentFaction:   a.FactionID,
-				Handicap:          0,
-				IsPvEOrBoss:       false,
+				OpponentFaction:   oppFacA,
+				HasHumanOpponent:  true,
 			})
 			for _, pid := range s.sessionRecipientsLocked(a.HostID) {
 				pushes = append(pushes, queuedPush{playerID: pid, body: bodyA})
@@ -1379,13 +1391,20 @@ func (s *Server) matchmakePreparesLocked(now time.Time) []queuedPush {
 			areaID = 1
 		}
 		spec := areaSpecByID(areaID)
+		isBoss := a.IsSpecial || s.season.Phase == 2
 		missionID := a.MissionID
-		if missionID == 0 {
-			if a.IsSpecial || s.season.Phase == 2 {
+		if missionID < 3000 || missionID >= 4000 {
+			if isBoss {
 				missionID = spec.BossMission
 			} else {
 				missionID = spec.PreMission
 			}
+		}
+		matchType := uint32(6) // Normal Sortie Sub-Mission PvE (0x01DF53BC: has_opponent=0, auto-PreMission)
+		oppKind := uint32(5)   // AI / Sub-Mission Force (0xFAB in loc_00F38A20)
+		if isBoss {
+			matchType = 4 // Special / World Boss PvE (0x01DF53AC: has_opponent=0, explicit BossMission)
+			oppKind = 6   // Boss / Special Force (0xFAC in loc_00F38A20)
 		}
 		a.Dispatched = true
 		a.IsPvE = true
@@ -1394,12 +1413,12 @@ func (s *Server) matchmakePreparesLocked(now time.Time) []queuedPush {
 			MatchID:           a.PrepareID,
 			OpponentPrepareID: 0,
 			IsHost:            true,
-			AreaID:            areaID,
+			MatchType:         matchType,
+			AttackSide:        1,
 			MissionID:         missionID,
 			OpponentTeamID:    0,
-			OpponentFaction:   0,
-			Handicap:          0,
-			IsPvEOrBoss:       true,
+			OpponentFaction:   oppKind,
+			HasHumanOpponent:  false,
 		})
 		for _, pid := range s.sessionRecipientsLocked(a.HostID) {
 			pushes = append(pushes, queuedPush{playerID: pid, body: body})

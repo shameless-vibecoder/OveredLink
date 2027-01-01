@@ -312,16 +312,45 @@ func (s *Server) handleGetWorldLog() ([]byte, uint32, uint32) {
 
 func (s *Server) handleRegisterPrepare(gs *gameSession, payload []byte) ([]byte, uint32, uint32) {
 	fields, _ := worldcore.ParseProto(payload)
-	areaID, _ := firstFieldVarint(fields, 1)
+	_, hasF4 := firstFieldVarint(fields, 4)
+	f5, hasF5 := firstFieldVarint(fields, 5)
+	f8, hasF8 := firstFieldVarint(fields, 8)
+	sortieKind, _ := firstFieldVarint(fields, 3)
+
+	var areaID uint64
+	var missionID uint32
+	var isSpecial bool
+
+	if hasF4 || hasF8 {
+		// Retail BLUS31194 RequestRegisterPrepare (func_00F3B590 -> func_01856438, 14 fields):
+		//   F1=SeasonNum, F2=SeasonPhase, F3=SortieKind (1=Normal, 2=Special),
+		//   F4=TeamMode (1|5), F5=BossEventID, F6=Members, F7=Mercs, F8=AreaID (1..7).
+		if hasF8 && f8 >= 1 && f8 <= 7 {
+			areaID = f8
+		}
+		isSpecial = sortieKind == 2 || (hasF5 && f5 != 0)
+		if hasF5 && f5 >= 3000 && f5 < 4000 {
+			missionID = uint32(f5)
+		} else if hasF5 && f5 >= 1 && int(f5) <= len(DefaultSpecialBosses) {
+			bs := DefaultSpecialBosses[f5-1]
+			if areaID == 0 {
+				areaID = uint64(bs.AreaID)
+			}
+			missionID = bs.MissionID
+		}
+	} else {
+		// Compact synthetic test payload support (F1=AreaID, F2=MissionID>=3000, F3=1|2 Special).
+		areaID, _ = firstFieldVarint(fields, 1)
+		if f2, ok := firstFieldVarint(fields, 2); ok && f2 >= 3000 && f2 < 4000 {
+			missionID = uint32(f2)
+		}
+		isSpecial = sortieKind == 1 || sortieKind == 2
+		if f10, ok := firstFieldVarint(fields, 10); ok && f10 != 0 {
+			isSpecial = true
+		}
+	}
 	if areaID == 0 || areaID > 7 {
 		areaID = 1
-	}
-	missionID, _ := firstFieldVarint(fields, 2)
-	sortieKind, _ := firstFieldVarint(fields, 3)
-	// F10..F14 carry boolean mode flags (e.g. special sortie / boss / free).
-	isSpecial := sortieKind == 1
-	if f10, ok := firstFieldVarint(fields, 10); ok && f10 != 0 {
-		isSpecial = true
 	}
 
 	s.mu.Lock()

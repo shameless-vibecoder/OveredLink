@@ -489,17 +489,27 @@ type BattleRewardInfo struct {
 	RankDelta   uint32            `pb:"9"`
 }
 
-// PushMatchingResult matches BLUS31194 PushRequestMatchingResult (0x018CD78C, IsInit 0x1FF: all 9 required).
+// PushMatchingResult matches BLUS31194 PushRequestMatchingResult (0x018C6DF0 -> r4+0x690..0x6B8, IsInit 0x1FF: all 9 required).
+//   - pb:4 (+0x6A4) MatchType indexes 0x01DF538C:
+//       1..3 = Human PvP (table.second == 1 -> runs func_00F37200 30.0s opponent room-join wait)
+//       4    = Special / World Boss PvE (table.second == 0 -> immediate solo/team room via func_00F34DA4)
+//       5    = UNAC / AI Squad Interception PvE (table.second == 0)
+//       6    = Normal Sortie Sub-Mission PvE fallback (table.second == 0, client also auto-resolves area PreMission via func_00899498)
+//   - pb:5 (+0x6A8) AttackSide: 1 = Attacker, 2 = Defender
+//   - pb:6 (+0x6AC) MissionID: worldareabattlemapparam.bin ID (3100..3792)
+//   - pb:7 (+0x6B0) OpponentTeamID: opposing human TeamID (0 for Solo/PvE/Boss)
+//   - pb:8 (+0x6B4) OpponentFaction: 1..3 for PvP; 5 (AI Force 0xFAB) or 6 (Boss Force 0xFAC) for Solo/PvE
+//   - pb:9 (+0x6B8) HasHumanOpponent: true for PvP, false for Solo/PvE/Boss (selects loc_00F38A20 NPC briefing path)
 type PushMatchingResult struct {
 	MatchID           uint64 `pb:"1"`
 	OpponentPrepareID uint64 `pb:"2"`
 	IsHost            bool   `pb:"3"`
-	AreaID            uint32 `pb:"4"`
-	MissionID         uint32 `pb:"5"`
-	OpponentTeamID    uint32 `pb:"6"`
-	OpponentFaction   uint32 `pb:"7"`
-	Handicap          int32  `pb:"8"`
-	IsPvEOrBoss       bool   `pb:"9"`
+	MatchType         uint32 `pb:"4"`
+	AttackSide        uint32 `pb:"5"`
+	MissionID         uint32 `pb:"6"`
+	OpponentTeamID    uint32 `pb:"7"`
+	OpponentFaction   uint32 `pb:"8"`
+	HasHumanOpponent  bool   `pb:"9"`
 }
 
 // PushBattleResultFixed matches BLUS31194 PushRequestBattleResultFixed (0x018C6988, IsInit 0x1F: all 5 required).
