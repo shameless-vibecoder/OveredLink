@@ -717,16 +717,42 @@ func validPilotName(s string) bool {
 
 const (
 	DefaultClientReleaseAPI  = "https://api.github.com/repos/shameless-vibecoder/OveredV/releases/latest"
-	defaultClientReleaseTag  = "v0.9.13-beta"
+	defaultClientReleaseTag  = "v0.9.16-beta"
 	defaultClientReleaseURL  = "https://github.com/shameless-vibecoder/OveredV/releases/latest"
 	clientReleaseURLPrefix   = "https://github.com/shameless-vibecoder/OveredV/releases/tag/"
+	clientReleaseAssetPrefix = "https://github.com/shameless-vibecoder/OveredV/releases/download/"
 	clientReleaseCacheTTL    = 15 * time.Minute
 	clientReleaseRetryBackof = 2 * time.Minute
 )
 
 type clientReleaseInfo struct {
-	Tag string `json:"tag"`
-	URL string `json:"url"`
+	Tag           string `json:"tag"`
+	URL           string `json:"url"`
+	WinURL        string `json:"win_url,omitempty"`
+	WinSize       int64  `json:"win_size,omitempty"`
+	WinSHA256     string `json:"win_sha256,omitempty"`
+	LinuxURL      string `json:"linux_url,omitempty"`
+	LinuxSize     int64  `json:"linux_size,omitempty"`
+	LinuxSHA256   string `json:"linux_sha256,omitempty"`
+	SHA256SumsURL string `json:"sha256sums_url,omitempty"`
+}
+
+func parseGitHubSHA256Digest(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if !strings.HasPrefix(s, "sha256:") {
+		return ""
+	}
+	hexPart := s[len("sha256:"):]
+	if len(hexPart) != 64 {
+		return ""
+	}
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return hexPart
 }
 
 func validReleaseTag(tag string) bool {
@@ -786,6 +812,12 @@ func fetchClientReleaseFromAPI(endpoint string) (clientReleaseInfo, bool) {
 	var gh struct {
 		TagName string `json:"tag_name"`
 		HTMLURL string `json:"html_url"`
+		Assets  []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+			Size               int64  `json:"size"`
+			Digest             string `json:"digest"`
+		} `json:"assets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&gh); err != nil {
 		return clientReleaseInfo{}, false
@@ -799,7 +831,33 @@ func fetchClientReleaseFromAPI(endpoint string) (clientReleaseInfo, bool) {
 	if htmlURL != "" && htmlURL != expectedURL {
 		return clientReleaseInfo{}, false
 	}
-	return clientReleaseInfo{Tag: tag, URL: expectedURL}, true
+	info := clientReleaseInfo{Tag: tag, URL: expectedURL}
+	assetBase := clientReleaseAssetPrefix + tag + "/"
+	for _, a := range gh.Assets {
+		name := strings.TrimSpace(a.Name)
+		dl := strings.TrimSpace(a.BrowserDownloadURL)
+		if name == "" || dl != assetBase+name {
+			continue
+		}
+		var sz int64
+		if a.Size > 0 {
+			sz = a.Size
+		}
+		sha := parseGitHubSHA256Digest(a.Digest)
+		switch name {
+		case "OveredV-win64.zip":
+			info.WinURL = dl
+			info.WinSize = sz
+			info.WinSHA256 = sha
+		case "OveredV-x86_64.AppImage":
+			info.LinuxURL = dl
+			info.LinuxSize = sz
+			info.LinuxSHA256 = sha
+		case "SHA256SUMS.txt":
+			info.SHA256SumsURL = dl
+		}
+	}
+	return info, true
 }
 
 func (s *Server) snapshotClientRelease() clientReleaseInfo {
@@ -1223,7 +1281,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		jsonReply(w, r, hooks.TerritoriesFn())
 	})
-	mux.HandleFunc("/api/world/pubkey", func(w http.ResponseWriter, r *http.Request) {
+	servePubKey := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -1241,9 +1299,22 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-pem-file")
-		w.Header().Set("Content-Disposition", `inline; filename="publickey.pem"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="publickey.pem"`)
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(hooks.PubKeyPEM)
+	}
+	mux.HandleFunc("/api/world/pubkey", servePubKey)
+	mux.HandleFunc("/api/world/publickey.pem", servePubKey)
+	mux.HandleFunc("/api/acvd/world/publickey.pem", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("title") == "" {
+			q.Set("title", worldcore.TitleACVD)
+			r2 := r.Clone(r.Context())
+			r2.URL.RawQuery = q.Encode()
+			servePubKey(w, r2)
+			return
+		}
+		servePubKey(w, r)
 	})
 	mux.HandleFunc("/api/world/rpcs3-patch", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

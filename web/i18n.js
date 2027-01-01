@@ -23,6 +23,7 @@
     // Header & banners
     'header.aria': 'OveredLink 网络顶栏',
     'header.sub': '装甲核心 V 与裁决日',
+    'header.interopTag': 'OVEREDV × RPCS3 × 开放客户端',
     'motd.aria': '服务器公告',
     'motd.details': '查看详情',
     'motd.dismiss': '关闭',
@@ -68,8 +69,8 @@
     'map.inset.title': '都市 // ACV',
     'map.cityDrawer.title': '都市 // ACV 征服战',
     'map.blocksCount': '{claimed}/{total} 区块',
-    'map.legend.overed': 'Overed',
-    'map.legend.independent': 'Independent',
+    'map.legend.overed': 'Overed 账号',
+    'map.legend.independent': '独立模式',
     'map.legend.boss': 'Boss',
     'map.legend.sirius': '天狼星',
     'map.legend.venide': '威尼德',
@@ -226,7 +227,8 @@
     'lb.label.acvd2': 'ACVD · 硬核模式',
     'lb.label.acvd1': 'ACVD · AC5 总分',
     'lb.label.acv1': 'ACV · 驾驶员分数',
-    'lb.boardSuffix': ' · 榜单 {n}',
+    'lb.boardSuffix': '',
+    'lb.worldTopPreviewHd': '世界模式活跃驾驶员前 5',
     'lb.loadFailed': '无法加载分数，正在自动重试。',
     'lb.disabled': '本服务器已禁用排行榜。独立对战大厅不计排位。',
     'lb.empty': '{label} 暂无分数记录。',
@@ -239,7 +241,7 @@
 
     // Auth / Pilot card
     'auth.checking': '正在检查 Overed 账号…',
-    'auth.offline': '本服务器已关闭账号功能。请在 OveredV 中选择 Independent 加入自由对战。',
+    'auth.offline': '本服务器已关闭账号功能。请在 OveredV 中选择“独立模式”加入自由对战。',
     'auth.callsign': '呼号',
     'auth.password': '密码',
     'auth.code': '验证码',
@@ -339,16 +341,19 @@
     'conn.overedv.s1a': '安装 ',
     'conn.overedv.s1b': '。安装向导将校验你的 PS3 游戏镜像，并为 ',
     'conn.overedv.s1c': ' 安装官方更新。',
-    'conn.overedv.s2a': '在 Hub 中选择游戏。如需进入 ',
+    'conn.overedv.s2a': '在总枢纽选择游戏机库进入整备界面。如需进入 ',
     'conn.overedv.s2b': '，请使用你的 OveredLink 呼号登录。选择 ',
     'conn.overedv.playWorld': 'PLAY WORLD MODE',
+    'conn.overedv.playVerdict': 'PLAY VERDICT WAR',
     'conn.overedv.s2c': ' 体验 ',
     'conn.overedv.worldAcv': '“都市”与小队征服战',
     'conn.overedv.worldAcvd': '裁决战争与阵营前线',
     'conn.overedv.s2d': '，或选择 ',
+    'conn.overedv.freeBattle': 'FREE BATTLE',
     'conn.overedv.s2e': ' 创建/加入自定义房间。',
-    'conn.overedv.s3a': '游客游玩请选择 ',
-    'conn.overedv.s3b': '。自由对战使用独立的非排位大厅，无需登录。',
+    'conn.overedv.s3a': '免账号游玩请选择左侧 ',
+    'conn.overedv.indepLabel': 'INDEPENDENT（独立模式）',
+    'conn.overedv.s3b': ' 本地存档。自由对战使用隐藏 IP 的非排位大厅，无需登录。',
     'conn.overedv.autoNote': 'OveredV 会自动配置以下服务器地址，无需手动打补丁或替换密钥。',
     'conn.rpcs3.warnPrefix': 'ACV — ',
     'conn.rpcs3.warnTitle': '每个 OveredLink 账号仅限 1 份世界模式存档',
@@ -357,7 +362,7 @@
     'conn.rpcs3.warn3': ' 文件夹（需完整备份整个目录，例如 ',
     'conn.rpcs3.warn4': '）；跨电脑迁移时请复制整个文件夹，或为第二名驾驶员单独注册账号。',
     'conn.rpcs3.crossplayTitle': 'Overed 跨平台联机',
-    'conn.rpcs3.crossplayRest': ' 使用独立的 RPCN 服务器。Independent 大厅仅支持 OveredV 客户端。',
+    'conn.rpcs3.crossplayRest': ' 使用独立的 RPCN 服务器。“独立模式”大厅仅支持 OveredV 客户端。',
     'conn.rpcs3.s1a': '前往 ',
     'conn.rpcs3.s1Link': '驾驶员 ID',
     'conn.rpcs3.s1b': ' 注册账号。该 Overed 账号同时适用于两款游戏，且与公共 RPCN 相互独立。',
@@ -379,8 +384,9 @@
     'conn.rpcs3.tabAcv': 'ACV · 都市',
     'conn.rpcs3.tabAcvd': 'ACVD · 裁决战争',
     'conn.rpcs3.files1': '请使用已解包的游戏文件。在 ',
-    'conn.rpcs3.files2': ' 中导入所选游戏的 YML 文件，启用 OveredLink 补丁并保存。先备份 ',
-    'conn.rpcs3.files3': '，再替换为下方公钥。ACV 与 ACVD 需要使用各自的密钥与补丁。',
+    'conn.rpcs3.files2': ' 中导入当前所选游戏的 YML 文件，启用 OveredLink 补丁并保存。先备份 ',
+    'conn.rpcs3.files3': '，再替换为下方公钥。ACV 与 ACVD 必须使用各自的密钥与补丁。',
+    'conn.rpcs3.usOnlyWarn': '美版专用说明：世界模式 .YML 内存补丁仅适用于美版光盘（ACV BLUS30516 v01.03 / ACVD BLUS31194 v01.02）。欧版/日版/亚版在 RPCS3 中仍可正常使用自由对战跨端联机。',
     'conn.rpcs3.dlPatchAcv': 'ACV 补丁 .YML',
     'conn.rpcs3.dlKeyAcv': 'ACV 公钥',
     'conn.rpcs3.dlPatchAcvd': 'ACVD 补丁 .YML',
@@ -413,12 +419,19 @@
 
     // Download pane
     'dl.hd': 'OveredV 客户端',
+    'dl.maturityTag': 'ACV [BETA] · ACVD [ALPHA]',
     'dl.heroPrefix': '下载 OVEREDV',
+    'dl.directWin': '直接下载 WINDOWS (.ZIP)',
+    'dl.directLinux': '直接下载 LINUX (.APPIMAGE)',
+    'dl.copySha256': '复制 SHA-256',
+    'dl.shaSums': 'SHA256SUMS 校验表',
     'dl.github': '客户端 GITHUB',
     'dl.selfHost': '自建服务端',
     'dl.rpcs3Guide': 'RPCS3 · 游戏补丁与公钥 →',
+    'dl.modeOveredTitle': 'OVERED 战区账号',
+    'dl.modeIndepTitle': '独立模式 (INDEPENDENT)',
     'dl.modeOveredDesc': '登录即可使用 ACV 与 ACVD 的跨平台联机、好友与世界模式。',
-    'dl.modeIndepDesc': '无需账号，为 OveredV 玩家提供即时隐藏 IP 的自由对战大厅。',
+    'dl.modeIndepDesc': '无需账号，为 OveredV 玩家提供即时隐藏 IP 的自由对战与本地多存档。',
     'dl.reqTitle': '运行要求',
     'dl.req1a': '• 自备正版提取的 ',
     'dl.req1b': '（装甲核心 V 美版）和/或 ',
@@ -585,21 +598,44 @@
     },
 
     areas: {
-    'North Frontier': '北部前线',
-    'Far East': '远东',
-    'Middle East': '中东',
-    'South Frontier': '南部前线',
-    'Mid-Continent': '中陆地区',
-    'South Islands': '南部群岛',
-    'New Frontier': '新前线',
-    'Mining Sector': '采矿区',
-    'Huge Canyon': '大峡谷',
-    'Abandoned City': '废弃都市',
-    'Alpine Base': '高山基地',
-    'Executive Sector': '行政区',
-    'Abandoned Facility': '废弃设施',
-    'Marine Facility': '海上设施',
+      'North Frontier': '北部前线',
+      'Northern Frontier': '北部前线',
+      'Far East': '远东战线',
+      'Middle East': '中东战线',
+      'South Frontier': '南部前线',
+      'Southern Frontier': '南部前线',
+      'Mid-Continent': '中陆地区',
+      'South Islands': '南部群岛',
+      'New Frontier': '新前线',
+      'Far-off Lands': '远境之地',
+      'Frost': '北部冰原前线',
+      'Sand': '中东荒漠前线',
+      'Contaminated': '中陆污染区',
+      'Tundra': '南部苔原群岛',
+      'Border': '新前线边境',
+      'Mining Sector': '采矿区',
+      'Huge Canyon': '大峡谷',
+      'Abandoned City': '废弃都市',
+      'Alpine Base': '高山基地',
+      'Executive Sector': '行政区',
+      'Abandoned Facility': '废弃设施',
+      'Marine Facility': '海上设施',
       'Urban Area': '城区'
+    },
+
+    bosses: {
+      'Raijin': '雷神 (Raijin)',
+      'St. Elmo': '圣艾尔摩 (St. Elmo)',
+      'Type D No. 5': 'D型5号机 (Type D No. 5)',
+      'L.L.L.': 'L.L.L.',
+      'Exusia': '埃克苏西亚 (Exusia)',
+      'To-605A / S / D': 'To-605A / S / D',
+      'Spirit Class': '幽灵级要塞 (Spirit Class)',
+      'Grey Lotus': '灰莲 (Grey Lotus)',
+      'Scavenger': '拾荒者 (Scavenger)',
+      'Hunter': '猎人 (Hunter)',
+      'LiV': 'LiV',
+      'N-WGIX/v': '黑色闪光 (N-WGIX/v)'
     }
   };
 
@@ -657,6 +693,26 @@
     const loc = activeLocale();
     if (!name || !loc || !loc.areas) return name;
     return loc.areas[name] || name;
+  }
+
+  function translateBoss(name) {
+    const loc = activeLocale();
+    if (!name || !loc || !loc.bosses) return name;
+    return loc.bosses[name] || name;
+  }
+
+  function translateBlock(name) {
+    const loc = activeLocale();
+    if (!name || !loc || !loc.areas) return name;
+    const s = String(name).trim();
+    for (const [en, zh] of Object.entries(loc.areas)) {
+      if (s.startsWith(en + ' ')) {
+        return zh + s.slice(en.length);
+      }
+    }
+    const m = /^Block\s*#?(\d+.*)$/i.exec(s);
+    if (m) return `区块 #${m[1]}`;
+    return s;
   }
 
   function translateSeason(name) {
@@ -757,6 +813,8 @@
     translateServerText,
     translateFaction,
     translateArea,
+    translateBoss,
+    translateBlock,
     translateSeason,
     applyDom
   };

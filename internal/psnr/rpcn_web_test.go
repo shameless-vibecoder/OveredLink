@@ -1073,7 +1073,16 @@ func TestClientReleaseEndpoint(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
 	respStatus := http.StatusOK
-	respBody := `{"tag_name":"v0.2.8-beta","html_url":"https://github.com/shameless-vibecoder/OveredV/releases/tag/v0.2.8-beta"}`
+	respBody := `{
+		"tag_name":"v0.9.16-beta",
+		"html_url":"https://github.com/shameless-vibecoder/OveredV/releases/tag/v0.9.16-beta",
+		"assets":[
+			{"name":"OveredV-win64.zip","browser_download_url":"https://github.com/shameless-vibecoder/OveredV/releases/download/v0.9.16-beta/OveredV-win64.zip","size":34567890,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+			{"name":"OveredV-x86_64.AppImage","browser_download_url":"https://github.com/shameless-vibecoder/OveredV/releases/download/v0.9.16-beta/OveredV-x86_64.AppImage","size":29876543,"digest":"sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"},
+			{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/shameless-vibecoder/OveredV/releases/download/v0.9.16-beta/SHA256SUMS.txt","size":256},
+			{"name":"OveredV-win64.zip","browser_download_url":"https://evil.example/OveredV-win64.zip","size":999}
+		]
+	}`
 	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		calls++
@@ -1110,8 +1119,17 @@ func TestClientReleaseEndpoint(t *testing.T) {
 	}
 
 	got1 := fetch()
-	if got1.Tag != "v0.2.8-beta" || got1.URL != "https://github.com/shameless-vibecoder/OveredV/releases/tag/v0.2.8-beta" {
+	if got1.Tag != "v0.9.16-beta" || got1.URL != "https://github.com/shameless-vibecoder/OveredV/releases/tag/v0.9.16-beta" {
 		t.Fatalf("first fetch = %+v", got1)
+	}
+	if got1.WinURL != "https://github.com/shameless-vibecoder/OveredV/releases/download/v0.9.16-beta/OveredV-win64.zip" ||
+		got1.WinSize != 34567890 ||
+		got1.WinSHA256 != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ||
+		got1.LinuxURL != "https://github.com/shameless-vibecoder/OveredV/releases/download/v0.9.16-beta/OveredV-x86_64.AppImage" ||
+		got1.LinuxSize != 29876543 ||
+		got1.LinuxSHA256 != "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" ||
+		got1.SHA256SumsURL != "https://github.com/shameless-vibecoder/OveredV/releases/download/v0.9.16-beta/SHA256SUMS.txt" {
+		t.Fatalf("unexpected release assets parsed: %+v", got1)
 	}
 	// Second request hits 15-minute cache (still 1 upstream call).
 	got2 := fetch()

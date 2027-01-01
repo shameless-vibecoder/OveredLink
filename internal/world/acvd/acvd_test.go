@@ -1441,3 +1441,88 @@ func TestVerdictWarSeasonArchiveSpecialSortieRotationAndPrivacy(t *testing.T) {
 		t.Fatalf("archived TopPilots lost pre-reset seasonal stats: %+v", arc.TopPilots)
 	}
 }
+
+func TestStaleFrontNameCanonicalizationAndPilotCardContract(t *testing.T) {
+	dir := t.TempDir()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa key: %v", err)
+	}
+
+	srv, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             priv,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// Inject legacy pre-retail front names simulating an older state.json snapshot.
+	srv.mu.Lock()
+	legacyNames := map[uint32]string{
+		1: "Frost",
+		3: "Sand",
+		5: "Contaminated",
+		6: "Tundra",
+		7: "Border",
+	}
+	for id, bad := range legacyNames {
+		if a, ok := srv.areas[id]; ok {
+			a.Code = "OLD-" + bad
+			a.Name = bad
+		}
+	}
+	srv.teams[42] = &TeamRecord{TeamID: 42, Name: "TestSquad", Tag: "TSQ", FactionID: FactionSirius}
+	srv.players["acepilot"] = &PlayerRecord{
+		PlayerID:     7,
+		OnlineID:     "AcePilot",
+		PilotName:    "MAGNOLIA",
+		FactionID:    FactionSirius,
+		TeamID:       42,
+		Wins:         9,
+		BossDefeats:  3,
+		LastSeenUnix: 1700000000,
+	}
+	srv.markDirtyLocked()
+	srv.mu.Unlock()
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	srv2, err := New(Config{
+		GateAddr:               "127.0.0.1:0",
+		GameAddr:               "127.0.0.1:0",
+		AdvertiseIPv4:          "127.0.0.1",
+		PrivateKey:             priv,
+		DataDir:                dir,
+		AllowUnverifiedTickets: true,
+	})
+	if err != nil {
+		t.Fatalf("reload New: %v", err)
+	}
+	defer srv2.Close()
+
+	terr := srv2.TerritoriesSnapshot()
+	if len(terr.Areas) != len(DefaultVerdictAreas) {
+		t.Fatalf("areas len = %d, want %d", len(terr.Areas), len(DefaultVerdictAreas))
+	}
+	for i, spec := range DefaultVerdictAreas {
+		got := terr.Areas[i]
+		if got.Code != spec.Code || got.Name != spec.Name {
+			t.Fatalf("area %d not canonicalized: got (%q, %q), want (%q, %q)",
+				spec.ID, got.Code, got.Name, spec.Code, spec.Name)
+		}
+	}
+
+	foundCard, ok := srv2.LookupPilotCard("AcePilot").(map[string]any)
+	if !ok || foundCard["found"] != true || foundCard["team_name"] != "TestSquad" || foundCard["team_tag"] != "TSQ" || foundCard["online"] != false {
+		t.Fatalf("unexpected found pilot card: %#v", foundCard)
+	}
+	missingCard, ok := srv2.LookupPilotCard("UnknownRaven").(map[string]any)
+	if !ok || missingCard["found"] != false || missingCard["title"] != worldcore.TitleACVD || missingCard["pilot"] != "UnknownRaven" {
+		t.Fatalf("unexpected missing pilot card: %#v", missingCard)
+	}
+}

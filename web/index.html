@@ -4,30 +4,34 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="description" content="OVERED.LINK — Dedicated Armored Core V and Verdict Day multiplayer network. Crossplay OveredV &amp; RPCS3, persistent World Mode, and zero-account Independent lobbies.">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23080d12'/%3E%3Cpath d='M12 12 L32 54 L52 12' fill='none' stroke='%23ff8a2a' stroke-width='7' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230b0d10'/%3E%3Cpath d='M12 12 L32 54 L52 12' fill='none' stroke='%23e2582e' stroke-width='7' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E">
 <title>OVERED.LINK // ARMORED CORE V &amp; VERDICT DAY NETWORK</title>
 <style>
   :root{
-    --bg:#06090d;
-    --bg-deep:#04070a;
-    --panel:#0a1016;
-    --panel-2:#0f1720;
-    --bevel-top:#131d27;
-    --bevel-bot:#080e14;
-    --tab-off:#070c11;
-    --line:#243542;
-    --line-hi:#3e596e;
-    --line-sub:#16232e;
-    --spec:rgba(165,212,240,.08);
-    --fg:#e6eff4;
-    --muted:#acc1d1;
-    --dim:#92aabb;
-    --or:#ff8a2a;
-    --or-hi:#ffa657;
-    --or-deep:#b84c0c;
-    --or-bg:rgba(255,138,42,.13);
-    --cy:#54d4f7;
-    --cy-bg:rgba(84,212,247,.10);
+    /* Unified V+VD "ACSIS Tactical MFD" Palette */
+    --bg:#0b0c0e;
+    --bg-deep:#050709;
+    --chassis-top:#1a1c20;
+    --chassis-bot:#0c0e11;
+    --panel:#0b1218;
+    --panel-2:#101b24;
+    --bevel-top:#192632;
+    --bevel-bot:#070c11;
+    --tab-off:#070b0f;
+    --line:#273a48;
+    --line-hi:#47687f;
+    --line-sub:#182733;
+    --spec:rgba(182,226,248,.10);
+    --fg:#edf4f8;
+    --muted:#b8ccd9;
+    --dim:#9ab2c2;
+    --or:#e2582e;
+    --or-hi:#f67d53;
+    --or-deep:#9a3112;
+    --or-bg:rgba(226,88,46,.15);
+    --cy:#32dec8;
+    --cy-bg:rgba(50,222,200,.11);
+    --amber:#d89a2b;
     --ok:#4cd97b;
     --err:#ff5c57;
     --mono:"JetBrains Mono","Fira Code",ui-monospace,SFMono-Regular,Menlo,Consolas,"Microsoft YaHei UI","PingFang SC","Noto Sans SC",monospace;
@@ -38,9 +42,10 @@
   body{
     min-height:100vh;
     background:
-      linear-gradient(90deg,#192a3528 1px,transparent 1px) center / 56px 56px,
-      linear-gradient(#192a3528 1px,transparent 1px) center / 56px 56px,
-      radial-gradient(ellipse 90% 65% at 50% 0%,#182a39,transparent 80%),
+      repeating-linear-gradient(0deg,rgba(4,7,10,.28) 0 1px,transparent 1px 4px),
+      linear-gradient(90deg,rgba(36,58,74,.14) 1px,transparent 1px) center / 32px 32px,
+      linear-gradient(rgba(36,58,74,.14) 1px,transparent 1px) center / 32px 32px,
+      radial-gradient(ellipse 92% 60% at 50% 0%,#1a222a,transparent 78%),
       var(--bg);
     color:var(--fg);
     font:14px/1.45 var(--sans);
@@ -53,31 +58,57 @@
   button,input{font:inherit;color:inherit}
   :focus-visible{outline:2px solid var(--cy);outline-offset:2px}
 
-  /* Main centered console shell */
+  /* Bolted V+VD Carbon-Gunmetal Outer MFD Chassis */
   .shell{
+    position:relative;
     width:100%;
-    max-width:1300px;
-    margin:auto;
-    padding:16px 24px 16px;
+    max-width:1324px;
+    margin:12px auto;
+    padding:18px 24px 16px;
     display:flex;
     flex-direction:column;
-    gap:14px;
+    gap:13px;
+    background:linear-gradient(180deg,var(--chassis-top) 0%,#121417 48%,#0e1013 52%,var(--chassis-bot) 100%);
+    border:1.5px solid #2e333a;
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.07),
+      inset 0 0 0 4px #090b0d,
+      0 18px 46px rgba(0,0,0,.72);
   }
+  .shell::before,.shell::after{
+    position:absolute;
+    top:6px;
+    font:700 9px/1 var(--mono);
+    letter-spacing:.14em;
+    color:rgba(166,182,196,.34);
+    pointer-events:none;
+  }
+  .shell::before{content:"⬡  ACSIS // 3R";left:12px}
+  .shell::after{content:"MFD-5A  ⬡";right:12px}
 
-  /* Slim ACV Industrial Top Brand Bezel */
+  /* Recessed Top Trench Brand Bezel */
   .brand-bar{
+    position:relative;
     display:flex;
     align-items:center;
     justify-content:space-between;
     gap:12px;
     flex-wrap:wrap;
-    padding:11px 14px;
-    border:1px solid var(--line);
-    background:linear-gradient(180deg,#121c26 0%,#0b1219 52%,#080d13 53%,#0a1016 100%);
-    box-shadow:inset 0 1px 0 var(--spec);
+    margin-top:4px;
+    padding:10px 14px;
+    border:1.5px solid #283642;
+    background:linear-gradient(180deg,#06090c 0%,#040608 50%,#070b10 100%);
+    box-shadow:inset 0 2px 5px rgba(0,0,0,.75),0 1px 0 rgba(255,255,255,.05);
     font:11px/1 var(--mono);
     letter-spacing:.11em;
     text-transform:uppercase;
+  }
+  .brand-bar::before{
+    content:"";
+    position:absolute;
+    left:0;top:0;bottom:0;
+    width:4px;
+    background:var(--or);
   }
   .brand-left{
     display:inline-flex;
@@ -206,7 +237,7 @@
     display:flex;
     flex-direction:column;
     min-width:0;
-    height:clamp(536px,calc(100vh - 224px),638px);
+    height:clamp(560px,calc(100vh - 208px),760px);
   }
 
   /* Folder Tab Strip */
@@ -228,13 +259,14 @@
   .ftab{
     appearance:none;
     position:relative;
-    height:39px;
+    height:40px;
     padding:0 10px;
-    background:linear-gradient(180deg,#0c131a 0%,#070c11 100%);
+    background:linear-gradient(180deg,#121c26 0%,#0b1219 48%,#070c11 52%,#091017 100%);
     border:1.5px solid var(--line);
     border-bottom:1.5px solid var(--line);
+    clip-path:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,0 100%);
     color:var(--muted);
-    font:600 11px/1 var(--mono);
+    font:700 11px/1 var(--mono);
     letter-spacing:.11em;
     text-transform:uppercase;
     cursor:pointer;
@@ -285,14 +317,21 @@
   .ftab.active .ftab-badge{color:var(--or)}
   .ftab.active.cy-accent .ftab-badge{color:var(--cy)}
 
-  /* Panel Body Box */
+  /* Panel Body Box — Recessed Phosphor-Slate CRT Cavity */
   .folder-body{
     flex:1;
     min-height:0;
     position:relative;
-    background:linear-gradient(180deg,#0d151d 0%,var(--panel) 18%,#080d13 100%);
+    background:
+      repeating-linear-gradient(0deg,rgba(4,8,12,.22) 0 1px,transparent 1px 4px),
+      linear-gradient(90deg,rgba(48,88,112,.09) 1px,transparent 1px) 0 0 / 32px 32px,
+      linear-gradient(rgba(48,88,112,.09) 1px,transparent 1px) 0 0 / 32px 32px,
+      linear-gradient(180deg,#0e1720 0%,var(--panel) 22%,#060b10 100%);
     border:1.5px solid var(--line-hi);
-    box-shadow:inset 0 1px 0 var(--spec),0 8px 24px rgba(0,0,0,.35);
+    box-shadow:
+      inset 0 0 0 1px rgba(10,18,24,.9),
+      inset 0 1px 0 var(--spec),
+      0 8px 24px rgba(0,0,0,.45);
     display:flex;
     flex-direction:column;
     overflow:hidden;
@@ -545,7 +584,7 @@
     display:inline-block;
     width:7px;
     height:7px;
-    border-radius:50%;
+    border-radius:0;
     margin-right:5px;
     vertical-align:middle;
   }
@@ -564,8 +603,11 @@
     flex-direction:column;
     gap:12px;
     scrollbar-width:thin;
-    scrollbar-color:#243542 transparent;
+    scrollbar-color:#47687f #060a0e;
   }
+  .pane-scroll::-webkit-scrollbar,.pilot-pane::-webkit-scrollbar{width:7px;height:7px}
+  .pane-scroll::-webkit-scrollbar-track,.pilot-pane::-webkit-scrollbar-track{background:#060a0e}
+  .pane-scroll::-webkit-scrollbar-thumb,.pilot-pane::-webkit-scrollbar-thumb{background:#38566b;border:1px solid #537a94}
   .pane-scroll>*{flex-shrink:0}
   .war-tabs .mini-tab{font-size:15px;text-align:left;padding:12px 14px}
   .war-tabs span{font-size:12px;letter-spacing:.04em;color:var(--fg);margin-left:10px}
@@ -598,10 +640,14 @@
     gap:8px;
   }
   .sector-card{
+    position:relative;
     padding:9px 10px;
-    border:1px solid var(--line-sub);
-    background:linear-gradient(180deg,#0c141c 0%,#070c12 100%);
-    box-shadow:inset 0 1px 0 rgba(165,212,240,.05);
+    border:1px solid #243847;
+    background:
+      linear-gradient(90deg,var(--cy) 0 5px,transparent 5px calc(100% - 5px),var(--cy) calc(100% - 5px)) 0 0 / 100% 1px no-repeat,
+      linear-gradient(90deg,var(--cy) 0 5px,transparent 5px calc(100% - 5px),var(--cy) calc(100% - 5px)) 0 100% / 100% 1px no-repeat,
+      linear-gradient(180deg,#0e1822 0%,#080e15 100%);
+    box-shadow:inset 0 1px 0 rgba(165,212,240,.06);
     display:flex;
     flex-direction:column;
     gap:4px;
@@ -662,9 +708,13 @@
   .archive-details summary{cursor:pointer;color:var(--cy);font-size:10px;margin-top:2px}
   .archive-sublist{margin-top:4px;display:flex;flex-direction:column;gap:2px}
   .w-box{
-    padding:9px 11px;
-    border:1px solid var(--line-sub);
-    background:var(--bg-deep);
+    position:relative;
+    padding:10px 11px;
+    border:1px solid #223645;
+    background:
+      linear-gradient(90deg,var(--or) 0 6px,transparent 6px calc(100% - 6px),var(--or) calc(100% - 6px)) 0 0 / 100% 1px no-repeat,
+      linear-gradient(90deg,var(--cy) 0 6px,transparent 6px calc(100% - 6px),var(--cy) calc(100% - 6px)) 0 100% / 100% 1px no-repeat,
+      linear-gradient(180deg,#0a1219 0%,#060a0f 100%);
     display:flex;
     flex-direction:column;
     gap:6px;
@@ -674,6 +724,8 @@
     letter-spacing:.12em;
     color:var(--muted);
     text-transform:uppercase;
+    padding-bottom:5px;
+    border-bottom:1px solid var(--line-sub);
   }
   .boss-row{
     display:flex;
@@ -686,7 +738,7 @@
     min-width:0;
   }
   .boss-row:first-child{border-top:none;padding-top:0}
-  .boss-name{color:var(--fg);font-weight:600;overflow-wrap:anywhere;min-width:0}
+  .boss-name{color:var(--fg);font-weight:600;overflow-wrap:break-word;word-break:normal;min-width:0}
   .boss-name.upcoming{color:var(--dim);font-weight:400}
   .boss-time{color:var(--muted);font-size:10.5px;text-align:right;max-width:48%;flex-shrink:0}
   .boss-surge-hdr{
@@ -803,7 +855,7 @@
     overflow:visible;
   }
   .inline-link{border:0;background:none;cursor:pointer;color:var(--cy);text-decoration:underline}
-  .pane-scroll{overflow-wrap:anywhere}
+  .pane-scroll{overflow-wrap:break-word}
 
   /* Wireframe Horizontal [ LABEL ] [ INPUT ] Rows */
   .auth-subpane{display:none;flex-direction:column;gap:12px}
@@ -875,11 +927,12 @@
     margin-top:8px;
   }
   .btn-wf{
-    height:38px;
+    height:40px;
     padding:0 12px;
     border:1.5px solid var(--line-hi);
-    background:linear-gradient(180deg,#15202b 0%,#0b1218 52%,#080d13 53%,#0d151e 100%);
-    box-shadow:inset 0 1px 0 var(--spec);
+    background:linear-gradient(180deg,#1a2734 0%,#0e161e 48%,#090f15 52%,#101923 100%);
+    box-shadow:inset 0 1px 0 rgba(205,235,255,.14),inset 0 0 0 1px rgba(6,11,16,.75);
+    clip-path:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,0 100%);
     color:var(--fg);
     font:700 11.5px/1 var(--mono);
     letter-spacing:.11em;
@@ -890,15 +943,15 @@
     justify-content:center;
     transition:background .14s,border-color .14s,color .14s;
   }
-  .btn-wf:hover{background:linear-gradient(180deg,#1b2a38 0%,#101a24 100%);border-color:var(--cy)}
+  .btn-wf:hover{background:linear-gradient(180deg,#223446 0%,#121d28 48%,#0d151e 52%,#162432 100%);border-color:var(--cy);color:#fff}
   .btn-wf.primary{
     border-color:var(--or);
-    background:linear-gradient(180deg,#c85814 0%,#9e420c 52%,#853508 53%,#9c410c 100%);
-    box-shadow:inset 0 1px 0 rgba(255,220,185,.35);
-    color:#fff7ef;
+    background:linear-gradient(180deg,#d8562b 0%,#ab3b18 48%,#8c2c0e 52%,#a83a17 100%);
+    box-shadow:inset 0 1px 0 rgba(255,222,196,.38),inset 0 0 0 1px rgba(24,8,4,.55);
+    color:#fff8f2;
   }
   .btn-wf.primary:hover{
-    background:linear-gradient(180deg,#e0691e 0%,#b84d0e 52%,#9e400a 53%,#b84d0e 100%);
+    background:linear-gradient(180deg,#ec6538 0%,#c2451e 48%,#a13412 52%,#c0441d 100%);
     border-color:var(--or-hi);
     color:#ffffff;
   }
@@ -1127,7 +1180,7 @@
     flex-shrink:0;
   }
   .addr-tag.cy{color:var(--cy)}
-  .addr-row code{color:var(--fg);font:11px var(--mono);overflow-wrap:anywhere}
+  .addr-row code{color:var(--fg);font:11px var(--mono);word-break:keep-all;overflow-wrap:anywhere}
   .copy-btn{
     padding:3px 7px;
     border:1px solid var(--line);
@@ -1173,18 +1226,23 @@
     display:flex;
     align-items:center;
     justify-content:center;
-    height:42px;
+    gap:6px;
+    height:44px;
     border:1.5px solid var(--or);
-    background:linear-gradient(180deg,#c85814 0%,#9e420c 52%,#853508 53%,#9c410c 100%);
-    box-shadow:inset 0 1px 0 rgba(255,220,185,.35);
-    color:#fff7ef;
+    background:linear-gradient(180deg,#d8562b 0%,#ab3b18 48%,#8c2c0e 52%,#a83a17 100%);
+    box-shadow:inset 0 1px 0 rgba(255,222,196,.38),inset 0 0 0 1px rgba(24,8,4,.55);
+    clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,0 100%);
+    color:#fff8f2;
     font:700 11.5px/1 var(--mono);
     letter-spacing:.11em;
     text-transform:uppercase;
     text-decoration:none;
     transition:background .14s,border-color .14s,color .14s;
   }
-  .dl-hero:hover{background:linear-gradient(180deg,#e0691e 0%,#b84d0e 52%,#9e400a 53%,#b84d0e 100%);border-color:var(--or-hi);color:#ffffff;text-decoration:none}
+  .dl-hero:hover{background:linear-gradient(180deg,#ec6538 0%,#c2451e 48%,#a13412 52%,#c0441d 100%);border-color:var(--or-hi);color:#ffffff;text-decoration:none}
+  .dl-assets{display:flex;flex-wrap:wrap;gap:6px}
+  .dl-assets .btn-sm{flex:1 1 auto;min-height:34px}
+  .dl-assets .btn-sm.primary-os{border-color:var(--or);color:var(--or-hi);background:var(--or-bg)}
   .dl-links{
     display:grid;
     grid-template-columns:1fr 1fr;
@@ -1276,11 +1334,15 @@
   }
   .status-box{
     appearance:none;
+    position:relative;
     min-width:0;
     padding:12px 15px;
-    background:linear-gradient(180deg,#121c26 0%,#0a1016 52%,#080d12 53%,#0b1218 100%);
+    background:
+      linear-gradient(90deg,var(--line-hi) 0 6px,transparent 6px calc(100% - 6px),var(--line-hi) calc(100% - 6px)) 0 0 / 100% 1px no-repeat,
+      linear-gradient(180deg,#14202b 0%,#0b1219 48%,#080d12 52%,#0c141c 100%);
     box-shadow:inset 0 1px 0 var(--spec);
     border:1.5px solid var(--line);
+    clip-path:polygon(0 0,calc(100% - 9px) 0,100% 9px,100% 100%,0 100%);
     text-align:left;
     cursor:pointer;
     display:flex;
@@ -1332,12 +1394,13 @@
   .sb-val.cy{color:var(--cy)}
   .sb-val.dim{color:var(--dim)}
 
-  /* Shared Status Dots, Messages & Quiet text */
+  /* Shared Square Military Status Pips (Zero Circular LEDs), Messages & Quiet text */
   .dot{
     width:7px;
     height:7px;
-    border-radius:50%;
+    border-radius:0;
     background:var(--dim);
+    border:1px solid rgba(255,255,255,.22);
     display:inline-block;
     flex-shrink:0;
   }
@@ -1586,23 +1649,27 @@
     .map-hud-top{padding:5px}
   }
   @media (max-width:540px){
-    .shell{padding:10px;gap:10px}
-    .brand-bar{padding:10px;gap:8px}
-    .brand-meta{font-size:9px;letter-spacing:.04em}
+    .shell{margin:0;border-width:0;padding:10px;gap:10px}
+    .shell::before,.shell::after{display:none}
+    .brand-bar{margin-top:0;padding:10px;gap:8px}
+    .brand-meta{font-size:9.5px;letter-spacing:.04em}
     .brand-meta>span:last-child{display:none}
     .brand-title{font-size:14px}
     .brand-mark{width:21px}
+    .lang-btn{min-height:36px;padding:6px 10px}
     .folder-tabs.left-tabs{grid-template-columns:.8fr 1fr 1.35fr}
-    .folder-tabs.left-tabs .ftab,.folder-tabs.right-tabs .ftab{padding:0 3px;font-size:10px;letter-spacing:.04em;gap:4px}
-    #ltab-lobbies{white-space:normal;line-height:1.3}
+    .folder-tabs.left-tabs .ftab,.folder-tabs.right-tabs .ftab{min-height:42px;padding:0 4px;font-size:10px;letter-spacing:.04em;gap:4px}
+    #ltab-lobbies{white-space:normal;line-height:1.25}
     .wf-row{grid-template-columns:78px minmax(0,1fr)}
-    .wf-inp{font-size:16px}
+    .wf-inp{font-size:16px;min-height:42px}
+    .btn-wf,.mini-tab,.copy-btn,.btn-sm{min-height:40px}
     .mobile-city-drawer{display:block}
-    .mobile-city-drawer summary{padding:12px;letter-spacing:.04em}
+    .mobile-city-drawer summary{min-height:44px;padding:12px;letter-spacing:.04em}
+    .mobile-city-btn{min-height:44px}
     .mobile-city-btn span{display:block;color:#ffd24d}
     .layer-btn[data-layer="city"]{display:none}
     .radar-tools{padding:6px;gap:4px}
-    .layer-btn{padding:9px 6px;font-size:9px}
+    .layer-btn{min-height:38px;padding:8px 7px;font-size:9.5px}
     .map-hud-top{padding:4px;border:0;font-size:9px;gap:4px}
     .legend{display:grid;grid-template-columns:auto auto auto auto;justify-content:space-between;font-size:10px;gap:9px 4px}
     .map-hud-bot{padding:9px}
@@ -1624,8 +1691,8 @@
     .legend{font-size:9px}
     .btn-wf{padding:0 5px;font-size:10px}
     .pilot-pane{padding:11px}
-    .wf-inp{font-size:14px}
-    .folder-tabs.right-tabs .ftab{font-size:9px}
+    .wf-inp{font-size:16px}
+    .folder-tabs.right-tabs .ftab{font-size:9.5px}
     .net-guide small{margin-left:2px}
     .mobile-city-drawer summary{font-size:10px;padding:12px 8px}
     .war-tabs .mini-tab{padding:10px}
@@ -1639,7 +1706,7 @@
   <header class="brand-bar" aria-label="OveredLink Network Header" data-i18n-aria="header.aria">
     <div class="brand-left">
       <svg class="brand-mark" viewBox="0 0 28 24" aria-hidden="true">
-        <path d="M3 2 L14 22 L25 2" fill="none" stroke="#ff8a2a" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter"/>
+        <path d="M3 2 L14 22 L25 2" fill="none" stroke="#e2582e" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter"/>
       </svg>
       <span class="brand-title">OVERED.LINK</span>
       <span class="brand-sub"><em>//</em><span data-i18n="header.sub">ARMORED CORE V &amp; VERDICT DAY</span></span>
@@ -1647,7 +1714,7 @@
     <div class="brand-meta">
       <button id="btn-lang-toggle" class="brand-pill lang-btn" type="button" aria-label="Switch language">中文</button>
       <span class="brand-pill">ACV 01.03 · ACVD 01.02</span>
-      <span>OVEREDV × RPCS3 × OPEN CLIENTS</span>
+      <span data-i18n="header.interopTag">OVEREDV × RPCS3 × OPEN CLIENTS</span>
     </div>
   </header>
 
@@ -1700,9 +1767,9 @@
           <div class="radar-tools">
             <div class="map-layers" role="group" aria-label="Map layer toggles" data-i18n-aria="map.layers.aria">
               <button type="button" class="layer-btn active" data-layer="pilots" aria-pressed="true" data-i18n="map.layer.pilots">PILOTS</button>
-              <button type="button" class="layer-btn active" data-layer="fronts" aria-pressed="true" data-i18n="map.layer.fronts">ACVD FRONTS</button>
+              <button type="button" class="layer-btn" data-layer="fronts" aria-pressed="false" data-i18n="map.layer.fronts">ACVD FRONTS</button>
               <button type="button" class="layer-btn active" data-layer="bosses" aria-pressed="true" data-i18n="map.layer.bosses">BOSSES</button>
-              <button type="button" class="layer-btn active" data-layer="city" aria-pressed="true" data-i18n="map.layer.city">ACV CITY</button>
+              <button type="button" class="layer-btn" data-layer="city" aria-pressed="false" data-i18n="map.layer.city">ACV CITY</button>
             </div>
             <div class="map-hud-top">
               <span id="dot" class="dot"></span>
@@ -1711,7 +1778,7 @@
             </div>
           </div>
           <div class="map-stage" id="map-stage">
-            <canvas id="map" width="1280" height="640" aria-label="Pilot locations, ACVD Verdict War fronts and ACV City sectors. Select a marker for details." data-i18n-aria="map.canvas.aria"></canvas>
+            <canvas id="map" width="1280" height="640" tabindex="0" aria-label="Pilot locations, ACVD Verdict War fronts and ACV City sectors. Use arrow keys or click a marker for details." data-i18n-aria="map.canvas.aria"></canvas>
             <div class="map-hint" data-i18n="map.hint">SELECT MARKER FOR DETAILS</div>
             <div id="map-tooltip" class="map-tooltip" role="dialog" aria-hidden="true"></div>
           </div>
@@ -1862,9 +1929,9 @@
               <form id="pane-login" class="auth-subpane active" autocomplete="on">
                 <div class="crest-wrap" aria-label="OVERED V">
                   <svg class="crest-svg" viewBox="0 0 180 116" role="img" aria-label="OVERED V crest">
-                    <path d="M44 10 L90 104 L136 10" fill="none" stroke="#ff8a2a" stroke-width="4.5" stroke-linecap="square" stroke-linejoin="miter"/>
-                    <path d="M51 10 L90 90 L129 10" fill="none" stroke="rgba(255,138,42,0.22)" stroke-width="1.5"/>
-                    <rect x="24" y="44" width="132" height="28" fill="#0a1016" fill-opacity="0.96"/>
+                    <path d="M44 10 L90 104 L136 10" fill="none" stroke="#e2582e" stroke-width="4.5" stroke-linecap="square" stroke-linejoin="miter"/>
+                    <path d="M51 10 L90 90 L129 10" fill="none" stroke="rgba(226,88,46,0.28)" stroke-width="1.5"/>
+                    <rect x="24" y="44" width="132" height="28" fill="#0b1218" fill-opacity="0.96"/>
                     <text x="90" y="67" text-anchor="middle" fill="#eef5f9" font-family="'JetBrains Mono',ui-monospace,monospace" font-size="25" font-weight="700" letter-spacing="6">OVERED</text>
                   </svg>
                 </div>
@@ -1913,7 +1980,7 @@
                 <div class="wf-row">
                   <label class="wf-lbl" for="rg-user" data-i18n="auth.callsign">callsign</label>
                   <div class="wf-inp-wrap">
-                    <input id="rg-user" class="wf-inp" name="username" autocomplete="username" minlength="3" maxlength="16" pattern="[A-Za-z][A-Za-z0-9_-]{2,15}" required placeholder="Raven_01">
+                    <input id="rg-user" class="wf-inp" name="username" autocomplete="username" minlength="3" maxlength="16" pattern="[A-Za-z][A-Za-z0-9_\-]{2,15}" required placeholder="Raven_01">
                   </div>
                 </div>
 
@@ -2042,8 +2109,8 @@
             <div id="conn-overedv" class="connect-pane active">
               <ol class="step-list">
                 <li><span data-i18n="conn.overedv.s1a">Install </span><button class="inline-link" type="button" data-go="download">OveredV</button><span data-i18n="conn.overedv.s1b">. The setup wizard checks your PS3 dump and installs the update for </span><b data-game="acv" data-i18n="conn.game.acvFull">Armored Core V (BLUS30516)</b><b data-game="acvd" data-i18n="conn.game.acvdFull">Verdict Day (BLUS31194)</b><span data-i18n="conn.overedv.s1c">.</span></li>
-                <li><span data-i18n="conn.overedv.s2a">Choose the game in the Hub. For </span><b>Overed</b><span data-i18n="conn.overedv.s2b">, sign in with your OveredLink callsign. Choose </span><b data-i18n="conn.overedv.playWorld">PLAY WORLD MODE</b><span data-i18n="conn.overedv.s2c"> for </span><b data-game="acv" data-i18n="conn.overedv.worldAcv">The City and team Conquest</b><b data-game="acvd" data-i18n="conn.overedv.worldAcvd">Verdict War and faction fronts</b><span data-i18n="conn.overedv.s2d"> or </span><b>FREE BATTLE / CO-OP (OVERED)</b><span data-i18n="conn.overedv.s2e"> for custom rooms.</span></li>
-                <li id="indep-step"><span data-i18n="conn.overedv.s3a">For guest play, choose </span><b>INDEPENDENT</b><span data-i18n="conn.overedv.s3b">. Free Battle uses separate, unranked lobbies. No sign-in required.</span></li>
+                <li><span data-i18n="conn.overedv.s2a">Select a title Hangar Bay in the Hub to enter the Workshop. For </span><b>Overed</b><span data-i18n="conn.overedv.s2b">, sign in with your OveredLink callsign. Choose </span><b data-game="acv" data-i18n="conn.overedv.playWorld">PLAY WORLD MODE</b><b data-game="acvd" data-i18n="conn.overedv.playVerdict">PLAY VERDICT WAR</b><span data-i18n="conn.overedv.s2c"> for </span><b data-game="acv" data-i18n="conn.overedv.worldAcv">The City and team Conquest</b><b data-game="acvd" data-i18n="conn.overedv.worldAcvd">Verdict War and faction fronts</b><span data-i18n="conn.overedv.s2d">, or </span><b data-i18n="conn.overedv.freeBattle">FREE BATTLE</b><span data-i18n="conn.overedv.s2e"> for custom rooms.</span></li>
+                <li id="indep-step"><span data-i18n="conn.overedv.s3a">For zero-account play, select any local save under </span><b data-i18n="conn.overedv.indepLabel">INDEPENDENT</b><span data-i18n="conn.overedv.s3b">. Free Battle uses IP-masked unranked lobbies with no sign-in required.</span></li>
               </ol>
               <div class="quiet" data-i18n="conn.overedv.autoNote">OveredV configures these servers automatically. No manual patches or keys required.</div>
 
@@ -2081,12 +2148,9 @@
               </ol>
               <div class="rpcn-note" data-i18n="conn.rpcs3.p2p">RPCS3 uses direct P2P UDP 3658. If matches fail, check UPnP or port forwarding. Double NAT or carrier-grade NAT may prevent direct connections. OveredV supports relay play.</div>
               <div id="setup-files" class="setup-files">
-                <h3 class="sub-hd"><span data-i18n="conn.rpcs3.filesHd">Optional · World Mode files</span></h3>
-                <div class="mini-tabs" role="group" aria-label="RPCS3 patch and key game" data-i18n-aria="conn.rpcs3.filesAria">
-                  <button class="mini-tab" type="button" data-setup="acv" data-i18n="conn.rpcs3.tabAcv">ACV · The City</button>
-                  <button class="mini-tab" type="button" data-setup="acvd" data-i18n="conn.rpcs3.tabAcvd">ACVD · Verdict War</button>
-                </div>
+                <h3 class="sub-hd"><span data-i18n="conn.rpcs3.filesHd">Optional · World Mode files</span> <span data-game="acv">BLUS30516</span><span data-game="acvd">BLUS31194</span></h3>
                 <div class="quiet"><span data-i18n="conn.rpcs3.files1">Use unpacked game files. Import the selected game’s YML in </span><b>Manage → Game Patches</b><span data-i18n="conn.rpcs3.files2">, enable the OveredLink patch and save. Back up </span><code>PS3_GAME/USRDIR/system/publickey.pem</code><span data-i18n="conn.rpcs3.files3"> and replace it with the key below. ACV and ACVD require different keys and patches.</span></div>
+                <div class="rpcn-note" data-i18n="conn.rpcs3.usOnlyWarn">US disc note: World Mode .YML memory patches target US releases only (ACV BLUS30516 v01.03 / ACVD BLUS31194 v01.02). EU/JP/Asia discs still support Overed Free Battle crossplay in RPCS3.</div>
                 <div class="dl-row" data-game="acv">
                   <a id="dl-rpcs3-patch" class="btn-sm" href="/api/world/rpcs3-patch?title=acv" download="overedlink_acv_world_patch.yml" data-i18n="conn.rpcs3.dlPatchAcv">ACV PATCH .YML</a>
                   <a id="dl-rpcs3-pubkey" class="btn-sm" href="/api/world/pubkey?title=acv" download="publickey.pem" data-i18n="conn.rpcs3.dlKeyAcv">ACV PUBLIC KEY</a>
@@ -2095,7 +2159,6 @@
                   <a id="dl-rpcs3-patch-acvd" class="btn-sm" href="/api/world/rpcs3-patch?title=acvd" download="overedlink_acvd_world_patch.yml" data-i18n="conn.rpcs3.dlPatchAcvd">ACVD PATCH .YML</a>
                   <a id="dl-rpcs3-pubkey-acvd" class="btn-sm" href="/api/world/pubkey?title=acvd" download="publickey.pem" data-i18n="conn.rpcs3.dlKeyAcvd">ACVD PUBLIC KEY</a>
                 </div>
-
               </div>
               <div class="addr-list">
                 <div class="addr-row">
@@ -2158,10 +2221,16 @@
         <!-- Right Pane 3: DOWNLOAD & INFO -->
         <div id="rpane-download" class="fpanel-pane" role="tabpanel" aria-labelledby="rtab-download">
           <div class="pane-scroll">
-            <h3 class="sub-hd"><span data-i18n="dl.hd">OveredV client</span> <span>ACV + ACVD</span></h3>
+            <h3 class="sub-hd"><span data-i18n="dl.hd">OveredV client</span> <span data-i18n="dl.maturityTag">ACV [BETA] · ACVD [ALPHA]</span></h3>
             <a id="dl-hero" class="dl-hero" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener">
-              <span data-i18n="dl.heroPrefix">DOWNLOAD OVEREDV</span> (<span id="dl-ver">v0.9.13-beta</span>)
+              <span data-i18n="dl.heroPrefix">DOWNLOAD OVEREDV</span><span> (<span id="dl-ver">v0.9.16-beta</span>)</span>
             </a>
+            <div id="dl-assets-row" class="dl-assets" hidden>
+              <a id="dl-direct-win" class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener" hidden>WINDOWS (.ZIP)</a>
+              <a id="dl-direct-linux" class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener" hidden>LINUX (.APPIMAGE)</a>
+              <button id="dl-copy-sha" class="btn-sm" type="button" data-i18n="dl.copySha256" hidden>COPY SHA-256</button>
+              <a id="dl-shasums" class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener" data-i18n="dl.shaSums" hidden>SHA256SUMS</a>
+            </div>
 
             <div class="dl-links">
               <a class="dl-link" href="https://github.com/shameless-vibecoder/OveredV" target="_blank" rel="noopener" data-i18n="dl.github">CLIENT GITHUB</a>
@@ -2171,11 +2240,11 @@
             <button class="btn-wf" type="button" data-guide="rpcs3" data-i18n="dl.rpcs3Guide">RPCS3 · Game patches &amp; keys →</button>
             <div class="mode-grid">
               <div class="mode-box or">
-                <b>OVERED</b>
+                <b data-i18n="dl.modeOveredTitle">OVERED</b>
                 <p id="mode-world-desc" data-i18n="dl.modeOveredDesc">Sign in for crossplay, friends and World Mode in ACV and ACVD.</p>
               </div>
               <div class="mode-box cy">
-                <b>INDEPENDENT</b>
+                <b data-i18n="dl.modeIndepTitle">INDEPENDENT</b>
                 <p data-i18n="dl.modeIndepDesc">No account required. Instant IP-masked Free Battle lobbies for OveredV players.</p>
               </div>
             </div>
@@ -2268,8 +2337,8 @@
       <button id="btn-modal-close" class="btn-ghost" type="button" aria-label="Close modal" data-i18n="modal.close" data-i18n-aria="modal.closeAria">CLOSE</button>
     </div>
     <div class="modal-tabs" role="tablist">
-      <button class="modal-tab active" type="button" role="tab" aria-selected="true" data-mtab="friends" data-i18n="modal.tabFriends">FRIENDS</button>
-      <button class="modal-tab" type="button" role="tab" aria-selected="false" data-mtab="settings" data-i18n="modal.tabSettings">SETTINGS</button>
+      <button class="modal-tab active" type="button" role="tab" aria-selected="true" tabindex="0" data-mtab="friends" data-i18n="modal.tabFriends">FRIENDS</button>
+      <button class="modal-tab" type="button" role="tab" aria-selected="false" tabindex="-1" data-mtab="settings" data-i18n="modal.tabSettings">SETTINGS</button>
     </div>
     <div class="modal-body">
       <div id="pf-msg" class="msg" role="status" aria-live="polite"></div>

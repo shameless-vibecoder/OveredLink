@@ -28,7 +28,7 @@ let hoveredTarget = null;
 let pinnedTarget = null;
 let pointerPos = null;
 const mobileMap = matchMedia('(max-width: 540px)');
-const mapLayers = { pilots: true, fronts: true, bosses: true, city: true };
+const mapLayers = { pilots: true, fronts: false, bosses: true, city: false };
 let currentAcct = null;
 let portalEnabled = true;
 let lastSyncAt = null;
@@ -61,8 +61,17 @@ function trFaction(name) {
 function trArea(name) {
   return window.OveredI18n ? window.OveredI18n.translateArea(name) : name;
 }
+function trBoss(name) {
+  return window.OveredI18n && window.OveredI18n.translateBoss ? window.OveredI18n.translateBoss(name) : name;
+}
+function trBlock(name) {
+  return window.OveredI18n && window.OveredI18n.translateBlock ? window.OveredI18n.translateBlock(name) : name;
+}
 function trSeason(name) {
   return window.OveredI18n ? window.OveredI18n.translateSeason(name) : name;
+}
+function activeUiLocale() {
+  return (window.OveredI18n && window.OveredI18n.getLang) ? window.OveredI18n.getLang() : undefined;
 }
 
 function isValidPilot(name) {
@@ -120,7 +129,15 @@ document.querySelectorAll('.pw-toggle').forEach(btn => {
   });
 });
 
-/* --- Left Folder Tabs (PILOTS | WORLD WAR | LOBBIES) + Bottom Box Jump --- */
+/* --- Left Folder Tabs (PILOTS | WORLD WAR | LOBBIES) + Bottom Box Jump + URL Hash Deep-Links --- */
+let suppressHashSync = false;
+function syncUrlHash(hashToken) {
+  if (suppressHashSync || !hashToken || !history.replaceState) return;
+  const want = '#' + hashToken;
+  if (window.location.hash !== want) {
+    history.replaceState(null, '', window.location.pathname + window.location.search + want);
+  }
+}
 const leftTabOrder = ['pilots', 'world', 'lobbies'];
 function selectLeftTab(name, focusTab) {
   if (!leftTabOrder.includes(name)) return;
@@ -143,6 +160,7 @@ function selectLeftTab(name, focusTab) {
   document.querySelectorAll('.status-box[data-jump-ltab]').forEach(box => {
     box.classList.toggle('active', box.dataset.jumpLtab === name && (!box.dataset.jumpGame || box.dataset.jumpGame === warTitle));
   });
+  syncUrlHash(name === 'world' ? ('world-' + warTitle) : name);
   if (name === 'pilots') {
     requestAnimationFrame(() => { renderBase(); ensureDrawLoop(); });
   } else {
@@ -180,7 +198,7 @@ document.querySelectorAll('.status-box[data-jump-ltab]').forEach(box => {
 
 /* --- Right Folder Tabs (PILOT | HOW TO CONNECT | DOWNLOAD) --- */
 const rightTabOrder = ['pilot', 'connect', 'download'];
-function selectRightTab(name, focusTab) {
+function selectRightTab(name, focusTab, syncHash = false) {
   if (!rightTabOrder.includes(name)) return;
   document.querySelectorAll('.folder-tabs.right-tabs .ftab').forEach(btn => {
     const on = btn.dataset.rtab === name;
@@ -193,9 +211,10 @@ function selectRightTab(name, focusTab) {
     const pane = $('rpane-' + t);
     if (pane) pane.classList.toggle('active', t === name);
   });
+  if (syncHash) syncUrlHash(name);
 }
 document.querySelectorAll('.folder-tabs.right-tabs .ftab').forEach(btn => {
-  btn.addEventListener('click', () => selectRightTab(btn.dataset.rtab, false));
+  btn.addEventListener('click', () => selectRightTab(btn.dataset.rtab, false, true));
   btn.addEventListener('keydown', e => {
     const idx = rightTabOrder.indexOf(btn.dataset.rtab);
     if (idx < 0) return;
@@ -317,11 +336,14 @@ function closePilotModal() {
     $('btn-expand').focus();
   }
 }
-function selectModalTab(name) {
+const modalTabOrder = ['friends', 'settings'];
+function selectModalTab(name, focusTab) {
   document.querySelectorAll('.modal-tab').forEach(t => {
     const on = t.dataset.mtab === name;
     t.classList.toggle('active', on);
     t.setAttribute('aria-selected', on ? 'true' : 'false');
+    t.tabIndex = on ? 0 : -1;
+    if (on && focusTab) t.focus();
   });
   $('mpane-friends').classList.toggle('active', name === 'friends');
   $('mpane-settings').classList.toggle('active', name === 'settings');
@@ -353,7 +375,15 @@ document.addEventListener('keydown', e => {
   }
 });
 document.querySelectorAll('.modal-tab').forEach(t => {
-  t.addEventListener('click', () => selectModalTab(t.dataset.mtab));
+  t.addEventListener('click', () => selectModalTab(t.dataset.mtab, false));
+  t.addEventListener('keydown', e => {
+    const idx = modalTabOrder.indexOf(t.dataset.mtab);
+    if (idx < 0) return;
+    if (e.key === 'ArrowRight') { e.preventDefault(); selectModalTab(modalTabOrder[(idx + 1) % modalTabOrder.length], true); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); selectModalTab(modalTabOrder[(idx + modalTabOrder.length - 1) % modalTabOrder.length], true); }
+    else if (e.key === 'Home') { e.preventDefault(); selectModalTab(modalTabOrder[0], true); }
+    else if (e.key === 'End') { e.preventDefault(); selectModalTab(modalTabOrder[modalTabOrder.length - 1], true); }
+  });
 });
 $('btn-goto-recover').addEventListener('click', async () => {
   const btn = $('btn-goto-recover');
@@ -394,6 +424,10 @@ function xy(lon, lat) {
 
 const bg = document.createElement('canvas');
 const bctx = bg.getContext('2d');
+const overlayCanvas = document.createElement('canvas');
+const octx = overlayCanvas.getContext('2d');
+let overlayCacheKey = '';
+let cachedOverlayTargets = [];
 
 function renderBase() {
   if (activeLeftTab !== 'pilots') return;
@@ -405,6 +439,7 @@ function renderBase() {
     renderMapTooltip(null, false);
   }
   pilotLayout = null;
+  overlayCacheKey = '';
   cssW = rectW;
   cssH = rectH;
   dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -432,13 +467,15 @@ function renderBase() {
   canvas.height = Math.round(cssH * dpr);
   bg.width = canvas.width;
   bg.height = canvas.height;
+  overlayCanvas.width = canvas.width;
+  overlayCanvas.height = canvas.height;
 
   bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  bctx.fillStyle = '#060a0f';
+  bctx.fillStyle = '#050b11';
   bctx.fillRect(0, 0, cssW, cssH);
 
-  // Subtle radar graticule across full stage
-  bctx.strokeStyle = '#101f29';
+  // Subtle phosphor-CRT radar graticule across full stage
+  bctx.strokeStyle = '#0f202c';
   bctx.lineWidth = 1;
   for (let lon = -180; lon < 180; lon += 30) {
     const [x] = xy(lon, 0);
@@ -450,20 +487,20 @@ function renderBase() {
       bctx.beginPath(); bctx.moveTo(0, y); bctx.lineTo(cssW, y); bctx.stroke();
     }
   }
-  bctx.strokeStyle = '#193240';
+  bctx.strokeStyle = '#1b3848';
   bctx.setLineDash([3, 7]);
   const [, eqY] = xy(0, 0); bctx.beginPath(); bctx.moveTo(0, eqY); bctx.lineTo(cssW, eqY); bctx.stroke();
   const [pmX] = xy(0, 0); bctx.beginPath(); bctx.moveTo(pmX, 0); bctx.lineTo(pmX, cssH); bctx.stroke();
   bctx.setLineDash([]);
 
-  // Pacific-centered landmass rendering (3 periodic copies prevent any seam streaks)
+  // Pacific-centered night-lit phosphor landmass rendering (Halo 3 / ACSIS MFD palette)
   const steel = bctx.createLinearGradient(0, mapY0, 0, mapY0 + mapH);
-  steel.addColorStop(0, '#203744');
-  steel.addColorStop(0.5, '#122933');
-  steel.addColorStop(1, '#10212d');
+  steel.addColorStop(0, '#1a3342');
+  steel.addColorStop(0.5, '#132834');
+  steel.addColorStop(1, '#0f202a');
   bctx.fillStyle = steel;
-  bctx.strokeStyle = '#3b7d8f';
-  bctx.lineWidth = 1.1;
+  bctx.strokeStyle = '#3894ae';
+  bctx.lineWidth = 1.15;
   bctx.lineJoin = 'round';
   for (const r of land) {
     for (const off of [-360, 0, 360]) {
@@ -548,6 +585,7 @@ document.querySelectorAll('.layer-btn[data-layer]').forEach(btn => {
     const k = btn.dataset.layer;
     mapLayers[k] = !mapLayers[k];
     pilotLayout = null;
+    overlayCacheKey = '';
     syncLayerControls();
     pinnedTarget = hoveredTarget = null;
     renderMapTooltip(null, false);
@@ -630,9 +668,9 @@ function drawBossMarker(c, x, y, now) {
 }
 function drawPilotFlareDot(c, x, y, dotR, mode, title, now) {
   const isOvered = mode === 'overed';
-  const dotHex = isOvered ? '#ff8a2a' : '#3bc8ff';
-  const coreHex = isOvered ? '#fff0c4' : '#e0f8ff';
-  const haloRgb = isOvered ? '255,138,42' : '59,200,255';
+  const dotHex = isOvered ? '#e86838' : '#32dec8';
+  const coreHex = isOvered ? '#fff0cf' : '#e4fffb';
+  const haloRgb = isOvered ? '232,104,56' : '50,222,200';
   const twinkle = reduced ? 1 : (0.94 + 0.06 * Math.sin(now * 0.004 + x * 0.13 + y * 0.07));
 
   // Network color remains visible around the white or red game flare.
@@ -822,7 +860,7 @@ function renderMobileCityDrawer() {
     if (mapLayers.bosses) {
       for (const boss of bossesFor(acvWorldData, def.id)) {
         const badge = document.createElement('span');
-        badge.textContent = '◆ ' + boss.name;
+        badge.textContent = '◆ ' + trBoss(boss.name);
         btn.append(badge);
       }
     }
@@ -936,7 +974,7 @@ function renderMapTooltip(hit, isPinned) {
     const bx = document.createElement('div');
     bx.className = 'map-tt-boss';
     const cd = b.end_unix ? ` (${fmtCountdown(b.end_unix)})` : '';
-    bx.textContent = `[◆] ${b.name}${cd}`;
+    bx.textContent = `[◆] ${trBoss(b.name)}${cd}`;
     tt.append(bx);
   }
 
@@ -1039,6 +1077,23 @@ if (canvas) {
     }
     if (reduced) drawFrame(performance.now());
   });
+  canvas.addEventListener('keydown', e => {
+    if (!mapHitTargets.length) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = (e.key === 'ArrowRight' || e.key === 'ArrowDown') ? 1 : -1;
+      const curIdx = pinnedTarget ? mapHitTargets.findIndex(t => t.kind === pinnedTarget.kind && t.id === pinnedTarget.id) : -1;
+      const nextIdx = (curIdx + step + mapHitTargets.length) % mapHitTargets.length;
+      pinnedTarget = mapHitTargets[nextIdx];
+      pinnedTarget.snapshot = snapshotId;
+      hoveredTarget = pinnedTarget;
+      renderMapTooltip(pinnedTarget, true);
+      if (reduced) drawFrame(performance.now());
+    } else if (e.key === 'Enter' && pinnedTarget && (pinnedTarget.kind === 'vd' || pinnedTarget.kind === 'acv')) {
+      e.preventDefault();
+      selectWar(pinnedTarget.kind === 'vd' ? 'acvd' : 'acv', pinnedTarget.id);
+    }
+  });
 }
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && pinnedTarget) {
@@ -1055,26 +1110,19 @@ mobileMap.addEventListener?.('change', () => {
   renderMapTooltip(null, false);
   ensureDrawLoop();
 });
-function drawFrame(now) {
-  if (activeLeftTab !== 'pilots') return;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(bg, 0, 0);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+function renderStaticMapOverlays(activeSel) {
+  const selKey = activeSel ? `${activeSel.kind}:${activeSel.id}` : '';
+  const langKey = activeUiLocale() || 'en';
+  const key = `${snapshotId}|${cssW}x${cssH}|${mapLayers.fronts ? 1 : 0}${mapLayers.city ? 1 : 0}${mapLayers.bosses ? 1 : 0}|${mobileMap.matches ? 1 : 0}|${selKey}|${langKey}`;
+  if (key === overlayCacheKey) return;
+  overlayCacheKey = key;
+  cachedOverlayTargets = [];
 
-  mapHitTargets = [];
-  const activeSel = pinnedTarget || hoveredTarget;
+  octx.setTransform(1, 0, 0, 1, 0, 0);
+  octx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  if (!reduced) {
-    const sx = (now * 0.042) % cssW;
-    const sg = ctx.createLinearGradient(sx - 64, 0, sx, 0);
-    sg.addColorStop(0, 'rgba(84,212,247,0)');
-    sg.addColorStop(1, 'rgba(84,212,247,0.04)');
-    ctx.fillStyle = sg; ctx.fillRect(sx - 64, 0, 64, cssH);
-    ctx.strokeStyle = 'rgba(84,212,247,0.14)'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, cssH); ctx.stroke();
-  }
-
-  // 1. Overlay ACVD Verdict War 7-Front Zones & Bosses across continents
+  // 1. Overlay ACVD Verdict War 7-Front Zones across continents (cached offscreen!)
   const vdAreasById = new Map();
   if (vdTerrData && Array.isArray(vdTerrData.areas)) {
     for (const a of vdTerrData.areas) vdAreasById.set(a.id, a);
@@ -1095,92 +1143,89 @@ function drawFrame(now) {
         live: vdAreasById.has(def.id), area, bosses};
       if (!mapLayers.fronts) {
         if (bosses.length) {
-          drawBossMarker(ctx, fx, fy, now);
-          mapHitTargets.push({...target, markerOnly: true, boss: {x: fx, y: fy}});
+          cachedOverlayTargets.push({...target, markerOnly: true, boss: {x: fx, y: fy}});
         }
         continue;
       }
 
-      drawHexPath(ctx, fx, fy, hexRx, hexRy);
-      ctx.fillStyle = '#060b11aa';
-      ctx.fill();
-      ctx.fillStyle = `rgba(${pal.rgb},${isSel ? 0.36 : 0.16})`;
-      ctx.fill();
-      strokeDiffuseHex(ctx, fx, fy, hexRx, hexRy, pal.rgb, isSel, false);
+      drawHexPath(octx, fx, fy, hexRx, hexRy);
+      octx.fillStyle = '#060b11aa';
+      octx.fill();
+      octx.fillStyle = `rgba(${pal.rgb},${isSel ? 0.36 : 0.16})`;
+      octx.fill();
+      strokeDiffuseHex(octx, fx, fy, hexRx, hexRy, pal.rgb, isSel, false);
 
-      // Heavier tactical label (11px bold code + faction abbr) & power bar
-      ctx.font = 'bold 11px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
-      ctx.fillText(mapW < 540 ? 'F' + def.id : def.short, fx, fy - 2);
-      ctx.font = 'bold 9.5px ui-monospace, monospace';
-      ctx.fillStyle = pal.hex;
-      ctx.fillText(pal.abbr, fx, fy + 9);
+      octx.font = 'bold 11px ui-monospace, monospace';
+      octx.textAlign = 'center';
+      octx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
+      octx.fillText(mapW < 540 ? 'F' + def.id : def.short, fx, fy - 2);
+      octx.font = 'bold 9.5px ui-monospace, monospace';
+      octx.fillStyle = pal.hex;
+      octx.fillText(pal.abbr, fx, fy + 9);
 
       const pwrFrac = Math.max(0, Math.min(1, (area.power || 0) / 2000));
       const bw = Math.min(32, hexRx * 1.15);
-      ctx.fillStyle = 'rgba(6,10,15,0.82)';
-      ctx.fillRect(fx - bw / 2, fy + 13, bw, 3.5);
-      ctx.fillStyle = pal.hex;
-      ctx.fillRect(fx - bw / 2, fy + 13, bw * pwrFrac, 3.5);
-      ctx.textAlign = 'left';
+      octx.fillStyle = 'rgba(6,10,15,0.82)';
+      octx.fillRect(fx - bw / 2, fy + 13, bw, 3.5);
+      octx.fillStyle = pal.hex;
+      octx.fillRect(fx - bw / 2, fy + 13, bw * pwrFrac, 3.5);
+      octx.textAlign = 'left';
 
       if (bosses.length) {
-        target.boss = {x: fx + Math.max(19, hexRx * 0.8), y: fy - hexRy * 0.76};
-        drawBossMarker(ctx, target.boss.x, target.boss.y, now);
+        target.boss = {x: fx + Math.max(21, hexRx * 0.84), y: fy - hexRy * 0.80};
       }
-      mapHitTargets.push(target);
+      cachedOverlayTargets.push(target);
     }
   }
 
-  // 2. Overlay Inlaid "THE CITY // ACV" Tactical Map in the Pacific Ocean (hidden on <=540px mobile where drawer takes over)
+  // 2. Overlay Inlaid "THE CITY // ACV" Tactical Map in the Pacific Ocean (cached offscreen!)
   const inset = mapLayers.city && !mobileMap.matches ? getCityInsetRect() : null;
   if (inset) {
     const cb = inset;
-    ctx.save();
-    ctx.fillStyle = 'rgba(5,10,16,0.92)';
-    ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
+    octx.save();
+    octx.fillStyle = 'rgba(5,10,16,0.94)';
+    octx.fillRect(cb.x, cb.y, cb.w, cb.h);
 
-    ctx.strokeStyle = 'rgba(59,125,143,0.18)';
-    ctx.lineWidth = 1;
+    octx.strokeStyle = 'rgba(56,148,174,0.18)';
+    octx.lineWidth = 1;
     for (let gx = cb.x + 22; gx < cb.x + cb.w; gx += 22) {
-      ctx.beginPath(); ctx.moveTo(gx, cb.y + 18); ctx.lineTo(gx, cb.y + cb.h); ctx.stroke();
+      octx.beginPath(); octx.moveTo(gx, cb.y + 18); octx.lineTo(gx, cb.y + cb.h); octx.stroke();
     }
     for (let gy = cb.y + 36; gy < cb.y + cb.h; gy += 20) {
-      ctx.beginPath(); ctx.moveTo(cb.x, gy); ctx.lineTo(cb.x + cb.w, gy); ctx.stroke();
+      octx.beginPath(); octx.moveTo(cb.x, gy); octx.lineTo(cb.x + cb.w, gy); octx.stroke();
     }
-    ctx.strokeStyle = 'rgba(59,125,143,0.72)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
+    octx.strokeStyle = 'rgba(56,148,174,0.72)';
+    octx.lineWidth = 1;
+    octx.strokeRect(cb.x, cb.y, cb.w, cb.h);
     const br = 9;
-    ctx.strokeStyle = '#ff8a2a';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(cb.x, cb.y + br); ctx.lineTo(cb.x, cb.y); ctx.lineTo(cb.x + br, cb.y);
-    ctx.moveTo(cb.x + cb.w - br, cb.y); ctx.lineTo(cb.x + cb.w, cb.y); ctx.lineTo(cb.x + cb.w, cb.y + br);
-    ctx.moveTo(cb.x, cb.y + cb.h - br); ctx.lineTo(cb.x, cb.y + cb.h); ctx.lineTo(cb.x + br, cb.y + cb.h);
-    ctx.moveTo(cb.x + cb.w - br, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h); ctx.lineTo(cb.x + cb.w, cb.y + cb.h - br);
-    ctx.stroke();
+    octx.strokeStyle = '#e2582e';
+    octx.lineWidth = 1.8;
+    octx.beginPath();
+    octx.moveTo(cb.x, cb.y + br); octx.lineTo(cb.x, cb.y); octx.lineTo(cb.x + br, cb.y);
+    octx.moveTo(cb.x + cb.w - br, cb.y); octx.lineTo(cb.x + cb.w, cb.y); octx.lineTo(cb.x + cb.w, cb.y + br);
+    octx.moveTo(cb.x, cb.y + cb.h - br); octx.lineTo(cb.x, cb.y + cb.h); octx.lineTo(cb.x + br, cb.y + cb.h);
+    octx.moveTo(cb.x + cb.w - br, cb.y + cb.h); octx.lineTo(cb.x + cb.w, cb.y + cb.h); octx.lineTo(cb.x + cb.w, cb.y + cb.h - br);
+    octx.stroke();
 
-    ctx.fillStyle = 'rgba(255,138,42,0.14)';
-    ctx.fillRect(cb.x + 1, cb.y + 1, cb.w - 2, 18);
-    ctx.fillStyle = '#ff9d47';
-    ctx.font = 'bold 10.5px ui-monospace, "Microsoft YaHei UI", "PingFang SC", monospace';
-    ctx.fillText(t('map.inset.title', null, 'THE CITY // ACV'), cb.x + 8, cb.y + 13);
+    octx.fillStyle = 'rgba(226,88,46,0.16)';
+    octx.fillRect(cb.x + 1, cb.y + 1, cb.w - 2, 18);
+    octx.fillStyle = '#f4794f';
+    octx.font = 'bold 10.5px ui-monospace, "Microsoft YaHei UI", "PingFang SC", monospace';
+    octx.fillText(t('map.inset.title', null, 'THE CITY // ACV'), cb.x + 8, cb.y + 13);
     const acvClaimed = acvTerrData && acvTerrData.claimed_blocks != null ? acvTerrData.claimed_blocks : 0;
     const acvTotal = acvTerrData && acvTerrData.total_blocks ? acvTerrData.total_blocks : 24;
-    ctx.fillStyle = '#c4d8e2';
-    ctx.textAlign = 'right';
-    ctx.fillText(acvTerrData?.enabled ? `${acvClaimed}/${acvTotal}` : '—', cb.x + cb.w - 8, cb.y + 13);
-    ctx.textAlign = 'left';
+    octx.fillStyle = '#c4d8e2';
+    octx.textAlign = 'right';
+    octx.fillText(acvTerrData?.enabled ? `${acvClaimed}/${acvTotal}` : '—', cb.x + cb.w - 8, cb.y + 13);
+    octx.textAlign = 'left';
 
     const acvAreasById = new Map();
     if (acvTerrData && Array.isArray(acvTerrData.areas)) {
       for (const a of acvTerrData.areas) acvAreasById.set(a.id, a);
     }
-    const innerTop = cb.y + 20;
-    const innerH = cb.h - 24;
-    const nodeR = Math.max(12, Math.min(16, cb.w * 0.060));
+    const innerTop = cb.y + 24;
+    const innerH = cb.h - 28;
+    const nodeR = Math.max(11, Math.min(15, cb.w * 0.056));
 
     for (const def of ACV_CITY_DEFAULTS) {
       const live = acvAreasById.get(def.id) || {};
@@ -1191,29 +1236,28 @@ function drawFrame(now) {
       const claimed = area.claimed_blocks || 0;
       const bosses = mapLayers.bosses ? bossesFor(acvWorldData, def.id) : [];
 
-      const colHex = area.contested ? '#ff5a36' : (claimed > 0 ? '#ff8a2a' : '#6c96aa');
-      const colRgb = area.contested ? '255,90,54' : (claimed > 0 ? '255,138,42' : '108,150,170');
+      const colRgb = area.contested ? '255,90,54' : (claimed > 0 ? '226,88,46' : '108,150,170');
 
-      drawHexPath(ctx, sx, sy, nodeR, nodeR * 0.88);
-      ctx.fillStyle = `rgba(${colRgb},${isSel ? 0.34 : 0.15})`;
-      ctx.fill();
-      strokeDiffuseHex(ctx, sx, sy, nodeR, nodeR * 0.88, colRgb, isSel, true);
+      drawHexPath(octx, sx, sy, nodeR, nodeR * 0.88);
+      octx.fillStyle = `rgba(${colRgb},${isSel ? 0.34 : 0.15})`;
+      octx.fill();
+      strokeDiffuseHex(octx, sx, sy, nodeR, nodeR * 0.88, colRgb, isSel, true);
 
-      ctx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
-      ctx.font = 'bold 10px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(def.short, sx, sy + 3);
-      ctx.textAlign = 'left';
+      octx.fillStyle = isSel ? '#ffffff' : '#eef5f9';
+      octx.font = 'bold 10px ui-monospace, monospace';
+      octx.textAlign = 'center';
+      octx.fillText(def.short, sx, sy + 3);
+      octx.textAlign = 'left';
 
       for (let p = 0; p < 3; p++) {
-        ctx.fillStyle = p < claimed ? '#ff8a2a' : 'rgba(155,181,196,0.30)';
-        ctx.fillRect(sx - 8 + p * 6, sy + nodeR * 0.96, 4.2, 3);
+        octx.fillStyle = p < claimed ? '#e2582e' : 'rgba(155,181,196,0.30)';
+        octx.fillRect(sx - 8 + p * 6, sy + nodeR * 0.96, 4.2, 3);
       }
 
-      const boss = bosses.length ? {x: sx + nodeR, y: sy - nodeR * 0.92} : null;
-      if (boss) drawBossMarker(ctx, boss.x, boss.y, now);
+      // Increased boss badge offset so S6/S2 sector labels never collide with [◆] markers
+      const boss = bosses.length ? {x: sx + nodeR + 6, y: sy - nodeR - 4} : null;
 
-      mapHitTargets.push({
+      cachedOverlayTargets.push({
         kind: 'acv', boss, live: acvAreasById.has(def.id),
         id: def.id,
         x: sx,
@@ -1223,8 +1267,36 @@ function drawFrame(now) {
         bosses
       });
     }
-    ctx.restore();
+    octx.restore();
   }
+}
+
+function drawFrame(now) {
+  if (activeLeftTab !== 'pilots') return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(bg, 0, 0);
+
+  const activeSel = pinnedTarget || hoveredTarget;
+  renderStaticMapOverlays(activeSel);
+  ctx.drawImage(overlayCanvas, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  mapHitTargets = cachedOverlayTargets.slice();
+
+  if (!reduced) {
+    const sx = (now * 0.042) % cssW;
+    const sg = ctx.createLinearGradient(sx - 64, 0, sx, 0);
+    sg.addColorStop(0, 'rgba(50,222,200,0)');
+    sg.addColorStop(1, 'rgba(50,222,200,0.055)');
+    ctx.fillStyle = sg; ctx.fillRect(sx - 64, 0, 64, cssH);
+    ctx.strokeStyle = 'rgba(50,222,200,0.22)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, cssH); ctx.stroke();
+  }
+
+  for (const t of cachedOverlayTargets) {
+    if (t.boss) drawBossMarker(ctx, t.boss.x, t.boss.y, now);
+  }
+  const inset = mapLayers.city && !mobileMap.matches ? getCityInsetRect() : null;
 
   // Offset clustered markers just enough to keep front labels and bosses readable.
   if (mapLayers.pilots) {
@@ -1931,7 +2003,7 @@ function renderConquestMap(tData, worldData) {
     for (const boss of bossesFor(worldData, area.id)) {
       const label = document.createElement('span');
       label.className = 'boss-label';
-      label.textContent = '◆ ' + boss.name;
+      label.textContent = '◆ ' + trBoss(boss.name);
       card.append(label);
     }
     grid.append(card);
@@ -2013,7 +2085,7 @@ function renderConquestMap(tData, worldData) {
       pip.className = 'blk-pip' + (blk.contested ? ' contested' : (isClaimed ? '' : ' unclaimed'));
       const durPct = Math.max(0, Math.min(100, Math.round(((blk.durability || 0) / 1000) * 100)));
       pip.title = t('war.blockPipTitle', {
-        name: blk.name || t('war.blockFallback', { id: blk.id }, 'Block #{id}'),
+        name: blk.name ? trBlock(blk.name) : t('war.blockFallback', { id: blk.id }, 'Block #{id}'),
         owner: blk.owner_team_name || t('map.tt.unclaimed', null, 'Unclaimed'),
         pct: durPct,
         contested: blk.contested ? t('war.blockContestedTag', null, ', CONTESTED') : ''
@@ -2039,7 +2111,7 @@ function renderConquestMap(tData, worldData) {
       const tag = document.createElement('b'); tag.textContent = (h.title || t('war.headlineDefault', null, 'CONQUEST')) + ': ';
       txt.append(tag, document.createTextNode(h.summary || ''));
       const age = document.createElement('span'); age.className = 'quiet';
-      age.textContent = h.created_unix ? new Date(h.created_unix * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
+      age.textContent = h.created_unix ? new Date(h.created_unix * 1000).toLocaleDateString(activeUiLocale(), { month: 'short', day: 'numeric' }) : '';
       item.append(txt, age);
       feed.append(item);
     }
@@ -2055,6 +2127,16 @@ function fmtUTCStamp(unixSec) {
   const d = new Date(unixSec * 1000);
   const pad = n => String(n).padStart(2, '0');
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`;
+}
+function fmtLocalStamp(unixSec) {
+  if (!unixSec) return '';
+  try {
+    return new Date(unixSec * 1000).toLocaleString(activeUiLocale(), {
+      year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit'
+    });
+  } catch {
+    return '';
+  }
 }
 
 function renderPilotStandingRow(p, vd) {
@@ -2118,6 +2200,10 @@ function renderWorldOps(worldData) {
   const s2 = document.createElement('div'); s2.className = 'quiet';
   const resetStr = endTarget ? t('war.resetsAt', { ts: fmtUTCStamp(endTarget) }, ' · resets {ts}') : '';
   s2.textContent = `${fmtCountdown(endTarget)}${resetStr}`;
+  if (endTarget) {
+    const localHint = fmtLocalStamp(endTarget);
+    if (localHint) s2.title = `Local: ${localHint}`;
+  }
   sBox.append(s1, s2);
   if (isGrace) {
     const s3 = document.createElement('div'); s3.className = 'quiet'; s3.style.marginTop = '4px';
@@ -2169,10 +2255,12 @@ function renderWorldOps(worldData) {
     $('tm-boss').textContent = t('war.bossActiveCount', { n: active.length }, '{n} active');
   } else if (active[0]) {
     const aName = active[0].area_name ? trArea(active[0].area_name) : '';
-    $('tm-boss').textContent = aName ? `${active[0].name} · ${aName}` : active[0].name;
+    const bName = trBoss(active[0].name);
+    $('tm-boss').textContent = aName ? `${bName} · ${aName}` : bName;
   } else {
     $('tm-boss').textContent = t('war.none', null, 'None');
   }
+  const wasRosterOpen = !!bBox.querySelector('.boss-roster-details[open]');
   bBox.replaceChildren();
   if (!publishBosses) {
     const pauseNote = document.createElement('div');
@@ -2203,14 +2291,15 @@ function renderWorldOps(worldData) {
     const row = document.createElement('div'); row.className = 'boss-row';
     const n = document.createElement('span'); n.className = publishBosses ? 'boss-name' : 'boss-name upcoming';
     const aName = b.area_name ? trArea(b.area_name) : '';
-    n.textContent = b.name;
-    n.title = aName ? `${b.name} (${aName})` : b.name;
+    const bName = trBoss(b.name);
+    n.textContent = bName;
+    n.title = aName ? `${bName} (${aName})` : bName;
     if (sharedTimer) {
       const area = document.createElement('span'); area.className = 'boss-time';
       area.textContent = aName || (publishBosses ? t('war.tagLive', null, 'LIVE') : t('war.tagPaused', null, 'PAUSED'));
       row.append(n, area);
     } else {
-      n.textContent = aName ? `${b.name} (${aName})` : b.name;
+      n.textContent = aName ? `${bName} (${aName})` : bName;
       const tm = document.createElement('span'); tm.className = publishBosses ? 'r-tag live' : 'r-tag';
       tm.textContent = publishBosses ? fmtCountdown(b.end_unix) : t('war.tagPaused', null, 'PAUSED');
       row.append(n, tm);
@@ -2221,8 +2310,9 @@ function renderWorldOps(worldData) {
     const row = document.createElement('div'); row.className = 'boss-row';
     const n = document.createElement('span'); n.className = 'boss-name upcoming';
     const aName = b.area_name ? trArea(b.area_name) : '';
+    const bName = trBoss(b.name);
     const nextPrefix = (bMode === 'weekly' || bMode === 'weekend_surge') ? t('war.nextMon', null, 'Next Monday · ') : t('war.next', null, 'Next · ');
-    const fullNext = nextPrefix + b.name + (aName ? ` (${aName})` : '');
+    const fullNext = nextPrefix + bName + (aName ? ` (${aName})` : '');
     n.textContent = fullNext;
     n.title = fullNext;
     const tm = document.createElement('span'); tm.className = 'boss-time';
@@ -2239,13 +2329,14 @@ function renderWorldOps(worldData) {
   if (catalog.length > active.length) {
     const det = document.createElement('details');
     det.className = 'boss-roster-details';
+    if (wasRosterOpen) det.open = true;
     const sum = document.createElement('summary');
     sum.textContent = t('war.bossRosterSummary', { n: catalog.length }, 'Full rotation roster ({n})');
     det.append(sum);
     for (const b of catalog) {
       const row = document.createElement('div'); row.className = 'boss-row';
       const n = document.createElement('span'); n.className = b.active ? 'boss-name' : 'boss-name upcoming';
-      n.textContent = b.name;
+      n.textContent = trBoss(b.name);
       const a = document.createElement('span'); a.className = 'boss-time';
       const aName = b.area_name ? trArea(b.area_name) : '';
       a.textContent = b.active ? (aName ? `${aName} · ${t('war.tagLive', null, 'LIVE')}` : t('war.tagLive', null, 'LIVE')) : aName;
@@ -2288,6 +2379,11 @@ function renderWorldOps(worldData) {
   }
 
   if (aBox) {
+    const openSeasons = new Set(
+      Array.from(aBox.querySelectorAll('.archive-details[open]'))
+        .map(el => el.dataset.season)
+        .filter(Boolean)
+    );
     const archives = Array.isArray(worldData.hall_of_fame) ? worldData.hall_of_fame.slice().reverse() : [];
     aBox.replaceChildren();
     if (!archives.length) {
@@ -2347,6 +2443,9 @@ function renderWorldOps(worldData) {
         if (recTeams.length || recPilots.length) {
           const det = document.createElement('details');
           det.className = 'archive-details';
+          const sKey = String(rec.number || rec.name || '');
+          det.dataset.season = sKey;
+          if (sKey && openSeasons.has(sKey)) det.open = true;
           const sum = document.createElement('summary');
           sum.textContent = t('war.archiveStandingsToggle', { teams: recTeams.length, pilots: recPilots.length }, 'Archived top squads & pilots ({teams} / {pilots})');
           det.append(sum);
@@ -2389,7 +2488,7 @@ function renderLeaderboardUI(lb, loaded) {
   markChoice('lb-title', activeLbTitle);
   markChoice('board', board);
   $('vd-boards').hidden = !vd;
-  $('lb-board-label').textContent = label + t('lb.boardSuffix', { n: board }, ' · Board {n}');
+  $('lb-board-label').textContent = label;
   if (!loaded) {
     $('lb-source').textContent = '';
     el.textContent = t('lb.loadingScores', null, 'Loading scores…');
@@ -2404,6 +2503,21 @@ function renderLeaderboardUI(lb, loaded) {
       : !lb.enabled ? t('lb.disabled', null, 'Rankings are disabled on this server. Independent lobbies are unranked.')
       : t('lb.empty', { label }, 'No scores reported for {label}.');
     el.append(d);
+
+    const wSource = vd ? vdWorldData : acvWorldData;
+    const wPilots = Array.isArray(wSource?.top_pilots) ? wSource.top_pilots.slice(0, 5) : [];
+    if (wPilots.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'w-box';
+      wrap.style.marginTop = '8px';
+      const hd = document.createElement('h3');
+      hd.textContent = t('lb.worldTopPreviewHd', null, 'World Mode Active Top 5');
+      wrap.append(hd);
+      for (const p of wPilots) {
+        wrap.append(renderPilotStandingRow(p, vd));
+      }
+      el.append(wrap);
+    }
     return;
   }
   for (const e of entries) {
@@ -2541,13 +2655,13 @@ function applyTelemetryUI(m, s) {
   if (!m) {
     $('dot').className = lastSyncAt ? 'dot warn' : 'dot err';
     $('status').textContent = lastSyncAt ? t('map.status.stale', null, 'STALE MAP') : t('map.status.offline', null, 'MAP OFFLINE');
-    $('net-meta').textContent = lastSyncAt ? t('map.status.last', { time: lastSyncAt.toLocaleTimeString() }, 'LAST {time}') : '';
+    $('net-meta').textContent = lastSyncAt ? t('map.status.last', { time: lastSyncAt.toLocaleTimeString(activeUiLocale()) }, 'LAST {time}') : '';
     if (!lastSyncAt && $('regions')) $('regions').textContent = t('err.regionsUnavailable', null, 'Pilot locations unavailable.');
     return;
   }
   $('dot').className = 'dot on';
   $('status').textContent = t('map.status.online', { n: total }, '{n} ONLINE');
-  $('net-meta').textContent = lastSyncAt ? lastSyncAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  $('net-meta').textContent = lastSyncAt ? lastSyncAt.toLocaleTimeString(activeUiLocale(), { hour: '2-digit', minute: '2-digit' }) : '';
   if ($('regions')) {
     if (m.regions && m.regions.length) {
       $('regions').textContent = m.regions.map(r => {
@@ -2584,6 +2698,7 @@ async function refresh() {
     ]);
     snapshotId++;
     pilotLayout = null;
+    overlayCacheKey = '';
     worldsLoaded = true;
     acvWorldData = rAcvW.value || null;
     vdWorldData = rVdW.value || null;
@@ -2699,6 +2814,63 @@ if ($('btn-motd-dismiss')) {
   });
 }
 
+let latestReleaseAssets = null;
+function fmtBytesMB(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  return ` · ${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+function renderReleaseAssets() {
+  const row = $('dl-assets-row');
+  if (!row || !latestReleaseAssets) return;
+  const d = latestReleaseAssets;
+  const hasWin = typeof d.win_url === 'string' && d.win_url.startsWith('https://github.com/shameless-vibecoder/OveredV/releases/download/');
+  const hasLin = typeof d.linux_url === 'string' && d.linux_url.startsWith('https://github.com/shameless-vibecoder/OveredV/releases/download/');
+  if (!hasWin && !hasLin) {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = false;
+  const plat = (navigator.platform || navigator.userAgent || '').toLowerCase();
+  const preferLinux = plat.includes('linux') && !plat.includes('android');
+  const winBtn = $('dl-direct-win');
+  const linBtn = $('dl-direct-linux');
+  if (winBtn) {
+    winBtn.hidden = !hasWin;
+    if (hasWin) {
+      winBtn.href = d.win_url;
+      winBtn.textContent = t('dl.directWin', null, 'WINDOWS (.ZIP)') + fmtBytesMB(d.win_size);
+      winBtn.classList.toggle('primary-os', !preferLinux);
+    }
+  }
+  if (linBtn) {
+    linBtn.hidden = !hasLin;
+    if (hasLin) {
+      linBtn.href = d.linux_url;
+      linBtn.textContent = t('dl.directLinux', null, 'LINUX (.APPIMAGE)') + fmtBytesMB(d.linux_size);
+      linBtn.classList.toggle('primary-os', preferLinux);
+    }
+  }
+  const shaBtn = $('dl-copy-sha');
+  const activeSha = preferLinux ? (d.linux_sha256 || d.win_sha256) : (d.win_sha256 || d.linux_sha256);
+  if (shaBtn) {
+    shaBtn.hidden = !activeSha;
+    shaBtn.dataset.sha = activeSha || '';
+    shaBtn.textContent = t('dl.copySha256', null, 'COPY SHA-256');
+  }
+  const sumsLink = $('dl-shasums');
+  if (sumsLink) {
+    const hasSums = typeof d.sha256sums_url === 'string' && d.sha256sums_url.startsWith('https://github.com/shameless-vibecoder/OveredV/releases/download/');
+    sumsLink.hidden = !hasSums;
+    if (hasSums) sumsLink.href = d.sha256sums_url;
+  }
+}
+if ($('dl-copy-sha')) {
+  $('dl-copy-sha').addEventListener('click', () => {
+    const sha = $('dl-copy-sha').dataset.sha || '';
+    if (sha) copyText(sha, $('dl-copy-sha'), () => t('dl.copySha256', null, 'COPY SHA-256'));
+  });
+}
+
 async function loadClientRelease() {
   try {
     const r = await fetch('/api/client-release', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
@@ -2713,12 +2885,35 @@ async function loadClientRelease() {
         d.url.startsWith('https://github.com/shameless-vibecoder/OveredV/releases/')) {
       hero.href = d.url;
     }
+    latestReleaseAssets = d;
+    renderReleaseAssets();
   } catch {}
 }
 
+function applyUrlHashRoute() {
+  const raw = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+  if (!raw) return;
+  suppressHashSync = true;
+  try {
+    if (raw === 'pilots' || raw === 'lobbies') selectLeftTab(raw, false);
+    else if (raw === 'world') selectLeftTab('world', false);
+    else if (raw === 'world-acv') selectWar('acv');
+    else if (raw === 'world-acvd') selectWar('acvd');
+    else if (raw === 'pilot' || raw === 'download' || raw === 'connect') selectRightTab(raw, false);
+    else if (raw === 'connect-overedv') { selectRightTab('connect', false); selectClient('overedv'); }
+    else if (raw === 'connect-rpcs3') { selectRightTab('connect', false); selectClient('rpcs3'); }
+    else if (raw === 'connect-interop') { selectRightTab('connect', false); selectClient('interop'); }
+  } finally {
+    suppressHashSync = false;
+  }
+}
+window.addEventListener('hashchange', applyUrlHashRoute);
+
 document.addEventListener('overedlink:langchange', () => {
+  overlayCacheKey = '';
   document.querySelectorAll('.pw-toggle').forEach(syncPwToggle);
   if (tokTouched) setTokenFieldVisible(tokVisible);
+  renderReleaseAssets();
   renderWar();
   renderMobileCityDrawer();
   if (worldsLoaded || lastStats || lastMap) {
@@ -2735,6 +2930,7 @@ document.addEventListener('overedlink:langchange', () => {
   ensureDrawLoop();
 });
 
+applyUrlHashRoute();
 checkInviteParam();
 loadSession();
 loadClientRelease();

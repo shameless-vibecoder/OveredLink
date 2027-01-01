@@ -551,6 +551,8 @@ func (s *Server) initDefaultWorldLocked(now time.Time) {
 				UpdatedUnix:        now.Unix(),
 			}
 		} else {
+			a.Code = spec.Code
+			a.Name = spec.Name
 			if a.FrontlineBase == 0 || a.FrontlineBase > 8 {
 				a.FrontlineBase = 1
 			}
@@ -2150,28 +2152,56 @@ func (s *Server) TerritoriesSnapshot() TerritoriesSnapshot {
 }
 
 func (s *Server) LookupPilotCard(name string) any {
+	clean := strings.TrimSpace(name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.players[strings.ToLower(strings.TrimSpace(name))]
+	online := false
+	for _, gs := range s.sessionsByToken {
+		if gs != nil && (gs.established || gs.peer != nil) && strings.EqualFold(gs.onlineID, clean) {
+			online = true
+			break
+		}
+	}
+	p, ok := s.players[strings.ToLower(clean)]
 	if !ok {
-		return nil
+		return map[string]any{
+			"found":  false,
+			"title":  worldcore.TitleACVD,
+			"pilot":  clean,
+			"online": online,
+		}
+	}
+	if gs, hasSess := s.sessionsByID[p.PlayerID]; hasSess && gs != nil && (gs.established || gs.peer != nil) {
+		online = true
 	}
 	teamName := ""
+	teamTag := ""
 	if p.TeamID != 0 {
 		if t, ok := s.teams[p.TeamID]; ok {
 			teamName = t.Name
+			teamTag = t.Tag
 		}
 	}
+	pilotDisp := p.PilotName
+	if pilotDisp == "" {
+		pilotDisp = p.OnlineID
+	}
 	return map[string]any{
-		"title":        worldcore.TitleACVD,
-		"online_id":    p.OnlineID,
-		"pilot_name":   p.PilotName,
-		"faction_id":   p.FactionID,
-		"faction_name": FactionName(p.FactionID),
-		"team_name":    teamName,
-		"wins":         p.Wins,
-		"losses":       p.Losses,
-		"boss_defeats": p.BossDefeats,
+		"found":          true,
+		"title":          worldcore.TitleACVD,
+		"pilot":          pilotDisp,
+		"online_id":      p.OnlineID,
+		"pilot_name":     p.PilotName,
+		"faction_id":     p.FactionID,
+		"faction_name":   FactionName(p.FactionID),
+		"team_id":        p.TeamID,
+		"team_name":      teamName,
+		"team_tag":       teamTag,
+		"online":         online,
+		"wins":           p.Wins,
+		"losses":         p.Losses,
+		"boss_defeats":   p.BossDefeats,
+		"last_seen_unix": p.LastSeenUnix,
 	}
 }
 
