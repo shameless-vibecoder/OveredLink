@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -2213,9 +2214,31 @@ func (s *Server) ResetPlayerForUpload(username string) (any, error) {
 	low := strings.ToLower(strings.TrimSpace(username))
 	p, ok := s.players[low]
 	if !ok {
-		return map[string]any{"reset": false, "reason": "not_registered"}, nil
+		return map[string]any{"existed": false, "reset": false, "reason": "not_registered"}, nil
 	}
+	backupTaken := false
+	if s.cfg.DataDir != "" {
+		bakDir := filepath.Join(s.cfg.DataDir, "backups")
+		if err := os.MkdirAll(bakDir, 0o700); err != nil {
+			return nil, fmt.Errorf("failed creating ACVD pre-reset backup dir: %w", err)
+		}
+		snapBytes, err := json.MarshalIndent(p, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("failed encoding ACVD pre-reset backup: %w", err)
+		}
+		bakFile := filepath.Join(bakDir, fmt.Sprintf("pre_reset_%d_%d.json", p.PlayerID, time.Now().Unix()))
+		if err := os.WriteFile(bakFile, snapBytes, 0o600); err != nil {
+			return nil, fmt.Errorf("failed writing ACVD pre-reset backup: %w", err)
+		}
+		backupTaken = true
+	}
+	prevMoney := p.Money
+	prevParts := len(p.OwnedParts)
+	prevTeam := ""
 	if p.TeamID != 0 {
+		if tm, ok := s.teams[p.TeamID]; ok && tm != nil {
+			prevTeam = tm.Name
+		}
 		s.removePlayerFromTeamLocked(p.PlayerID, p.TeamID)
 	}
 	p.FactionID = FactionNone
@@ -2227,7 +2250,15 @@ func (s *Server) ResetPlayerForUpload(username string) (any, error) {
 	s.queueDeleteBlobLocked("acdata", fmt.Sprintf("%d.bin", p.PlayerID))
 	s.queueDeleteBlobLocked("missions", fmt.Sprintf("%d.bin", p.PlayerID))
 	s.markDirtyLocked()
-	return map[string]any{"reset": true, "online_id": p.OnlineID}, nil
+	return map[string]any{
+		"existed":          true,
+		"reset":            true,
+		"backup_taken":     backupTaken,
+		"online_id":        p.OnlineID,
+		"prev_money":       prevMoney,
+		"prev_parts_count": prevParts,
+		"prev_team_name":   prevTeam,
+	}, nil
 }
 
 // QuiesceStore flushes all pending state and blobs atomically and runs fn under flushMu

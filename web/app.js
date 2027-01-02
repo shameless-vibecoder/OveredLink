@@ -1956,14 +1956,28 @@ function setWarSub(sub) {
     const on = btn.dataset.warsub === warSub;
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-selected', String(on));
+    btn.tabIndex = on ? 0 : -1;
   });
   for (const key of ['fronts', 'bosses', 'standings']) {
     const pane = $('war-sub-' + key);
     if (pane) pane.classList.toggle('active', key === warSub);
   }
 }
-document.querySelectorAll('[data-warsub]').forEach(btn => {
+const warSubBtns = Array.from(document.querySelectorAll('[data-warsub]'));
+warSubBtns.forEach((btn, idx) => {
   btn.addEventListener('click', () => setWarSub(btn.dataset.warsub));
+  btn.addEventListener('keydown', e => {
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % warSubBtns.length;
+    else if (e.key === 'ArrowLeft') next = (idx + warSubBtns.length - 1) % warSubBtns.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = warSubBtns.length - 1;
+    if (next >= 0) {
+      e.preventDefault();
+      setWarSub(warSubBtns[next].dataset.warsub);
+      warSubBtns[next].focus();
+    }
+  });
 });
 
 function selectWar(game, areaId = null, subView = null) {
@@ -2202,9 +2216,10 @@ function renderWorldOps(worldData) {
   const publishBosses = worldData.publish_bosses !== false;
 
   const seasName = seas.name ? trSeason(seas.name) : t('war.seasonName', { n: seas.number || 1 }, 'Season {n}');
+  const compactSeasName = t('war.seasonName', { n: seas.number || 1 }, 'Season {n}');
   const phaseBadge = isGrace ? ' ' + t('war.graceTag', null, 'GRACE PERIOD') : (isFinale ? ' ' + t('war.finale', null, 'FINALE') : '');
   const endTarget = isGrace && (seas.grace_end_unix || worldData.grace_end_unix) ? (seas.grace_end_unix || worldData.grace_end_unix) : (seas.end_unix || 0);
-  const seasLabel = `${seasName}${phaseBadge} · ${fmtCountdown(endTarget)}`;
+  const seasLabel = `${compactSeasName}${phaseBadge} · ${fmtCountdown(endTarget)}`;
   $('tm-season').textContent = seasLabel;
   sBox.replaceChildren();
   const s1 = document.createElement('div');
@@ -2641,8 +2656,9 @@ function updateWarCard(game, world, terr) {
     summary.textContent = world ? t('war.disabled', null, 'Disabled') : t('war.unavailable', null, 'Unavailable');
     return;
   }
+  const teamN = world.teams || 0;
   const control = !terr?.enabled ? t('bottom.terrUnavailable', null, 'Territories unavailable') : vd
-    ? t('bottom.vdTeams', { n: world.teams || 0 }, '{n} teams')
+    ? (teamN === 1 ? t('bottom.vdTeamOne', { n: 1 }, '1 team') : t('bottom.vdTeams', { n: teamN }, '{n} teams'))
     : t('bottom.acvBlocks', { claimed: terr.claimed_blocks || 0, total: terr.total_blocks || 24 }, '{claimed}/{total} blocks');
   summary.textContent = t('bottom.seasonSummary', { n: world.season?.number || '—', control }, 'Season {n} · {control}');
 }
@@ -2650,7 +2666,8 @@ function updateWarCard(game, world, terr) {
 function applyTelemetryUI(m, s) {
   const rpcnN = s?.rpcn?.online ? s.rpcn.online_pilots : (m?.overed_pilots || 0);
   const indepN = s?.online_pilots ?? m?.independent_pilots ?? m?.unranked_pilots ?? 0;
-  const total = s ? rpcnN + indepN : m?.total_pilots ?? (rpcnN + indepN);
+  const regionSum = Array.isArray(m?.regions) ? m.regions.reduce((acc, r) => acc + (r?.pilots || 0), 0) : 0;
+  const total = Math.max(s ? rpcnN + indepN : (m?.total_pilots ?? (rpcnN + indepN)), regionSum);
   $('ltab-pilots-n').textContent = total > 0 ? String(total) : '';
   $('ltab-lobbies-n').textContent = s?.open_rooms ? t('ltab.openCount', { n: s.open_rooms }, '{n} OPEN') : '';
   roomStats = s || null;

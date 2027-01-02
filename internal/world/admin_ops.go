@@ -345,9 +345,10 @@ func (s *Server) ResetPlayerForUpload(target string) (ResetPlayerResult, error) 
 		return ResetPlayerResult{Existed: false, OnlineID: clean}, nil
 	}
 	if dataDir != "" {
-		if _, berr := s.AdminBackup(""); berr == nil {
-			backupTaken = true
+		if _, berr := s.AdminBackup(""); berr != nil {
+			return ResetPlayerResult{}, fmt.Errorf("failed creating pre-reset server backup: %w", berr)
 		}
+		backupTaken = true
 	}
 
 	s.mu.Lock()

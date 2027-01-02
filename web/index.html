@@ -60,6 +60,7 @@
   a:hover{text-decoration:underline}
   button,input{font:inherit;color:inherit}
   :focus-visible{outline:2px solid var(--cy);outline-offset:2px}
+  :is(.ftab,.btn-wf,.dl-hero,.status-box):focus-visible{outline:2px solid var(--cy);outline-offset:-3px}
 
   /* Bolted V+VD Carbon-Gunmetal Outer MFD Chassis (Centered Vertically & Horizontally) */
   .shell{
@@ -240,7 +241,7 @@
     display:flex;
     flex-direction:column;
     min-width:0;
-    height:clamp(392px,calc(100dvh - 256px),520px);
+    height:clamp(392px,calc(100dvh - 232px),552px);
   }
 
   /* Folder Tab Strip */
@@ -655,7 +656,7 @@
   .sector-card .boss-label{color:#ffd24d;font:10.5px/1.3 var(--mono)}
   .terr-meta{
     display:grid;
-    grid-template-columns:repeat(3,minmax(0,1fr));
+    grid-template-columns:minmax(0,1.12fr) minmax(0,1.30fr) minmax(0,0.78fr);
     gap:8px;
   }
   .terr-pill{
@@ -995,12 +996,13 @@
   .btn-wf:hover{background:linear-gradient(180deg,#223446 0%,#121d28 48%,#0d151e 52%,#162432 100%);border-color:var(--cy);color:#fff}
   .btn-wf.primary{
     border-color:var(--or);
-    background:linear-gradient(180deg,#d8562b 0%,#ab3b18 48%,#8c2c0e 52%,#a83a17 100%);
+    background:linear-gradient(180deg,#c2471f 0%,#9e3514 48%,#82280c 52%,#9e3514 100%);
     box-shadow:inset 0 1px 0 rgba(255,222,196,.38),inset 0 0 0 1px rgba(24,8,4,.55);
     color:#fff8f2;
+    text-shadow:0 1px 2px rgba(0,0,0,.45);
   }
   .btn-wf.primary:hover{
-    background:linear-gradient(180deg,#ec6538 0%,#c2451e 48%,#a13412 52%,#c0441d 100%);
+    background:linear-gradient(180deg,#cf5026 0%,#b03c18 48%,#942e0f 52%,#b03c18 100%);
     border-color:var(--or-hi);
     color:#ffffff;
   }
@@ -1280,17 +1282,18 @@
     height:46px;
     padding:0 16px;
     border:1.5px solid var(--or);
-    background:linear-gradient(180deg,#d8562b 0%,#ab3b18 48%,#8c2c0e 52%,#a83a17 100%);
+    background:linear-gradient(180deg,#c2471f 0%,#9e3514 48%,#82280c 52%,#9e3514 100%);
     box-shadow:inset 0 1px 0 rgba(255,222,196,.38),inset 0 0 0 1px rgba(24,8,4,.55);
     clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,0 100%);
     color:#fff8f2;
+    text-shadow:0 1px 2px rgba(0,0,0,.45);
     font:700 11.5px/1 var(--mono);
     letter-spacing:.11em;
     text-transform:uppercase;
     text-decoration:none;
     transition:background .14s,border-color .14s,color .14s;
   }
-  .dl-hero:hover{background:linear-gradient(180deg,#ec6538 0%,#c2451e 48%,#a13412 52%,#c0441d 100%);border-color:var(--or-hi);color:#ffffff;text-decoration:none}
+  .dl-hero:hover{background:linear-gradient(180deg,#cf5026 0%,#b03c18 48%,#942e0f 52%,#b03c18 100%);border-color:var(--or-hi);color:#ffffff;text-decoration:none}
   .dl-assets{display:flex;flex-wrap:wrap;gap:8px}
   .dl-assets .btn-sm{flex:1 1 auto;min-height:36px}
   .dl-assets .btn-sm.primary-os{border-color:var(--or);color:var(--or-hi);background:var(--or-bg)}
@@ -1882,20 +1885,20 @@
             </div>
 
             <div class="war-subtabs" role="tablist" aria-label="World War sections" data-i18n-aria="war.subtabs.aria">
-              <button type="button" class="war-subtab active" role="tab" aria-selected="true" data-warsub="fronts" data-i18n="war.subtab.fronts">Fronts &amp; Territory</button>
-              <button type="button" class="war-subtab" role="tab" aria-selected="false" data-warsub="bosses" data-i18n="war.subtab.bosses">Boss Rotation</button>
-              <button type="button" class="war-subtab" role="tab" aria-selected="false" data-warsub="standings" data-i18n="war.subtab.standings">Standings &amp; Archive</button>
+              <button type="button" id="wsub-fronts" class="war-subtab active" role="tab" aria-selected="true" aria-controls="war-sub-fronts" tabindex="0" data-warsub="fronts" data-i18n="war.subtab.fronts">Fronts &amp; Territory</button>
+              <button type="button" id="wsub-bosses" class="war-subtab" role="tab" aria-selected="false" aria-controls="war-sub-bosses" tabindex="-1" data-warsub="bosses" data-i18n="war.subtab.bosses">Boss Rotation</button>
+              <button type="button" id="wsub-standings" class="war-subtab" role="tab" aria-selected="false" aria-controls="war-sub-standings" tabindex="-1" data-warsub="standings" data-i18n="war.subtab.standings">Standings &amp; Archive</button>
             </div>
 
             <!-- Sub-view 1: Territory Fronts / City Sectors (default, clean & breathable) -->
-            <div id="war-sub-fronts" class="war-subpane active" role="tabpanel">
+            <div id="war-sub-fronts" class="war-subpane active" role="tabpanel" aria-labelledby="wsub-fronts">
               <div id="war-guide" class="quiet"></div>
               <div id="sector-grid" class="sector-grid"></div>
               <div id="headline-feed" class="headline-feed"></div>
             </div>
 
             <!-- Sub-view 2: Boss Schedule & Season Details -->
-            <div id="war-sub-bosses" class="war-subpane" role="tabpanel">
+            <div id="war-sub-bosses" class="war-subpane" role="tabpanel" aria-labelledby="wsub-bosses">
               <div class="war-two-col">
                 <div class="w-box">
                   <h3 data-i18n="war.box.bossRotation">Boss Rotation</h3>
@@ -1909,7 +1912,7 @@
             </div>
 
             <!-- Sub-view 3: Team & Pilot Standings + Collapsible 60-Day Season Archive -->
-            <div id="war-sub-standings" class="war-subpane" role="tabpanel">
+            <div id="war-sub-standings" class="war-subpane" role="tabpanel" aria-labelledby="wsub-standings">
               <div class="war-standings-col">
                 <div class="w-box">
                   <h3 id="teams-title" data-i18n="war.box.topTeams">Top teams</h3>
@@ -2181,8 +2184,8 @@
             <div id="conn-overedv" class="connect-pane active">
               <ol class="step-list">
                 <li><span data-i18n="conn.overedv.s1a">Install </span><button class="inline-link" type="button" data-go="download">OveredV</button><span data-i18n="conn.overedv.s1b">. The setup wizard checks your PS3 dump and installs the update for </span><b data-game="acv" data-i18n="conn.game.acvFull">Armored Core V (BLUS30516)</b><b data-game="acvd" data-i18n="conn.game.acvdFull">Verdict Day (BLUS31194)</b><span data-i18n="conn.overedv.s1c">.</span></li>
-                <li><span data-i18n="conn.overedv.s2a">Select a title Hangar Bay in the Hub to enter the Workshop. For </span><b>Overed</b><span data-i18n="conn.overedv.s2b">, sign in with your OveredLink callsign. Choose </span><b data-game="acv" data-i18n="conn.overedv.playWorld">PLAY WORLD MODE</b><b data-game="acvd" data-i18n="conn.overedv.playVerdict">PLAY VERDICT WAR</b><span data-i18n="conn.overedv.s2c"> for </span><b data-game="acv" data-i18n="conn.overedv.worldAcv">The City and team Conquest</b><b data-game="acvd" data-i18n="conn.overedv.worldAcvd">Verdict War and faction fronts</b><span data-i18n="conn.overedv.s2d">, or </span><b data-i18n="conn.overedv.freeBattle">FREE BATTLE</b><span data-i18n="conn.overedv.s2e"> for custom rooms.</span></li>
-                <li id="indep-step"><span data-i18n="conn.overedv.s3a">For zero-account play, select any local save under </span><b data-i18n="conn.overedv.indepLabel">INDEPENDENT</b><span data-i18n="conn.overedv.s3b">. Free Battle uses IP-masked unranked lobbies with no sign-in required.</span></li>
+                <li><span data-i18n="conn.overedv.s2a">Select a title Hangar Bay in the Hub to enter the Workshop. Under </span><b data-i18n="conn.overedv.acctSave">1. ACCOUNT SAVE</b><span data-i18n="conn.overedv.s2b">, sign in with your OveredLink callsign and click </span><b data-game="acv" data-i18n="conn.overedv.playWorld">LAUNCH ONLINE (WORLD + FREE BATTLE)</b><b data-game="acvd" data-i18n="conn.overedv.playVerdict">LAUNCH ONLINE (VERDICT WAR + FREE BATTLE)</b><span data-i18n="conn.overedv.s2c"> for </span><b data-game="acv" data-i18n="conn.overedv.worldAcv">The City, team Conquest &amp; Online Free Battle</b><b data-game="acvd" data-i18n="conn.overedv.worldAcvd">Verdict War, faction fronts &amp; Online Free Battle</b><span data-i18n="conn.overedv.s2e"> on your 1 synced save.</span></li>
+                <li id="indep-step"><span data-i18n="conn.overedv.s3a">Under </span><b data-i18n="conn.overedv.indepLabel">2. LOCAL SAVES</b><span data-i18n="conn.overedv.s3b">, click any local save slot to equip it (World Server OFF), then click </span><b data-i18n="conn.overedv.freeBattle">OVERED FREE BATTLE</b><span data-i18n="conn.overedv.s3c"> for crossplay or </span><b data-i18n="conn.overedv.launchIndep">LAUNCH INDEPENDENT &gt;&gt;</b><span data-i18n="conn.overedv.s3d"> for zero-account IP-masked lobbies.</span></li>
               </ol>
               <div class="quiet" data-i18n="conn.overedv.autoNote">OveredV configures these servers automatically. No manual patches or keys required.</div>
 
@@ -2295,7 +2298,7 @@
           <div class="pane-scroll">
             <h3 class="sub-hd"><span data-i18n="dl.hd">OveredV client</span> <span data-i18n="dl.maturityTag">ACV [BETA] · ACVD [ALPHA]</span></h3>
             <a id="dl-hero" class="dl-hero" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener">
-              <span data-i18n="dl.heroPrefix">DOWNLOAD OVEREDV</span><span> (<span id="dl-ver">v0.9.16-beta</span>)</span>
+              <span data-i18n="dl.heroPrefix">DOWNLOAD OVEREDV</span><span> (<span id="dl-ver">v0.9.17-beta</span>)</span>
             </a>
             <div id="dl-assets-row" class="dl-assets" hidden>
               <a id="dl-direct-win" class="btn-sm" href="https://github.com/shameless-vibecoder/OveredV/releases/latest" target="_blank" rel="noopener" hidden>WINDOWS (.ZIP)</a>
