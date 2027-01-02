@@ -717,7 +717,7 @@ func validPilotName(s string) bool {
 
 const (
 	DefaultClientReleaseAPI  = "https://api.github.com/repos/shameless-vibecoder/OveredV/releases/latest"
-	defaultClientReleaseTag  = "v0.9.17-beta"
+	defaultClientReleaseTag  = "v0.9.18-beta"
 	defaultClientReleaseURL  = "https://github.com/shameless-vibecoder/OveredV/releases/latest"
 	clientReleaseURLPrefix   = "https://github.com/shameless-vibecoder/OveredV/releases/tag/"
 	clientReleaseAssetPrefix = "https://github.com/shameless-vibecoder/OveredV/releases/download/"
